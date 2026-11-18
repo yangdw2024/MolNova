@@ -130,3 +130,63 @@ fn verify_f0_02_golden_reference_and_sha256() {
     assert_ne!(orig_hash, sha256_bytes(&tampered));
     assert!(sha256_file(&root.join("tests").join("fixtures").join("missing.pdb")).is_err());
 }
+
+#[test]
+fn verify_f0_03_strict_gate_and_evidence_protocol() {
+    let root = workspace_root();
+
+    // 正例：严格门禁脚本、新证据制度文档与状态文件存在
+    let qa_gate = root.join("scripts").join("qa-gate.ps1");
+    assert!(qa_gate.is_file(), "scripts/qa-gate.ps1 must exist");
+    let protocol =
+        std::fs::read_to_string(root.join("docs").join("qa").join("evidence_protocol.md"))
+            .expect("evidence_protocol.md must exist");
+    assert!(protocol.contains("gate_v2.py"));
+    assert!(protocol.contains("scene.png"));
+
+    let task_status_path = root.join("state").join("task_status.json");
+    assert!(
+        task_status_path.is_file(),
+        "state/task_status.json must exist"
+    );
+    let task_status = std::fs::read_to_string(&task_status_path).unwrap();
+    // 历史 P0-P8 不得继承旧 PASS
+    assert!(task_status.contains("\"P0-01\""));
+    assert!(
+        !task_status.contains("\"P8-10\": {\n      \"status\": \"VERIFIED\""),
+        "legacy P8-10 must not be pre-verified"
+    );
+
+    // 真实调用 gate_v2.py 验证未完成阶段 F8 返回非 0
+    let bp_root = root
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace parent")
+        .join("v5_blueprint")
+        .join("MolNova_完整核验_全产品无人值守重建包_20261029");
+    let gate_py = bp_root.join("50_QA_工具").join("gate_v2.py");
+    if gate_py.is_file() {
+        let phase_out = std::process::Command::new("python")
+            .arg(&gate_py)
+            .arg("phase")
+            .arg("F8")
+            .output()
+            .expect("python gate_v2.py should execute");
+        assert!(
+            !phase_out.status.success(),
+            "unverified phase F8 must return non-zero"
+        );
+
+        // 反例：尝试 verify 一个依赖未满足或没有证据的任务 F8-05，必须被拒绝
+        let bad_verify = std::process::Command::new("python")
+            .arg(&gate_py)
+            .arg("verify")
+            .arg("F8-05")
+            .output()
+            .expect("python gate_v2.py should execute");
+        assert!(
+            !bad_verify.status.success(),
+            "gate_v2.py verify must reject missing dependencies/evidence"
+        );
+    }
+}
