@@ -1,0 +1,16 @@
+[package]
+name = "molnova-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mnbench"
+path = "src/main.rs"
+
+[dependencies]
+molnova-core = { path = "../molnova-core" }
+molnova-io = { path = "../molnova-io" }
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/molnova-core",
+    "crates/molnova-io",
+    "crates/molnova-render",
+    "crates/molnova-app",
+    "crates/molnova-bench",
+]
+
+[workspace.package]
+version = "4.0.0"
+edition = "2024"
+license = "MIT"
+authors = ["MolNova Team"]
+repository = "https://github.com/molnova/molnova"
+
+[workspace.dependencies]
+# Core utilities
+thiserror = "2.0"
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Parallelism
+rayon = "1.10"
+
+# Math
+nalgebra = "0.33"
+
+# GPU / Rendering (locked in P0-02)
+wgpu = "30.0.1"
+
+# GUI (locked in P0-02)
+egui = "0.37.0"
+egui-wgpu = "0.37.0"
+egui-winit = "0.37.0"
+winit = "0.30.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 0
+debug = true

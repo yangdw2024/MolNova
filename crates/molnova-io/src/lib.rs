@@ -1,0 +1,12 @@
+//! MolNova IO — 文件解析与加载
+
+// #![warn(missing_docs)]  // TODO: 后续阶段启用
+
+pub mod error;
+pub mod fixture_gen;
+pub mod gro;
+pub mod hybrid36;
+pub mod load;
+pub mod pdb;
+
+pub use error::{ParseError, ParseResult};

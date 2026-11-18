@@ -1,0 +1,33 @@
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock.orig
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Build output
+dist/
+build/
+*.exe
+*.pdb
+
+# Logs
+*.log
+logs/
+
+# Evidence (regenerated)
+evidence/**/*.log
+
+# Temp
+*.tmp
+*.bak
+~$*

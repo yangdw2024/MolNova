@@ -1,0 +1,4 @@
+Windows: Microsoft Windows NT 10.0.19045.0
+Rust: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Cargo: cargo 1.99.1 (5f94df478 2026-08-27)
+Date: 2026-10-29 18:59:40

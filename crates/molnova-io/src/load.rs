@@ -1,0 +1,35 @@
+//! Load — 文件加载入口
+
+use molnova_core::molecule::Molecule;
+use std::path::Path;
+
+use crate::error::ParseResult;
+
+/// 根据扩展名自动选择解析器
+pub fn load_file(path: &Path) -> ParseResult<Molecule> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "pdb" => load_pdb(path),
+        "gro" => load_gro(path),
+        _ => Err(crate::error::ParseError::Unsupported(format!(".{ext}"))),
+    }
+}
+
+/// 加载 PDB 文件
+pub fn load_pdb(path: &Path) -> ParseResult<Molecule> {
+    // P0-06 / P1 阶段实现完整解析
+    let _ = path;
+    todo!("PDB 解析器将在 P1 阶段实现")
+}
+
+/// 加载 GRO 文件
+pub fn load_gro(path: &Path) -> ParseResult<Molecule> {
+    // P0-06 / P1 阶段实现完整解析
+    let _ = path;
+    todo!("GRO 解析器将在 P1 阶段实现")
+}
