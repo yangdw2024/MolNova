@@ -75,6 +75,7 @@ pub struct AppState {
     pub timeline_panel: TimelinePanel,
     pub secondary_structure: Option<molnova_science::SecondaryStructureReport>,
     pub ssao_enabled: bool,
+    pub osc_panel: crate::panels::OscPanel,
 }
 
 impl Default for AppState {
@@ -108,6 +109,7 @@ impl AppState {
             timeline_panel: TimelinePanel::new(),
             secondary_structure: None,
             ssao_enabled: false,
+            osc_panel: crate::panels::OscPanel::new(),
         }
     }
 

@@ -4,16 +4,28 @@
 //! - `trajectory`: 轨迹抽象接口、帧元数据与 LRU 帧缓存系统
 //! - `xtc`: GROMACS XTC 压缩轨迹流式解析器
 //! - `gro_trajectory`: 多帧拼接 GRO 轨迹流式解析器
+//! - `secondary_structure`: 蛋白质二级结构智能推断与特征提取
+//! - `osc`: 有机太阳能电池 (OSC) 给受体相域、端基堆叠与 π–π 分布分析 (F6-03)
+//! - `xvg`: GROMACS XVG 曲线解析与科学 CSV 格式导出 (F6-03)
 
 pub mod gro_trajectory;
+pub mod osc;
 pub mod secondary_structure;
 pub mod trajectory;
 pub mod xtc;
+pub mod xvg;
 
 pub use gro_trajectory::GroTrajectory;
+pub use osc::{
+    AromaticRing, EndgroupPairResult, EndgroupReport, EndgroupTemplate, OscClassificationReport,
+    OscClassificationRule, OscComponentType, OscError, PhaseDomainParams, PhaseDomainReport,
+    PiStackingPair, PiStackingParams, PiStackingReport, PiStackingType, classify_donor_acceptor,
+    endgroup_analysis, phase_domain_stats, pi_stacking,
+};
 pub use secondary_structure::{
     ProteinChainStructure, ResidueStructure, SecondaryStructureReport, SecondaryStructureType,
     assign_secondary_structure,
 };
 pub use trajectory::{Trajectory, TrajectoryCache, TrajectoryError, TrajectoryFrame};
 pub use xtc::{XtcReader, write_xtc_uncompressed_frame};
+pub use xvg::{XvgDataset, XvgError, XvgSeries, export_report_csv, export_xvg_csv, parse_xvg};

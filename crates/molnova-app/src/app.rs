@@ -222,6 +222,9 @@ impl AppState {
                     ui.radio_value(&mut self.display_mode, DisplayMode::Vdw, "Van der Waals");
                     ui.radio_value(&mut self.display_mode, DisplayMode::Wireframe, "Wireframe");
                 });
+
+                ui.separator();
+                self.osc_panel.ui(ui, self.active_scene.as_deref());
             });
 
         egui::Panel::right("inspector_panel")
