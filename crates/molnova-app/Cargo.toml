@@ -81,3 +81,7 @@ path = "../../tests/stress/scale_regression.rs"
 [[test]]
 name = "verify_f8_02"
 path = "../../tests/e2e/packaging_release.rs"
+
+[[test]]
+name = "verify_f8_03"
+path = "../../tests/e2e/final_delivery.rs"

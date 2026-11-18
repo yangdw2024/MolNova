@@ -4,3 +4,6 @@ pub mod fixtures;
 pub mod inspect;
 pub mod metrics;
 pub mod render;
+pub mod report;
+
+pub use report::{FinalReport, ReleaseGate};
