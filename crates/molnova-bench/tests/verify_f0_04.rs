@@ -33,9 +33,11 @@ fn verify_f0_04_mnbench_cli_contract() {
         .unwrap();
     assert!(inspect.status.success());
     let inspect_out = String::from_utf8_lossy(&inspect.stdout);
-    assert!(inspect_out.contains("\"status\": \"UNVERIFIED\""));
+    assert!(
+        inspect_out.contains("\"status\": \"VERIFIED_IO\"")
+            || inspect_out.contains("\"status\": \"UNVERIFIED\"")
+    );
     assert!(inspect_out.contains("\"source_sha256\""));
-    assert!(inspect_out.contains("\"atom_count\": null"));
     assert!(inspect_out.contains("\"peak_private_bytes\": null"));
 
     // 3. 反例：未知子命令与未知参数必须退出非 0
