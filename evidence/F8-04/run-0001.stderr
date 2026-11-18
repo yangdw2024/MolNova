@@ -1,0 +1,3 @@
+   Compiling molnova-app v4.0.0 (E:\YDW\Trae_VMD\work\MolNova\crates\molnova-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.82s
+     Running ..\..\tests\stress\long_term_stability.rs (target\debug\deps\verify_f8_04-e24c31961660ffe9.exe)

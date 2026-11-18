@@ -1,0 +1,22 @@
+{
+  "task_id": "F8-04",
+  "test_selector": "verify_f8_04",
+  "code_commit": "8d47756e2a74dac2e1f6e3b24f72b961b68d2d2b",
+  "checks": [
+    {
+      "name": "verify_f8_04 long-term stability and UI review test pass",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "Visual UI review scene and headless offscreen GPU render",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
