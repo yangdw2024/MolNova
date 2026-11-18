@@ -12,6 +12,7 @@ pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
 pub use load_job::{LoadJob, LoadJobPoll};
 
 use anyhow::Result;
+use molnova_render::{RenderContext, SceneRenderer};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -32,7 +33,8 @@ pub fn run() -> Result<()> {
 #[derive(Default)]
 struct MolNovaWindowApp {
     window: Option<Arc<Window>>,
-    gpu_info: Option<String>,
+    render_ctx: Option<RenderContext>,
+    renderer: Option<SceneRenderer>,
 }
 
 impl ApplicationHandler for MolNovaWindowApp {
@@ -47,20 +49,23 @@ impl ApplicationHandler for MolNovaWindowApp {
                 .expect("Failed to create window");
 
             let window = Arc::new(window);
-            tracing::info!("Window created: {}x{}", 1024, 720);
-
-            // P0-08: 初始化 wgpu GPU 探测
-            match probe_gpu() {
-                Ok(info) => {
-                    tracing::info!("GPU detected: {}", info);
-                    self.gpu_info = Some(info);
+            match RenderContext::new(Arc::clone(&window)) {
+                Ok(ctx) => {
+                    tracing::info!(
+                        "GPU initialized: {} ({})",
+                        ctx.report.adapter_name,
+                        ctx.report.backend
+                    );
+                    let renderer = SceneRenderer::new(&ctx);
+                    self.render_ctx = Some(ctx);
+                    self.renderer = Some(renderer);
                 }
                 Err(e) => {
-                    tracing::warn!("GPU probe failed: {}", e);
-                    self.gpu_info = Some(format!("GPU probe failed: {}", e));
+                    tracing::error!("RenderContext::new failed: {}", e);
                 }
             }
 
+            window.request_redraw();
             self.window = Some(window);
         }
     }
@@ -72,21 +77,21 @@ impl ApplicationHandler for MolNovaWindowApp {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
-                tracing::debug!("Window resized: {}x{}", size.width, size.height);
-            }
-            WindowEvent::RedrawRequested => {
+                if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
+                    renderer.resize(ctx, size.width, size.height);
+                }
                 if let Some(window) = &self.window {
                     window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer)
+                    && let Err(e) = renderer.render_clear_frame(ctx)
+                {
+                    tracing::error!("Render error: {}", e);
                 }
             }
             _ => {}
         }
     }
-}
-
-/// P0-08/F2-01: 真实探测 GPU 设备
-fn probe_gpu() -> Result<String> {
-    let ctx = molnova_render::RenderContext::probe_headless()
-        .map_err(|e| anyhow::anyhow!("GPU probe failed: {e}"))?;
-    Ok(ctx.report.to_json())
 }

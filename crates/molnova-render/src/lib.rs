@@ -9,4 +9,4 @@ pub mod screenshot;
 
 pub use camera::Camera;
 pub use context::{DeviceReport, GpuTier, RenderContext};
-pub use renderer::{RenderMode, Renderer};
+pub use renderer::{RenderMode, Renderer, SceneRenderer};
