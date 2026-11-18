@@ -2,9 +2,12 @@
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 
-$env:PATH = "D:\cargo\bin;" + $env:PATH
-$env:RUSTUP_HOME = "D:\rustup"
-$env:CARGO_HOME = "D:\cargo"
+if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = "D:\rustup" }
+if (-not $env:CARGO_HOME) { $env:CARGO_HOME = "D:\cargo" }
+$cargoBin = Join-Path $env:CARGO_HOME "bin"
+if ((Test-Path $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
+    $env:PATH = "$cargoBin;" + $env:PATH
+}
 
 Set-Location $projectRoot
 
