@@ -36,6 +36,7 @@ pub struct SelectedAtomInfo {
     pub raw_serial: String,
     pub element: String,
     pub residue_name: String,
+    pub res_seq: i32,
     pub atom_name: String,
     pub position: [f64; 3],
 }
@@ -227,11 +228,11 @@ impl AppState {
             .map(|b| String::from_utf8_lossy(b).trim().to_string())
             .unwrap_or_default();
         let res_idx = mol.atoms.residue_indices.get(atom_id).copied().unwrap_or(-1);
-        let residue_name = mol
-            .residues
-            .get(res_idx)
+        let res_entry = mol.residues.get(res_idx);
+        let residue_name = res_entry
             .map(|r| r.res_name.clone())
             .unwrap_or_else(|| "UNK".to_string());
+        let res_seq = res_entry.map(|r| r.res_seq).unwrap_or(0);
         let name_idx = mol.atoms.name_indices.get(atom_id).copied().unwrap_or(0);
         let atom_name = mol
             .atom_names
@@ -244,6 +245,7 @@ impl AppState {
             raw_serial,
             element: el,
             residue_name,
+            res_seq,
             atom_name,
             position: pos,
         };
@@ -281,6 +283,20 @@ impl AppState {
 
     /// 端到端同步加载真实 PDB 并初始化相机 fit bounds（供 E2E 测试与无头首帧验证）
     pub fn e2e_open_pdb_real(&mut self, path: impl AsRef<Path>) -> anyhow::Result<()> {
+        let path = path.as_ref();
+        let mol = molnova_io::load::load_file(path)?;
+        let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+        self.active_scene = Some(Arc::new(mol));
+        self.load_status = LoadStatus::Ready;
+        self.pending_upload = true;
+        let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];
+        let max_f32 = [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32];
+        self.camera.fit_bounds(min_f32, max_f32);
+        Ok(())
+    }
+
+    /// 端到端同步加载真实 GRO 并初始化相机 fit bounds（供 E2E 测试与首帧验证）
+    pub fn e2e_open_gro_real(&mut self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         let path = path.as_ref();
         let mol = molnova_io::load::load_file(path)?;
         let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
