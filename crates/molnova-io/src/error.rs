@@ -49,3 +49,39 @@ pub enum ParseError {
         message: String,
     },
 }
+
+impl ParseError {
+    pub fn malformed(
+        format: &'static str,
+        line: usize,
+        field: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Malformed {
+            format,
+            line,
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn contextual(
+        format: &'static str,
+        path: impl Into<String>,
+        line: usize,
+        column: usize,
+        field: impl Into<String>,
+        raw_record: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Contextual(Box::new(ContextualParseError {
+            format,
+            path: path.into(),
+            line,
+            column,
+            field: field.into(),
+            raw_record: raw_record.into(),
+            message: message.into(),
+        }))
+    }
+}

@@ -17,7 +17,7 @@ pub mod project;
 pub mod state;
 
 pub use app::MolNovaApp;
-pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
+pub use diagnostics::{AppError, DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
 pub use input::{DragMode, InputState, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
