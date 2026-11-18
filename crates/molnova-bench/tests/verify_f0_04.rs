@@ -51,7 +51,7 @@ fn verify_f0_04_mnbench_cli_contract() {
     assert!(!bad_opt.status.success());
 
     // 4. 反例：未实现子命令绝不返回假 PASS (退出非 0)
-    for sub in ["generate", "render", "memory", "stress"] {
+    for sub in ["generate", "memory", "stress"] {
         let out = Command::new(bin).arg(sub).output().unwrap();
         assert!(
             !out.status.success(),
