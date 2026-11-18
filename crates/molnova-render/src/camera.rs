@@ -127,6 +127,27 @@ impl Camera {
         }
     }
 
+    /// 自动调整相机位置与目标点，使包围盒 min..max 完整居中并填充视野
+    pub fn fit_bounds(&mut self, min: [f32; 3], max: [f32; 3]) {
+        let center = Point3::new(
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        );
+        let dx = (max[0] - min[0]).abs();
+        let dy = (max[1] - min[1]).abs();
+        let dz = (max[2] - min[2]).abs();
+        let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(1.0);
+
+        let half_fov = (self.fov_y * 0.5).max(0.1);
+        let distance = (radius / half_fov.sin()) * 1.25;
+
+        self.target = center;
+        self.eye = center + Vector3::new(0.0, 0.0, distance);
+        self.near = (distance - radius * 2.0).max(0.1);
+        self.far = distance + radius * 3.0;
+    }
+
     /// 轨道旋转（水平和垂直角度，弧度）
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
         // 简化：围绕目标旋转

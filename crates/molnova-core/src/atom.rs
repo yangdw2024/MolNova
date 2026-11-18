@@ -22,6 +22,12 @@ impl AtomId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementIndex(pub u8);
 
+impl From<u8> for ElementIndex {
+    fn from(val: u8) -> Self {
+        Self(val)
+    }
+}
+
 /// 原子位置（埃，f64 用于精确计算）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionAngstrom(pub [f64; 3]);
