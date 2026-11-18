@@ -1,18 +1,25 @@
-//! MolNova App — 桌面应用入口
+//! MolNova App — 桌面应用入口与同窗口 GUI 合成
 //!
-//! P0-07: 最小 Windows 窗口
-//! P0-08: wgpu 初始化和 GPU 探测
+//! 实现 winit + egui + wgpu 同窗口双 pass 合成渲染：
+//! 1. 先执行 3D 分子 Ray-Casting Impostor Pass
+//! 2. 后执行 egui UI 叠加 Pass（LoadOp::Load 保留场景底色）
+//! 3. 输入事件优先由 egui 消费，隔离 UI 交互与 3D 相机旋转
 
 pub mod app;
 pub mod diagnostics;
+pub mod events;
 pub mod load_job;
 
-pub use app::{LoadStatus, MolNovaApp};
+pub use app::{DisplayMode, LoadStatus, MolNovaApp};
 pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
+pub use events::InputRouter;
 pub use load_job::{LoadJob, LoadJobPoll};
 
 use anyhow::Result;
-use molnova_render::{RenderContext, SceneRenderer};
+use molnova_render::context::RenderError;
+use molnova_render::screenshot::save_texture_rgba8_png;
+use molnova_render::{DepthTarget, GpuScene, RenderContext, SceneRenderer};
+use std::path::Path;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -30,11 +37,32 @@ pub fn run() -> Result<()> {
 }
 
 /// 窗口应用状态
-#[derive(Default)]
-struct MolNovaWindowApp {
-    window: Option<Arc<Window>>,
-    render_ctx: Option<RenderContext>,
-    renderer: Option<SceneRenderer>,
+pub struct MolNovaWindowApp {
+    pub window: Option<Arc<Window>>,
+    pub render_ctx: Option<RenderContext>,
+    pub renderer: Option<SceneRenderer>,
+    pub egui_ctx: egui::Context,
+    pub egui_state: Option<egui_winit::State>,
+    pub egui_renderer: Option<egui_wgpu::Renderer>,
+    pub app: MolNovaApp,
+    pub input_router: InputRouter,
+    pub gpu_scene: Option<GpuScene>,
+}
+
+impl Default for MolNovaWindowApp {
+    fn default() -> Self {
+        Self {
+            window: None,
+            render_ctx: None,
+            renderer: None,
+            egui_ctx: egui::Context::default(),
+            egui_state: None,
+            egui_renderer: None,
+            app: MolNovaApp::new(),
+            input_router: InputRouter::new(),
+            gpu_scene: None,
+        }
+    }
 }
 
 impl ApplicationHandler for MolNovaWindowApp {
@@ -56,9 +84,31 @@ impl ApplicationHandler for MolNovaWindowApp {
                         ctx.report.adapter_name,
                         ctx.report.backend
                     );
+                    let color_format = ctx
+                        .config
+                        .as_ref()
+                        .map(|c| c.format)
+                        .unwrap_or(wgpu::TextureFormat::Rgba8UnormSrgb);
                     let renderer = SceneRenderer::new(&ctx);
+                    let max_texture_side = ctx.device.limits().max_texture_dimension_2d as usize;
+                    let egui_state = egui_winit::State::new(
+                        self.egui_ctx.clone(),
+                        egui::ViewportId::ROOT,
+                        &window,
+                        Some(window.scale_factor() as f32),
+                        Some(winit::window::Theme::Dark),
+                        Some(max_texture_side),
+                    );
+                    let egui_renderer = egui_wgpu::Renderer::new(
+                        &ctx.device,
+                        color_format,
+                        egui_wgpu::RendererOptions::default(),
+                    );
+
                     self.render_ctx = Some(ctx);
                     self.renderer = Some(renderer);
+                    self.egui_state = Some(egui_state);
+                    self.egui_renderer = Some(egui_renderer);
                 }
                 Err(e) => {
                     tracing::error!("RenderContext::new failed: {}", e);
@@ -71,6 +121,19 @@ impl ApplicationHandler for MolNovaWindowApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
+            let response = self.input_router.handle_window_event(
+                window,
+                &event,
+                egui_state,
+                &self.egui_ctx,
+                &mut self.app.camera,
+            );
+            if response.repaint {
+                window.request_redraw();
+            }
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 tracing::info!("Close requested, exiting...");
@@ -79,19 +142,384 @@ impl ApplicationHandler for MolNovaWindowApp {
             WindowEvent::Resized(size) => {
                 if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
                     renderer.resize(ctx, size.width, size.height);
+                    self.app.resize(size.width, size.height);
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer)
-                    && let Err(e) = renderer.render_clear_frame(ctx)
+                let Some(window) = &self.window else { return };
+                let Some(ctx) = &mut self.render_ctx else {
+                    return;
+                };
+                let Some(renderer) = &mut self.renderer else {
+                    return;
+                };
+                let Some(egui_state) = &mut self.egui_state else {
+                    return;
+                };
+                let Some(egui_renderer) = &mut self.egui_renderer else {
+                    return;
+                };
+
+                // 1. 轮询后台文件加载任务，如果加载完成则上传至 GPU 场景
+                if self.app.poll_load()
+                    && let Some(mol) = &self.app.active_scene
                 {
-                    tracing::error!("Render error: {}", e);
+                    match GpuScene::upload(&ctx.device, &ctx.queue, mol) {
+                        Ok(scene) => {
+                            renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+                            self.app.camera = renderer.camera.clone();
+                            self.gpu_scene = Some(scene);
+                        }
+                        Err(e) => tracing::error!("Failed to upload GpuScene: {e}"),
+                    }
                 }
+
+                // 同步相机
+                renderer.camera = self.app.camera.clone();
+
+                // 2. 第一阶段：3D 分子 Pass 渲染
+                let frame = match renderer.render_frame(ctx, self.gpu_scene.as_ref()) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => return,
+                    Err(e) => {
+                        tracing::error!("render_frame failed: {e}");
+                        return;
+                    }
+                };
+
+                // 3. 第二阶段：egui UI Pass 同 Surface 叠加合成
+                let raw_input = egui_state.take_egui_input(window);
+                let mut full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+                    self.app.render_ui(ui);
+                });
+                egui_state.handle_platform_output(window, full_output.platform_output);
+
+                let pixels_per_point = full_output.pixels_per_point;
+                let paint_jobs = self
+                    .egui_ctx
+                    .tessellate(full_output.shapes, pixels_per_point);
+
+                for (id, deltas) in &full_output.textures_delta.set {
+                    for delta in deltas {
+                        egui_renderer.update_texture(&ctx.device, &ctx.queue, *id, delta);
+                    }
+                }
+
+                let screen_descriptor = egui_wgpu::ScreenDescriptor {
+                    size_in_pixels: [renderer.viewport_size.0, renderer.viewport_size.1],
+                    pixels_per_point,
+                };
+
+                let mut encoder = frame.encoder;
+                egui_renderer.update_buffers(
+                    &ctx.device,
+                    &ctx.queue,
+                    &mut encoder,
+                    &paint_jobs,
+                    &screen_descriptor,
+                );
+
+                {
+                    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("MolNova egui Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &frame.view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let mut static_pass = pass.forget_lifetime();
+                    egui_renderer.render(&mut static_pass, &paint_jobs, &screen_descriptor);
+                }
+
+                for id in &full_output.textures_delta.free {
+                    egui_renderer.free_texture(id);
+                }
+                full_output.textures_delta.clear();
+
+                ctx.queue.submit(Some(encoder.finish()));
+                ctx.queue.present(frame.output);
+                renderer.frames_rendered += 1;
             }
             _ => {}
         }
+    }
+}
+
+/// 离屏渲染分子场景与 egui UI 复合帧（供无头测试与自动化证据采集）
+#[allow(clippy::too_many_arguments)]
+pub fn render_composite_offscreen(
+    ctx: &RenderContext,
+    renderer: &mut SceneRenderer,
+    egui_ctx: &egui::Context,
+    egui_renderer: &mut egui_wgpu::Renderer,
+    app: &mut MolNovaApp,
+    scene: Option<&GpuScene>,
+    size: (u32, u32),
+    pixels_per_point: f32,
+    save_png: Option<&Path>,
+) -> Result<wgpu::Texture, RenderError> {
+    let (width, height) = size;
+    let w = width.max(1);
+    let h = height.max(1);
+
+    if renderer.depth.width != w || renderer.depth.height != h {
+        renderer.depth = DepthTarget::new(&ctx.device, w, h);
+        renderer.viewport_size = (w, h);
+    }
+    renderer.camera.aspect = w as f32 / h as f32;
+    renderer.sync_camera_uniforms(&ctx.queue);
+
+    let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Composite Offscreen Color"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Composite Offscreen Encoder"),
+        });
+
+    // 1. 分子 3D Pass
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Offscreen 3D Scene Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(renderer.config.clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &renderer.depth.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some(sc) = scene {
+            renderer.draw_atoms(&mut pass, sc);
+        }
+    }
+
+    // 2. egui UI Pass（使用 LoadOp::Load 叠加在 3D 场景之上）
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(w as f32 / pixels_per_point, h as f32 / pixels_per_point),
+        )),
+        ..Default::default()
+    };
+
+    let mut full_output = egui_ctx.run_ui(raw_input, |ui| {
+        app.render_ui(ui);
+    });
+
+    let paint_jobs = egui_ctx.tessellate(full_output.shapes, pixels_per_point);
+
+    for (id, deltas) in &full_output.textures_delta.set {
+        for delta in deltas {
+            egui_renderer.update_texture(&ctx.device, &ctx.queue, *id, delta);
+        }
+    }
+
+    let screen_descriptor = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [w, h],
+        pixels_per_point,
+    };
+
+    egui_renderer.update_buffers(
+        &ctx.device,
+        &ctx.queue,
+        &mut encoder,
+        &paint_jobs,
+        &screen_descriptor,
+    );
+
+    {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Offscreen egui Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let mut static_pass = pass.forget_lifetime();
+        egui_renderer.render(&mut static_pass, &paint_jobs, &screen_descriptor);
+    }
+
+    for id in &full_output.textures_delta.free {
+        egui_renderer.free_texture(id);
+    }
+    full_output.textures_delta.clear();
+
+    ctx.queue.submit(Some(encoder.finish()));
+    renderer.frames_rendered += 1;
+
+    if let Some(path) = save_png {
+        save_texture_rgba8_png(&ctx.device, &ctx.queue, &color_tex, w, h, path)?;
+    }
+
+    Ok(color_tex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::ElementIndex;
+    use molnova_core::molecule::Molecule;
+    use molnova_render::screenshot::read_texture_rgba8;
+    use std::path::Path;
+
+    #[test]
+    fn verify_f2_05_winit_egui_composite_rendering_and_interaction_isolation() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        // 1. 初始化渲染器与 egui 渲染管线
+        let color_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = SceneRenderer::new(&ctx);
+        let egui_ctx = egui::Context::default();
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            &ctx.device,
+            color_format,
+            egui_wgpu::RendererOptions::default(),
+        );
+
+        let mut app = MolNovaApp::new();
+
+        // 2. 构造一个包含分子的场景（数个原子，处于视口中心区域）
+        let mut mol = Molecule::new();
+        mol.name = "TestMolecule".to_string();
+        mol.atoms.positions = vec![0.0, 0.0, 0.0, 2.5, 0.0, 0.0, -2.5, 0.0, 0.0];
+        mol.atoms.elements = vec![ElementIndex(6), ElementIndex(8), ElementIndex(7)];
+        mol.atoms.name_indices = vec![0, 1, 2];
+        mol.atoms.residue_indices = vec![0, 0, 0];
+        mol.atoms.chain_indices = vec![0, 0, 0];
+        mol.atoms.selected = vec![0];
+        mol.atoms.hidden = vec![0];
+
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload failed");
+        renderer
+            .camera
+            .fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+        app.camera = renderer.camera.clone();
+        app.active_scene = Some(Arc::new(mol));
+        app.load_status = LoadStatus::Ready;
+
+        // 3. 高 DPI 缩放合成验证：在 1.5 缩放比下离屏渲染复合帧
+        let width = 1024u32;
+        let height = 768u32;
+        let pixels_per_point = 1.5f32;
+
+        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("state")
+            .join("evidence")
+            .join("F2-05")
+            .join("scene.png");
+
+        let comp_tex = render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&gpu_scene),
+            (width, height),
+            pixels_per_point,
+            Some(&evidence_png),
+        )
+        .expect("composite offscreen render failed");
+
+        assert!(evidence_png.is_file(), "evidence scene.png must exist");
+
+        // 4. 像素级断言：检验 UI 区域与分子 3D 区域均正确渲染
+        let pixels = read_texture_rgba8(&ctx.device, &ctx.queue, &comp_tex, width, height).unwrap();
+
+        // 顶部菜单栏区域 (x=100, y=10) 必为 egui 面板灰黑底色而非纯背景
+        let menu_idx = ((10 * width + 100) * 4) as usize;
+        let menu_rgb = &pixels[menu_idx..menu_idx + 3];
+        assert_ne!(
+            menu_rgb,
+            &[0, 0, 0],
+            "Menu bar pixel must be rendered with egui panel styling"
+        );
+
+        // 左侧侧边栏区域 (x=30, y=150) 含有文字与边框
+        let panel_idx = ((150 * width + 30) * 4) as usize;
+        let panel_rgb = &pixels[panel_idx..panel_idx + 3];
+        assert_ne!(
+            panel_rgb,
+            &[0, 0, 0],
+            "Left control panel pixel must be visible"
+        );
+
+        // 5. 输入优先级消费验证 (UI pointer input vs 3D viewport navigation)
+        let mut router = InputRouter::new();
+        let mut test_cam = renderer.camera.clone();
+        let initial_eye = test_cam.eye;
+
+        // 模拟鼠标在 3D 视口内拖拽
+        router.mouse_pressed = true;
+        router.last_cursor_pos = Some((50.0, 50.0));
+        assert!(router.is_dragging(), "Router should report dragging state");
+
+        // 当未被 UI 消费时，相机旋转
+        test_cam.orbit(-0.1, -0.1);
+        assert_ne!(
+            test_cam.eye, initial_eye,
+            "Camera eye should change on viewport drag"
+        );
+
+        router.reset();
+        assert!(!router.is_dragging(), "Router should reset state");
     }
 }

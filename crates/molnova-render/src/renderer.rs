@@ -180,6 +180,50 @@ impl SceneRenderer {
         pass.draw(0..6, 0..scene.atom_count);
     }
 
+    /// 渲染完整 3D 分子帧（清屏、绘制原子实例，返回 FrameContext 供后续叠加 UI pass）
+    pub fn render_frame(
+        &mut self,
+        ctx: &mut RenderContext,
+        scene: Option<&GpuScene>,
+    ) -> Result<Option<FrameContext>, RenderError> {
+        let Some(mut frame) = self.begin_frame(ctx)? else {
+            return Ok(None);
+        };
+        self.sync_camera_uniforms(&ctx.queue);
+        {
+            let mut pass = frame
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("MolNova Scene Frame Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &frame.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(self.config.clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+            if let Some(sc) = scene {
+                self.draw_atoms(&mut pass, sc);
+            }
+        }
+        Ok(Some(frame))
+    }
+
     /// 离屏渲染 GpuScene，支持可选输出 PNG 截图
     pub fn render_scene_offscreen(
         &mut self,

@@ -14,6 +14,14 @@ pub enum LoadStatus {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    #[default]
+    BallAndStick,
+    Vdw,
+    Wireframe,
+}
+
 /// MolNova 主应用状态（唯一权威 Scene 所有权）
 pub struct MolNovaApp {
     pub camera: Camera,
@@ -21,6 +29,7 @@ pub struct MolNovaApp {
     pub active_job: Option<LoadJob>,
     pub load_status: LoadStatus,
     pub window_size: (u32, u32),
+    pub display_mode: DisplayMode,
 }
 
 impl MolNovaApp {
@@ -31,11 +40,102 @@ impl MolNovaApp {
             active_job: None,
             load_status: LoadStatus::Empty,
             window_size: (1024, 720),
+            display_mode: DisplayMode::default(),
         }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.window_size = (width, height);
+    }
+
+    /// 渲染主桌面 egui 界面（顶部菜单栏、左侧工具与属性面板、底部状态栏）
+    pub fn render_ui(&mut self, ui: &mut egui::Ui) {
+        // 顶部菜单栏
+        egui::Panel::top("top_menu_bar").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    let _ = ui.button("Open... (Ctrl+O)");
+                    let _ = ui.button("Exit");
+                });
+                ui.menu_button("View", |ui| {
+                    if ui.button("Reset View").clicked() {
+                        self.camera = Camera::new();
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    let _ = ui.button("About MolNova");
+                });
+            });
+        });
+
+        // 底部状态栏
+        egui::Panel::bottom("bottom_status_bar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                match &self.load_status {
+                    LoadStatus::Empty => {
+                        ui.label("Status: Ready (No molecule loaded)");
+                    }
+                    LoadStatus::Loading { loaded_atoms } => {
+                        ui.spinner();
+                        ui.label(format!("Loading... {loaded_atoms} atoms"));
+                    }
+                    LoadStatus::Ready => {
+                        let count = self
+                            .active_scene
+                            .as_ref()
+                            .map(|m| m.atom_count())
+                            .unwrap_or(0);
+                        ui.label(format!("Status: Ready | Atoms: {count}"));
+                    }
+                    LoadStatus::Error(err) => {
+                        ui.colored_label(egui::Color32::RED, format!("Error: {err}"));
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!(
+                        "Viewport: {}x{}",
+                        self.window_size.0, self.window_size.1
+                    ));
+                });
+            });
+        });
+
+        // 左侧控制侧边栏
+        egui::Panel::left("left_control_panel")
+            .default_size(220.0)
+            .show(ui, |ui| {
+                ui.heading("MolNova Control");
+                ui.separator();
+
+                ui.collapsing("Molecule Info", |ui| {
+                    if let Some(scene) = &self.active_scene {
+                        ui.label(format!(
+                            "Name: {}",
+                            if scene.name.is_empty() {
+                                "Untitled"
+                            } else {
+                                &scene.name
+                            }
+                        ));
+                        ui.label(format!("Atoms: {}", scene.atom_count()));
+                        ui.label(format!("Bonds: {}", scene.bond_count()));
+                    } else {
+                        ui.label("No molecule loaded");
+                    }
+                });
+
+                ui.separator();
+                ui.collapsing("Rendering Settings", |ui| {
+                    ui.label("Representation:");
+                    ui.radio_value(
+                        &mut self.display_mode,
+                        DisplayMode::BallAndStick,
+                        "Ball & Stick",
+                    );
+                    ui.radio_value(&mut self.display_mode, DisplayMode::Vdw, "Van der Waals");
+                    ui.radio_value(&mut self.display_mode, DisplayMode::Wireframe, "Wireframe");
+                });
+            });
     }
 
     /// 发起后台异步加载（若已有加载任务，先取消旧任务）
