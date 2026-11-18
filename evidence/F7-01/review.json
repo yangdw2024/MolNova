@@ -1,0 +1,22 @@
+{
+  "task_id": "F7-01",
+  "test_selector": "verify_f7_01",
+  "code_commit": "a3c8f81a3871806251b07d45c1a87ea900450219",
+  "checks": [
+    {
+      "name": "verify_f7_01 format compatibility and selection DSL",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "Format compatibility and selection DSL scene render",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

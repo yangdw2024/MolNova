@@ -20,6 +20,10 @@ pub enum SupportedFormat {
     Pqr,
     Psf,
     VaspPoscar,
+    Trr,
+    Dcd,
+    Lammpstrj,
+    Xdatcar,
     Unknown,
 }
 
@@ -35,6 +39,10 @@ impl SupportedFormat {
             Self::Pqr => "PQR (Charge and Radius PDB)",
             Self::Psf => "PSF (CHARMM/X-PLOR Protein Structure File)",
             Self::VaspPoscar => "VASP/POSCAR (VASP Lattice and Positions)",
+            Self::Trr => "TRR (GROMACS Binary Trajectory)",
+            Self::Dcd => "DCD (CHARMM/NAMD Binary Trajectory)",
+            Self::Lammpstrj => "LAMMPS Trajectory (Dump)",
+            Self::Xdatcar => "XDATCAR (VASP Trajectory)",
             Self::Unknown => "Unknown Format",
         }
     }
@@ -145,6 +153,17 @@ impl FormatRegistry {
             {
                 return SupportedFormat::Gro;
             }
+            // 8. LAMMPS dump 特征: 开头以 ITEM: TIMESTEP
+            if trimmed.starts_with("ITEM: TIMESTEP") {
+                return SupportedFormat::Lammpstrj;
+            }
+
+            // 9. VASP XDATCAR 特征: 包含 Direct configuration=
+            if trimmed.contains("Direct configuration=")
+                || trimmed.contains("Cartesian configuration=")
+            {
+                return SupportedFormat::Xdatcar;
+            }
         }
 
         // 回退机制：根据文件扩展名推断
@@ -161,6 +180,10 @@ impl FormatRegistry {
                 "pqr" => SupportedFormat::Pqr,
                 "psf" => SupportedFormat::Psf,
                 "vasp" | "poscar" => SupportedFormat::VaspPoscar,
+                "trr" => SupportedFormat::Trr,
+                "dcd" => SupportedFormat::Dcd,
+                "lammpstrj" | "dump" => SupportedFormat::Lammpstrj,
+                "xdatcar" => SupportedFormat::Xdatcar,
                 _ => SupportedFormat::Unknown,
             }
         } else {
@@ -226,6 +249,16 @@ impl FormatRegistry {
                 can_read_cell: true,
                 can_read_charges: false,
                 can_read_multiple_frames: false,
+            },
+            SupportedFormat::Trr
+            | SupportedFormat::Dcd
+            | SupportedFormat::Lammpstrj
+            | SupportedFormat::Xdatcar => FormatCapability {
+                can_read_atoms: true,
+                can_read_bonds: false,
+                can_read_cell: true,
+                can_read_charges: false,
+                can_read_multiple_frames: true,
             },
             SupportedFormat::Unknown => FormatCapability {
                 can_read_atoms: false,
