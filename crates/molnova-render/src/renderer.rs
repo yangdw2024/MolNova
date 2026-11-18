@@ -1,8 +1,9 @@
 //! Renderer — 真实 wgpu 帧生命周期、深度附件与错误恢复
 
+use crate::bonds::GpuBondBuffer;
 use crate::camera::{Camera, CameraUniforms};
 use crate::context::{RenderContext, RenderError};
-use crate::pipelines::SpherePipeline;
+use crate::pipelines::{CylinderPipeline, LinePipeline, PointsPipeline, SpherePipeline};
 use crate::screenshot::save_texture_rgba8_png;
 use crate::upload::GpuScene;
 use std::path::Path;
@@ -17,10 +18,32 @@ pub enum RenderMode {
     Cartoon,
 }
 
+/// 分子显示表示法（F3-03 规范契约）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepresentationMode {
+    Points,
+    Vdw,
+    Line,
+    #[default]
+    BallStick,
+}
+
+/// 单帧绘制调用与几何统计
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawStats {
+    pub mode: RepresentationMode,
+    pub atom_count: u32,
+    pub bond_count: u32,
+    pub draw_calls: u32,
+    pub vertices_drawn: u64,
+    pub has_ambiguous_bonds: bool,
+}
+
 /// 渲染器配置
 #[derive(Debug, Clone)]
 pub struct RenderConfig {
     pub mode: RenderMode,
+    pub representation: RepresentationMode,
     pub sphere_quality: f32,
     pub bond_radius: f32,
     pub show_labels: bool,
@@ -31,6 +54,7 @@ impl Default for RenderConfig {
     fn default() -> Self {
         Self {
             mode: RenderMode::BallAndStick,
+            representation: RepresentationMode::BallStick,
             sphere_quality: 1.0,
             bond_radius: 0.2,
             show_labels: false,
@@ -97,8 +121,12 @@ pub struct SceneRenderer {
     pub viewport_size: (u32, u32),
     pub frames_rendered: u64,
     pub sphere_pipeline: SpherePipeline,
+    pub points_pipeline: PointsPipeline,
+    pub cylinder_pipeline: CylinderPipeline,
+    pub line_pipeline: LinePipeline,
     pub camera_uniform_buffer: wgpu::Buffer,
     pub camera_bind_group: wgpu::BindGroup,
+    pub last_draw_stats: DrawStats,
 }
 
 pub type Renderer = SceneRenderer;
@@ -118,6 +146,24 @@ impl SceneRenderer {
             .unwrap_or(wgpu::TextureFormat::Rgba8UnormSrgb);
         let sphere_pipeline =
             SpherePipeline::new(&ctx.device, color_format, Some(DepthTarget::FORMAT));
+        let points_pipeline = PointsPipeline::new(
+            &ctx.device,
+            color_format,
+            Some(DepthTarget::FORMAT),
+            &sphere_pipeline.bind_group_layout,
+        );
+        let cylinder_pipeline = CylinderPipeline::new(
+            &ctx.device,
+            color_format,
+            Some(DepthTarget::FORMAT),
+            &sphere_pipeline.bind_group_layout,
+        );
+        let line_pipeline = LinePipeline::new(
+            &ctx.device,
+            color_format,
+            Some(DepthTarget::FORMAT),
+            &sphere_pipeline.bind_group_layout,
+        );
 
         let camera = Camera::new();
         let uniforms = camera.build_uniforms();
@@ -146,8 +192,12 @@ impl SceneRenderer {
             viewport_size: (w.max(1), h.max(1)),
             frames_rendered: 0,
             sphere_pipeline,
+            points_pipeline,
+            cylinder_pipeline,
+            line_pipeline,
             camera_uniform_buffer,
             camera_bind_group,
+            last_draw_stats: DrawStats::default(),
         }
     }
 
@@ -155,13 +205,24 @@ impl SceneRenderer {
         self.config.mode = mode;
     }
 
+    /// 设置分子显示表示法（F3-03 契约方法）
+    pub fn set_representation(&mut self, mode: RepresentationMode) {
+        self.config.representation = mode;
+    }
+
     pub fn update_camera(&mut self, camera: Camera) {
         self.camera = camera;
     }
 
-    /// 将当前相机参数同步至 GPU Uniform 缓冲区
+    /// 将当前相机参数同步至 GPU Uniform 缓冲区（按表示法自动调节半径缩放）
     pub fn sync_camera_uniforms(&self, queue: &wgpu::Queue) {
-        let uniforms = self.camera.build_uniforms();
+        let r_scale = match self.config.representation {
+            RepresentationMode::Points => 0.22,
+            RepresentationMode::Vdw => 1.0,
+            RepresentationMode::Line => 0.1,
+            RepresentationMode::BallStick => 0.35,
+        };
+        let uniforms = self.camera.build_uniforms_with_scale(r_scale);
         queue.write_buffer(
             &self.camera_uniform_buffer,
             0,
@@ -169,7 +230,7 @@ impl SceneRenderer {
         );
     }
 
-    /// 在指定的 RenderPass 中绘制 GpuScene 中的所有原子
+    /// 在指定的 RenderPass 中绘制 GpuScene 中的所有原子（球体 Impostor 管线）
     pub fn draw_atoms<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scene: &'a GpuScene) {
         if scene.atom_count == 0 {
             return;
@@ -178,6 +239,105 @@ impl SceneRenderer {
         pass.set_bind_group(0, &self.camera_bind_group, &[]);
         pass.set_vertex_buffer(0, scene.atom_buffer.slice(..));
         pass.draw(0..6, 0..scene.atom_count);
+    }
+
+    /// 在指定的 RenderPass 中绘制点云（Points 管线，F3-03 契约）
+    pub fn draw_points<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scene: &'a GpuScene) {
+        if scene.atom_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.points_pipeline.pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_vertex_buffer(0, scene.atom_buffer.slice(..));
+        pass.draw(0..6, 0..scene.atom_count);
+    }
+
+    /// 在指定的 RenderPass 中绘制键（Line 或 BallStick 圆柱体管线，F3-03 契约）
+    pub fn draw_bonds<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bonds: &'a GpuBondBuffer) {
+        if bonds.bond_count == 0 {
+            return;
+        }
+        match self.config.representation {
+            RepresentationMode::Line => {
+                if let Some(ref buf) = bonds.line_buffer {
+                    pass.set_pipeline(&self.line_pipeline.pipeline);
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..(bonds.bond_count * 2), 0..1);
+                }
+            }
+            RepresentationMode::BallStick => {
+                if let Some(ref buf) = bonds.cylinder_buffer {
+                    pass.set_pipeline(&self.cylinder_pipeline.pipeline);
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..6, 0..bonds.bond_count);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 统一分子场景绘制（综合原子、键与表示法调度并统计）
+    pub fn draw_scene<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        scene: &'a GpuScene,
+        bonds: Option<&'a GpuBondBuffer>,
+    ) -> DrawStats {
+        let mut draw_calls = 0u32;
+        let mut vertices_drawn = 0u64;
+        let bond_count = bonds.map(|b| b.bond_count).unwrap_or(0);
+        let has_ambiguous = bonds.map(|b| b.has_ambiguous_bonds).unwrap_or(false);
+
+        match self.config.representation {
+            RepresentationMode::Points => {
+                if scene.atom_count > 0 {
+                    self.draw_points(pass, scene);
+                    draw_calls += 1;
+                    vertices_drawn += (scene.atom_count as u64) * 6;
+                }
+            }
+            RepresentationMode::Vdw => {
+                if scene.atom_count > 0 {
+                    self.draw_atoms(pass, scene);
+                    draw_calls += 1;
+                    vertices_drawn += (scene.atom_count as u64) * 6;
+                }
+            }
+            RepresentationMode::Line => {
+                if let Some(b) = bonds {
+                    if b.bond_count > 0 {
+                        self.draw_bonds(pass, b);
+                        draw_calls += 1;
+                        vertices_drawn += (b.bond_count as u64) * 2;
+                    }
+                }
+            }
+            RepresentationMode::BallStick => {
+                if scene.atom_count > 0 {
+                    self.draw_atoms(pass, scene);
+                    draw_calls += 1;
+                    vertices_drawn += (scene.atom_count as u64) * 6;
+                }
+                if let Some(b) = bonds {
+                    if b.bond_count > 0 {
+                        self.draw_bonds(pass, b);
+                        draw_calls += 1;
+                        vertices_drawn += (b.bond_count as u64) * 6;
+                    }
+                }
+            }
+        }
+
+        DrawStats {
+            mode: self.config.representation,
+            atom_count: scene.atom_count,
+            bond_count,
+            draw_calls,
+            vertices_drawn,
+            has_ambiguous_bonds: has_ambiguous,
+        }
     }
 
     /// 渲染完整 3D 分子帧（清屏、绘制原子实例，返回 FrameContext 供后续叠加 UI pass）
@@ -232,6 +392,18 @@ impl SceneRenderer {
         size: (u32, u32),
         save_png: Option<&Path>,
     ) -> Result<wgpu::Texture, RenderError> {
+        self.render_scene_offscreen_with_bonds(ctx, scene, None, size, save_png)
+    }
+
+    /// 离屏渲染 GpuScene 及可选 GpuBondBuffer，支持根据当前表示法渲染点/VDW/线条/球棍
+    pub fn render_scene_offscreen_with_bonds(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        bonds: Option<&GpuBondBuffer>,
+        size: (u32, u32),
+        save_png: Option<&Path>,
+    ) -> Result<wgpu::Texture, RenderError> {
         let (width, height) = size;
         let w = width.max(1);
         let h = height.max(1);
@@ -264,7 +436,7 @@ impl SceneRenderer {
                 label: Some("SceneRenderer Offscreen Encoder"),
             });
 
-        {
+        let stats = {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("SceneRenderer Offscreen Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -289,8 +461,9 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
 
-            self.draw_atoms(&mut pass, scene);
-        }
+            self.draw_scene(&mut pass, scene, bonds)
+        };
+        self.last_draw_stats = stats;
 
         ctx.queue.submit(Some(encoder.finish()));
         self.frames_rendered += 1;

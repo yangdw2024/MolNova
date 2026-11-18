@@ -171,7 +171,192 @@ impl SpherePipeline {
             bind_group_layout,
         }
     }
+}
 
+/// 点云渲染管线
+pub struct PointsPipeline {
+    pub pipeline: wgpu::RenderPipeline,
+}
+
+impl PointsPipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("MolNova Points Shader Module"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/points.wgsl").into()),
+        });
+        let layout = create_sphere_pipeline_layout(device, bind_group_layout);
+        let depth_stencil = depth_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Points RenderPipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(sphere_vertex_buffer_layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+}
+
+/// Ray-Cylinder Impostor 键渲染管线
+pub struct CylinderPipeline {
+    pub pipeline: wgpu::RenderPipeline,
+}
+
+impl CylinderPipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("MolNova Bonds Cylinder Shader Module"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
+        });
+        let layout = create_sphere_pipeline_layout(device, bind_group_layout);
+        let depth_stencil = depth_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Cylinder RenderPipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_cylinder"),
+                buffers: &[Some(crate::bonds::bond_instance_layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_cylinder"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+}
+
+/// 线框键渲染管线
+pub struct LinePipeline {
+    pub pipeline: wgpu::RenderPipeline,
+}
+
+impl LinePipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: Option<wgpu::TextureFormat>,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("MolNova Bonds Line Shader Module"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
+        });
+        let layout = create_sphere_pipeline_layout(device, bind_group_layout);
+        let depth_stencil = depth_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Line RenderPipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_line"),
+                buffers: &[Some(crate::bonds::line_vertex_layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_line"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+}
+
+impl SpherePipeline {
     /// 在给定的 RenderPass 中绘制球体实例集合
     pub fn draw_spheres<'a>(
         &'a self,
@@ -455,5 +640,160 @@ mod tests {
             )
             .expect("failed to save evidence scene.png");
         assert!(evidence_png.is_file(), "evidence scene.png must exist");
+    }
+
+    #[test]
+    fn verify_f3_03_four_representations_and_bonds_differ() {
+        use crate::bonds::GpuBondBuffer;
+        use crate::renderer::{RepresentationMode, SceneRenderer};
+        use crate::upload::GpuScene;
+        use molnova_core::atom::AtomId;
+        use molnova_core::molecule::Molecule;
+        use molnova_core::sha256::sha256_bytes;
+
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        let mut mol = Molecule::new();
+        // 构造具有代表性的多原子化学结构：中心 C (Z=6)，连接 O (Z=8), N (Z=7), Cl (Z=17)
+        mol.atoms.positions = vec![
+            0.0, 0.0, 0.0,      // Atom 0: C
+            1.4, 0.0, 0.0,      // Atom 1: O
+            -0.8, 1.2, 0.0,     // Atom 2: N
+            0.0, -1.0, 1.4,     // Atom 3: Cl
+        ];
+        mol.atoms.elements = vec![
+            6u8.into(),
+            8u8.into(),
+            7u8.into(),
+            17u8.into(),
+        ];
+        mol.bonds.push(AtomId(0), AtomId(1), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
+        mol.bonds.push(AtomId(0), AtomId(2), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
+        mol.bonds.push(AtomId(0), AtomId(3), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
+
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("Upload scene failed");
+        let gpu_bonds = GpuBondBuffer::from_molecule(&ctx.device, &mol, false, 0.18);
+        assert_eq!(gpu_bonds.bond_count, 3);
+        assert!(!gpu_bonds.has_ambiguous_bonds);
+
+        let mut renderer = SceneRenderer::new(&ctx);
+        if let Some((min_b, max_b)) = mol.bounding_box() {
+            let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];
+            let max_f32 = [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32];
+            renderer.camera.fit_bounds(min_f32, max_f32);
+        }
+
+        let size = (1024, 768);
+
+        // 1. Points 模式渲染
+        renderer.set_representation(RepresentationMode::Points);
+        let tex_pts = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, Some(&gpu_bonds), size, None)
+            .expect("Render points failed");
+        let stats_pts = renderer.last_draw_stats;
+        assert_eq!(stats_pts.mode, RepresentationMode::Points);
+        assert_eq!(stats_pts.atom_count, 4);
+        assert_eq!(stats_pts.draw_calls, 1);
+        let px_pts = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_pts, size.0, size.1).unwrap();
+        let hash_pts = sha256_bytes(&px_pts);
+
+        // 2. Vdw 模式渲染（全范德华半径球体，无键）
+        renderer.set_representation(RepresentationMode::Vdw);
+        let tex_vdw = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, Some(&gpu_bonds), size, None)
+            .expect("Render vdw failed");
+        let stats_vdw = renderer.last_draw_stats;
+        assert_eq!(stats_vdw.mode, RepresentationMode::Vdw);
+        assert_eq!(stats_vdw.atom_count, 4);
+        assert_eq!(stats_vdw.draw_calls, 1);
+        let px_vdw = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_vdw, size.0, size.1).unwrap();
+        let hash_vdw = sha256_bytes(&px_vdw);
+
+        // 3. Line 模式渲染（线条管线绘制 3 根键）
+        renderer.set_representation(RepresentationMode::Line);
+        let tex_line = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, Some(&gpu_bonds), size, None)
+            .expect("Render line failed");
+        let stats_line = renderer.last_draw_stats;
+        assert_eq!(stats_line.mode, RepresentationMode::Line);
+        assert_eq!(stats_line.bond_count, 3);
+        assert_eq!(stats_line.draw_calls, 1);
+        assert_eq!(stats_line.vertices_drawn, 6);
+        let px_line = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_line, size.0, size.1).unwrap();
+        let hash_line = sha256_bytes(&px_line);
+
+        // 4. BallStick 模式渲染（缩小球 + 圆柱体键，生成证据截图）
+        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("state")
+            .join("evidence")
+            .join("F3-03")
+            .join("scene.png");
+        renderer.set_representation(RepresentationMode::BallStick);
+        let tex_bs = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, Some(&gpu_bonds), size, Some(&evidence_png))
+            .expect("Render ball-stick failed");
+        let stats_bs = renderer.last_draw_stats;
+        assert_eq!(stats_bs.mode, RepresentationMode::BallStick);
+        assert_eq!(stats_bs.atom_count, 4);
+        assert_eq!(stats_bs.bond_count, 3);
+        assert_eq!(stats_bs.draw_calls, 2);
+        let px_bs = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_bs, size.0, size.1).unwrap();
+        let hash_bs = sha256_bytes(&px_bs);
+
+        // 5. 验收铁律：四模式源同一 Molecule 且在像素哈希和 draw 统计上 100% 互不相同
+        let mut hashes = std::collections::BTreeSet::new();
+        hashes.insert(hash_pts);
+        hashes.insert(hash_vdw);
+        hashes.insert(hash_line);
+        hashes.insert(hash_bs);
+        assert_eq!(
+            hashes.len(),
+            4,
+            "All four representation modes (Points, VDW, Line, BallStick) MUST produce distinct pixel hashes"
+        );
+
+        // 像素点计数与面积层级核验
+        let bg = [px_pts[0], px_pts[1], px_pts[2], px_pts[3]];
+        let count_non_bg = |px: &[u8]| px.chunks_exact(4).filter(|p| p != &bg).count();
+        let pts_cnt = count_non_bg(&px_pts);
+        let vdw_cnt = count_non_bg(&px_vdw);
+        let line_cnt = count_non_bg(&px_line);
+        let bs_cnt = count_non_bg(&px_bs);
+
+        assert!(pts_cnt > 0, "Points mode must render visible pixels");
+        assert!(vdw_cnt > 0, "VDW mode must render visible pixels");
+        assert!(line_cnt > 0, "Line mode must render visible pixels");
+        assert!(bs_cnt > 0, "BallStick mode must render visible pixels");
+
+        // VDW 占据最大表面面积，Points 占据较小离散像素
+        assert!(vdw_cnt > bs_cnt, "VDW spheres must cover more pixels than Ball&Stick balls, got vdw={}, bs={}", vdw_cnt, bs_cnt);
+        assert!(vdw_cnt > pts_cnt, "VDW spheres must cover more pixels than Points, got vdw={}, pts={}", vdw_cnt, pts_cnt);
+
+        // 6. 歧义状态（Ambiguity）与几何推断（Inference）核验
+        let mut amb_mol = Molecule::new();
+        amb_mol.atoms.positions = vec![0.0, 0.0, 0.0, 1.4, 0.0, 0.0];
+        amb_mol.atoms.elements = vec![6u8.into(), 6u8.into()];
+        amb_mol.bonds.conect_stats.duplicate_source_labels = 42;
+        let amb_bonds = GpuBondBuffer::from_molecule(&ctx.device, &amb_mol, false, 0.2);
+        assert!(amb_bonds.has_ambiguous_bonds, "Duplicate CONECT labels must trigger ambiguous bond status");
+
+        let mut no_bond_mol = Molecule::new();
+        no_bond_mol.atoms.positions = vec![0.0, 0.0, 0.0, 1.2, 0.0, 0.0];
+        no_bond_mol.atoms.elements = vec![6u8.into(), 6u8.into()];
+        let inferred_bonds = GpuBondBuffer::from_molecule(&ctx.device, &no_bond_mol, true, 0.2);
+        assert!(inferred_bonds.is_inferred, "Geometric inference must mark is_inferred");
+        assert_eq!(inferred_bonds.bond_count, 1, "Nearby carbon atoms must be inferred as bonded");
+
+        assert!(evidence_png.is_file(), "Evidence scene.png must exist");
+        let meta = std::fs::metadata(&evidence_png).unwrap();
+        assert!(meta.len() >= 2000, "Screenshot too small: {}", meta.len());
     }
 }

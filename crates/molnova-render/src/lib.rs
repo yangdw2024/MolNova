@@ -2,6 +2,7 @@
 
 // #![warn(missing_docs)]  // TODO: 后续阶段启用
 
+pub mod bonds;
 pub mod camera;
 pub mod context;
 pub mod gpu_types;
@@ -10,12 +11,16 @@ pub mod renderer;
 pub mod screenshot;
 pub mod upload;
 
+pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraUniforms};
 pub use context::{DeviceReport, GpuTier, RenderContext};
 pub use gpu_types::GpuAtom;
 pub use pipelines::{
-    SphereInstance, SpherePipeline, create_sphere_bind_group_layout, create_sphere_pipeline,
+    CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,
+    create_sphere_bind_group_layout, create_sphere_pipeline,
 };
-pub use renderer::{DepthTarget, RenderMode, Renderer, SceneRenderer};
+pub use renderer::{
+    DepthTarget, DrawStats, RenderMode, Renderer, RepresentationMode, SceneRenderer,
+};
 pub use screenshot::{read_texture_rgba8, save_texture_rgba8_png};
 pub use upload::GpuScene;

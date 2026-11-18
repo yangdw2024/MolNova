@@ -30,7 +30,8 @@ pub struct CameraUniforms {
     pub near: f32,
     /// 远裁剪面
     pub far: f32,
-    pub _pad0: f32,
+    /// 原子半径比例缩放因子（VDW: 1.0, BallStick: 0.35, Line: 0.1）
+    pub radius_scale: f32,
     pub _pad1: [f32; 2],
 }
 
@@ -106,6 +107,10 @@ impl Camera {
 
     /// 构建 Uniform 缓冲对象
     pub fn build_uniforms(&self) -> CameraUniforms {
+        self.build_uniforms_with_scale(1.0)
+    }
+
+    pub fn build_uniforms_with_scale(&self, radius_scale: f32) -> CameraUniforms {
         let view = self.view_matrix();
         let proj = self.wgpu_projection_matrix();
         let view_proj = proj * view;
@@ -122,7 +127,7 @@ impl Camera {
             camera_pos: [self.eye.x, self.eye.y, self.eye.z],
             near: self.near,
             far: self.far,
-            _pad0: 0.0,
+            radius_scale,
             _pad1: [0.0, 0.0],
         }
     }

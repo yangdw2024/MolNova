@@ -21,6 +21,28 @@ pub struct GpuAtom {
 }
 
 impl GpuAtom {
+    /// 获取原子序数对应的 CPK 颜色 [r, g, b, a]
+    pub fn element_color(element_atomic_number: u8) -> [f32; 4] {
+        let z = element_atomic_number as usize;
+        let elem = if z < ELEMENTS.len() {
+            &ELEMENTS[z]
+        } else {
+            &UNKNOWN
+        };
+        [elem.color[0], elem.color[1], elem.color[2], 1.0]
+    }
+
+    /// 获取原子序数对应的共价半径（单位：埃）
+    pub fn element_covalent_radius(element_atomic_number: u8) -> f32 {
+        let z = element_atomic_number as usize;
+        let elem = if z < ELEMENTS.len() {
+            &ELEMENTS[z]
+        } else {
+            &UNKNOWN
+        };
+        elem.covalent_radius
+    }
+
     /// 直接由组件构造
     pub const fn new(position: [f32; 3], radius: f32, color: [f32; 4]) -> Self {
         Self {

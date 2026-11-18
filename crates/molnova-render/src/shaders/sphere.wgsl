@@ -13,7 +13,7 @@ struct CameraUniforms {
     camera_pos: vec3<f32>,
     near: f32,
     far: f32,
-    _pad0: f32,
+    radius_scale: f32,
     _pad1: vec2<f32>,
 };
 
@@ -50,14 +50,17 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // 将球心变换至相机视图空间
     let center_view = (uniforms.view * vec4<f32>(in.center, 1.0)).xyz;
 
+    let r_scale = max(uniforms.radius_scale, 0.05);
+    let effective_radius = in.radius * r_scale;
+
     // Billboard 扩展尺寸：放大 1.35 倍确保透视投影下球体轮廓边缘不被四边形裁剪
-    let billboard_radius = in.radius * 1.35;
+    let billboard_radius = effective_radius * 1.35;
 
     // 近裁剪面/相机穿透保护分支：
     // 在右手法则视图空间下，相机朝向 -Z 方向，可见物体深度 center_view.z < 0。
     // 近裁剪面位于 z = -uniforms.near。
     var billboard_z = center_view.z;
-    if (center_view.z < 0.0 && (center_view.z + in.radius) >= -uniforms.near) {
+    if (center_view.z < 0.0 && (center_view.z + effective_radius) >= -uniforms.near) {
         billboard_z = min(center_view.z, -uniforms.near - 0.005);
     }
 
@@ -66,7 +69,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip_pos = uniforms.proj * vec4<f32>(quad_pos_view, 1.0);
     out.center_view = center_view;
-    out.radius = in.radius;
+    out.radius = effective_radius;
     out.color = in.color;
     out.pos_view = quad_pos_view;
     return out;
