@@ -1,0 +1,22 @@
+[package]
+name = "molnova-compat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+molnova-core = { path = "../molnova-core" }
+thiserror.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+molnova-app = { path = "../molnova-app" }
+molnova-render = { path = "../molnova-render" }
+tempfile = "3.17"
+wgpu.workspace = true
+egui.workspace = true
+
+[[test]]
+name = "verify_f7_01"
+path = "tests/verify_f7_01.rs"

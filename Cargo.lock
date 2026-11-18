@@ -1353,6 +1353,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "molnova-bench",
+ "molnova-compat",
  "molnova-core",
  "molnova-io",
  "molnova-render",
@@ -1379,6 +1380,21 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
+]
+
+[[package]]
+name = "molnova-compat"
+version = "4.0.0"
+dependencies = [
+ "egui",
+ "molnova-app",
+ "molnova-core",
+ "molnova-render",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
  "wgpu",
 ]
 

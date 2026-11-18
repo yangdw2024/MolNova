@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default)]
 pub struct SelectionPanel {
     pub element_input: String,
+    pub dsl_input: String,
+    pub dsl_error: Option<String>,
     pub hidden_atoms: BTreeSet<AtomId>,
     pub undo_stack: Vec<(SelectionSet, BTreeSet<AtomId>)>,
 }
@@ -115,6 +117,27 @@ impl SelectionPanel {
                         changed = true;
                     }
                 });
+
+                ui.horizontal(|ui| {
+                    ui.label("DSL Query:");
+                    ui.text_edit_singleline(&mut self.dsl_input);
+                    if ui.button("Apply DSL").clicked() {
+                        match molnova_compat::parse_selection_expr(&self.dsl_input) {
+                            Ok(ast) => {
+                                self.push_undo(selection);
+                                *selection = molnova_compat::evaluate_selection(&ast, mol);
+                                self.dsl_error = None;
+                                changed = true;
+                            }
+                            Err(e) => {
+                                self.dsl_error = Some(format!("{}", e));
+                            }
+                        }
+                    }
+                });
+                if let Some(err) = &self.dsl_error {
+                    ui.colored_label(egui::Color32::RED, err);
+                }
 
                 ui.horizontal(|ui| {
                     if ui.button("All").clicked() {

@@ -1,0 +1,22 @@
+{
+  "task_id": "F6-03",
+  "test_selector": "verify_f6_03",
+  "code_commit": "ffd0ca758fb78ed7f515f4e53060bd7e76d44173",
+  "checks": [
+    {
+      "name": "verify_f6_03 OSC scientific analysis, phase domain, pi stacking and XVG",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "OSC scene offscreen rendering",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
