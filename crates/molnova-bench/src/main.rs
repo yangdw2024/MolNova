@@ -76,7 +76,7 @@ fn run(args: &[String]) -> Result<()> {
     match args[0].as_str() {
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
-        "generate" => cmd_unimplemented("generate", &args[1..]),
+        "generate" => cmd_generate(&args[1..]),
         "render" => cmd_render(&args[1..]),
         "memory" => cmd_unimplemented("memory", &args[1..]),
         "stress" => cmd_unimplemented("stress", &args[1..]),
@@ -170,6 +170,7 @@ fn cmd_verify(args: &[String]) -> Result<()> {
 
     let mut input: Option<String> = None;
     let mut reference: Option<String> = None;
+    let mut random_samples: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -184,12 +185,26 @@ fn cmd_verify(args: &[String]) -> Result<()> {
                 let val = args.get(i).context("--reference requires a JSON path")?;
                 reference = Some(val.clone());
             }
+            "--random-samples" => {
+                i += 1;
+                let val = args.get(i).context("--random-samples requires a count")?;
+                random_samples = Some(val.parse().context("invalid --random-samples")?);
+            }
             unknown => bail!("unknown option for verify: '{unknown}'"),
         }
         i += 1;
     }
 
     let input_path = input.context("missing required --input <PATH>")?;
+    if let Some(samples) = random_samples {
+        let verified_count = molnova_bench::fixtures::verify_random_samples(
+            Path::new(&input_path),
+            samples,
+            0x4D4F_4C4E_4F56_4100,
+        )?;
+        println!("STREAM SAMPLES VERIFIED: {verified_count} samples OK");
+        return Ok(());
+    }
     let ref_path = reference.context("missing required --reference <JSON_PATH>")?;
 
     let verified = inspect::verify_against_reference(Path::new(&input_path), Path::new(&ref_path))?;
@@ -300,5 +315,55 @@ fn cmd_render(args: &[String]) -> Result<()> {
             stats.backend
         );
     }
+    Ok(())
+}
+
+fn cmd_generate(args: &[String]) -> Result<()> {
+    let mut atoms: u64 = 1_000_000;
+    let mut seed: u64 = 42;
+    let mut out: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "mnbench generate - Generate deterministic streaming dataset\n\n\
+                     OPTIONS:\n\
+                       --atoms <N>     Number of atoms (e.g. 1000000, 10000000, 100000000)\n\
+                       --seed <S>      Deterministic PRNG seed (default: 42)\n\
+                       --out <PATH>    Output .mnov_stream path"
+                );
+                return Ok(());
+            }
+            "--atoms" => {
+                i += 1;
+                atoms = args
+                    .get(i)
+                    .context("missing value for --atoms")?
+                    .parse()
+                    .context("invalid --atoms")?;
+            }
+            "--seed" => {
+                i += 1;
+                seed = args
+                    .get(i)
+                    .context("missing value for --seed")?
+                    .parse()
+                    .context("invalid --seed")?;
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out = Some(args.get(i).context("missing value for --out")?.clone());
+            }
+            unknown => bail!("unknown option for generate: '{unknown}'"),
+        }
+        i += 1;
+    }
+
+    let out_path = out.context("missing required --out <PATH>")?;
+    let manifest =
+        molnova_bench::fixtures::generate_streaming_dataset(Path::new(&out_path), atoms, seed)?;
+    println!("{}", serde_json::to_string_pretty(&manifest)?);
     Ok(())
 }
