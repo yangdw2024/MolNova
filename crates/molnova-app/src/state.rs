@@ -11,10 +11,12 @@ use crate::panels::measurement::MeasurementPanel;
 use crate::panels::rendering::RenderPanel;
 use crate::panels::selection::SelectionPanel;
 use crate::panels::structure::StructureTree;
+use crate::panels::timeline::{TimelineAction, TimelinePanel};
 use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
 use molnova_core::selection::SelectionSet;
 use molnova_render::camera::Camera;
+use molnova_science::trajectory::TrajectoryCache;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub struct AppState {
     pub inspector_panel: InspectorPanel,
     pub render_panel: RenderPanel,
     pub selection_panel: SelectionPanel,
+    pub trajectory: Option<TrajectoryCache>,
+    pub timeline_panel: TimelinePanel,
 }
 
 impl Default for AppState {
@@ -97,6 +101,69 @@ impl AppState {
             inspector_panel: InspectorPanel::new(),
             render_panel: RenderPanel::new(),
             selection_panel: SelectionPanel::new(),
+            trajectory: None,
+            timeline_panel: TimelinePanel::new(),
+        }
+    }
+
+    /// 附加轨迹数据
+    pub fn attach_trajectory(&mut self, cache: TrajectoryCache) {
+        self.timeline_panel.sync_from_cache(&cache);
+        self.trajectory = Some(cache);
+        self.apply_trajectory_frame();
+    }
+
+    /// 应用当前轨迹帧坐标到权威 active_scene
+    pub fn apply_trajectory_frame(&mut self) {
+        if let Some(traj) = &self.trajectory
+            && let Some(frame) = traj.current_frame()
+            && let Some(scene) = &mut self.active_scene
+        {
+            let mol = Arc::make_mut(scene);
+            let atom_count = mol.atoms.len().min(frame.positions.len());
+            for i in 0..atom_count {
+                mol.atoms.positions[i * 3] = frame.positions[i][0] as f64;
+                mol.atoms.positions[i * 3 + 1] = frame.positions[i][1] as f64;
+                mol.atoms.positions[i * 3 + 2] = frame.positions[i][2] as f64;
+            }
+            if let Some(cell) = frame.cell {
+                mol.cell = Some(cell);
+            }
+            self.pending_upload = true;
+        }
+    }
+
+    /// 时间轴动作处理
+    pub fn handle_timeline_action(&mut self, action: TimelineAction) {
+        if let Some(traj) = &mut self.trajectory {
+            match action {
+                TimelineAction::None => {}
+                TimelineAction::Play => traj.play(),
+                TimelineAction::Pause => traj.pause(),
+                TimelineAction::TogglePlay => traj.toggle_play(),
+                TimelineAction::StepForward => {
+                    let _ = traj.step_forward();
+                }
+                TimelineAction::StepBackward => {
+                    let _ = traj.step_backward();
+                }
+                TimelineAction::FirstFrame => {
+                    let _ = traj.seek(0);
+                }
+                TimelineAction::LastFrame => {
+                    let total = traj.frame_count();
+                    if total > 0 {
+                        let _ = traj.seek(total - 1);
+                    }
+                }
+                TimelineAction::Seek(idx) => {
+                    let _ = traj.seek(idx);
+                }
+                TimelineAction::SpeedChanged(s) => traj.set_speed(s),
+                TimelineAction::LoopChanged(l) => traj.set_loop(l),
+            }
+            self.timeline_panel.sync_from_cache(traj);
+            self.apply_trajectory_frame();
         }
     }
 

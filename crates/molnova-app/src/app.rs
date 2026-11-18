@@ -53,7 +53,31 @@ impl AppState {
                     let _ = ui.button("Distance / Angle / Dihedral");
                 });
                 ui.menu_button("Trajectory", |ui| {
-                    let _ = ui.button("Play / Pause");
+                    if ui.button("Play / Pause").clicked() {
+                        self.handle_timeline_action(
+                            crate::panels::timeline::TimelineAction::TogglePlay,
+                        );
+                    }
+                    if ui.button("Next Frame (>)").clicked() {
+                        self.handle_timeline_action(
+                            crate::panels::timeline::TimelineAction::StepForward,
+                        );
+                    }
+                    if ui.button("Prev Frame (<)").clicked() {
+                        self.handle_timeline_action(
+                            crate::panels::timeline::TimelineAction::StepBackward,
+                        );
+                    }
+                    if ui.button("First Frame (|<)").clicked() {
+                        self.handle_timeline_action(
+                            crate::panels::timeline::TimelineAction::FirstFrame,
+                        );
+                    }
+                    if ui.button("Last Frame (>|)").clicked() {
+                        self.handle_timeline_action(
+                            crate::panels::timeline::TimelineAction::LastFrame,
+                        );
+                    }
                 });
                 ui.menu_button("Analysis", |ui| {
                     let _ = ui.button("Source Metadata");
@@ -63,6 +87,14 @@ impl AppState {
                 });
             });
         });
+
+        // 底部时间轴控制面板（F6-01 契约集成）
+        if self.trajectory.is_some() || self.timeline_panel.open {
+            egui::Panel::bottom("timeline_dock").show(ui, |ui| {
+                let action = self.timeline_panel.ui(ui);
+                self.handle_timeline_action(action);
+            });
+        }
 
         // 底部状态栏
         egui::Panel::bottom("bottom_status_bar").show(ui, |ui| {

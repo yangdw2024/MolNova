@@ -12,6 +12,7 @@ path = "src/main.rs"
 molnova-core = { path = "../molnova-core" }
 molnova-io = { path = "../molnova-io" }
 molnova-render = { path = "../molnova-render" }
+molnova-science = { path = "../molnova-science" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

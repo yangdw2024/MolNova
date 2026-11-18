@@ -4,6 +4,7 @@ members = [
     "crates/molnova-core",
     "crates/molnova-io",
     "crates/molnova-render",
+    "crates/molnova-science",
     "crates/molnova-app",
     "crates/molnova-bench",
 ]
