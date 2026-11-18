@@ -1364,6 +1364,8 @@ dependencies = [
  "anyhow",
  "molnova-core",
  "molnova-io",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

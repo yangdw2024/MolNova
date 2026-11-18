@@ -1,0 +1,200 @@
+{
+  "oracle_version": "1.0",
+  "scope": "independent Python reference; not a Rust test result",
+  "pdb": {
+    "file": "ydw-PM6-FClFCl.pdb",
+    "source_sha256": "05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936",
+    "atoms": 321554,
+    "record_counts": {
+      "CONECT": 323024,
+      "CRYST1": 1,
+      "END": 1,
+      "HEADER": 1,
+      "HETATM": 321554,
+      "REMARK": 5,
+      "TITLE": 1
+    },
+    "elements": {
+      "C": 80692,
+      "Cl": 150380,
+      "F": 780,
+      "H": 84664,
+      "I": 188,
+      "N": 1520,
+      "O": 780,
+      "S": 2550
+    },
+    "directed_conect_raw_pairs": 551000,
+    "unique_undirected_raw_label_pairs": 273522,
+    "source_serial_duplicate_labels": 31300,
+    "conect_raw_refs_ambiguous": 232492,
+    "unique_raw_pairs_with_ambiguous_labels": 62443,
+    "caution": "Raw CONECT token pairs are NOT uniquely resolved AtomId bonds because serial labels collide.",
+    "pdb_serial_policy": "source-specific: decimal through 99999, then uppercase hexadecimal",
+    "xyz_milli_A_sha256": "b653ed63e7d62da4c3aea7970d1e568075293db4c743866fef92b6be41837034",
+    "bond_raw_labels_ascii_padded_sha256": "a595739cbcfb2aac4ab2b36bd8b6548cfc8a31a77eecaca90068dd7b67956ad4",
+    "xyz_bounds_A": {
+      "min": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        399.999,
+        400.0,
+        400.0
+      ]
+    },
+    "samples": {
+      "0": {
+        "serial": "1",
+        "xyz_A": [
+          214.683,
+          133.285,
+          172.074
+        ],
+        "element": "C",
+        "atom_name": "C",
+        "residue": "DON"
+      },
+      "99998": {
+        "serial": "99999",
+        "xyz_A": [
+          325.641,
+          165.616,
+          86.829
+        ],
+        "element": "Cl",
+        "atom_name": "Cl",
+        "residue": "CF"
+      },
+      "99999": {
+        "serial": "186A0",
+        "xyz_A": [
+          325.676,
+          168.302,
+          85.658
+        ],
+        "element": "Cl",
+        "atom_name": "Cl",
+        "residue": "CF"
+      },
+      "100000": {
+        "serial": "186A1",
+        "xyz_A": [
+          173.422,
+          239.902,
+          276.248
+        ],
+        "element": "C",
+        "atom_name": "C",
+        "residue": "CF"
+      },
+      "131298": {
+        "serial": "200E3",
+        "xyz_A": [
+          322.638,
+          268.184,
+          209.069
+        ],
+        "element": "Cl",
+        "atom_name": "Cl",
+        "residue": "CF"
+      },
+      "199999": {
+        "serial": "30D40",
+        "xyz_A": [
+          19.998,
+          233.154,
+          390.641
+        ],
+        "element": "Cl",
+        "atom_name": "Cl",
+        "residue": "CF"
+      },
+      "321553": {
+        "serial": "4E812",
+        "xyz_A": [
+          141.64,
+          12.58,
+          373.597
+        ],
+        "element": "I",
+        "atom_name": "I",
+        "residue": "DIO"
+      }
+    }
+  },
+  "gro": {
+    "file": "FClFCl_md2.gro",
+    "source_sha256": "9197da8bc3290c7f33f2d29ea886d9c56367c000eeae4a584ddb91fbf0c0742c",
+    "atoms": 69110,
+    "declared_atoms": 69110,
+    "frames_in_this_file": 1,
+    "title": "p4PM6-FClFCl-mix",
+    "xyz_milli_A_sha256": "bbaba9e025c7ae434cb25beeba62f502209b9114b6be3d37aba577e882b045ce",
+    "xyz_bounds_A": {
+      "min": [
+        -51.21,
+        -39.84,
+        -18.86
+      ],
+      "max": [
+        131.09,
+        123.29,
+        126.44
+      ]
+    },
+    "box_components_nm": [
+      9.26929,
+      9.26975,
+      9.26975
+    ],
+    "samples": {
+      "0": {
+        "residue_index_field": "1",
+        "residue_name": "PT1",
+        "atom_name": "C1",
+        "atom_index_field": "1",
+        "xyz_A": [
+          38.0,
+          38.51,
+          31.59
+        ]
+      },
+      "9998": {
+        "residue_index_field": "8",
+        "residue_name": "PD4",
+        "atom_name": "H289",
+        "atom_index_field": "9999",
+        "xyz_A": [
+          31.95,
+          86.11,
+          34.74
+        ]
+      },
+      "9999": {
+        "residue_index_field": "8",
+        "residue_name": "PD4",
+        "atom_name": "H290",
+        "atom_index_field": "10000",
+        "xyz_A": [
+          33.56,
+          86.8,
+          34.17
+        ]
+      },
+      "69109": {
+        "residue_index_field": "3",
+        "residue_name": "IC2",
+        "atom_name": "F2",
+        "atom_index_field": "69110",
+        "xyz_A": [
+          80.8,
+          -5.97,
+          -10.34
+        ]
+      }
+    }
+  }
+}

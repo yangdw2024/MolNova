@@ -10,6 +10,7 @@ pub mod element;
 pub mod error;
 pub mod measurement;
 pub mod molecule;
+pub mod sha256;
 pub mod units;
 
 pub use error::{CoreError, Result};

@@ -85,3 +85,48 @@ fn verify_f0_01_clean_windows_workspace_and_toolchain() {
     let _ = std::fs::remove_file(&bad_manifest);
     let _ = std::fs::remove_dir(&temp_dir);
 }
+
+#[test]
+fn verify_f0_02_golden_reference_and_sha256() {
+    use molnova_core::sha256::{sha256_bytes, sha256_file};
+
+    let root = workspace_root();
+    let golden_path = root.join("tests").join("golden").join("reference.json");
+    assert!(
+        golden_path.is_file(),
+        "frozen golden reference.json must exist"
+    );
+
+    let golden_text =
+        std::fs::read_to_string(&golden_path).expect("reference.json must be readable");
+    // 正例：检查 321554/69110/273522/关键哈希是否冻结在 reference.json
+    assert!(golden_text.contains("\"atoms\": 321554"));
+    assert!(golden_text.contains("\"atoms\": 69110"));
+    assert!(golden_text.contains("\"unique_undirected_raw_label_pairs\": 273522"));
+    assert!(
+        golden_text.contains("05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936")
+    );
+    assert!(
+        golden_text.contains("9197da8bc3290c7f33f2d29ea886d9c56367c000eeae4a584ddb91fbf0c0742c")
+    );
+
+    // 正例：fixtures 存在且非空
+    let min_pdb = root.join("tests").join("fixtures").join("minimal.pdb");
+    let min_gro = root.join("tests").join("fixtures").join("minimal.gro");
+    assert!(min_pdb.is_file());
+    assert!(min_gro.is_file());
+
+    // 正例：SHA-256 与 NIST 向量一致
+    assert_eq!(
+        sha256_bytes(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // 反例/边界：篡改 1 字节必须改变 SHA-256，不存在文件必须返回 Err
+    let orig_bytes = std::fs::read(&min_pdb).unwrap();
+    let orig_hash = sha256_file(&min_pdb).unwrap();
+    let mut tampered = orig_bytes.clone();
+    tampered[0] ^= 0x01;
+    assert_ne!(orig_hash, sha256_bytes(&tampered));
+    assert!(sha256_file(&root.join("tests").join("fixtures").join("missing.pdb")).is_err());
+}
