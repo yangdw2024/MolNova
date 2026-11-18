@@ -223,6 +223,93 @@ impl GpuScene {
     }
 }
 
+/// 固定预算 GPU 分块缓存（F5-03 契约结构）
+pub struct GpuTileCache {
+    pub max_bytes: u64,
+    pub used_bytes: u64,
+    pub max_single_buffer_bytes: u64,
+    pub hits: u64,
+    pub misses: u64,
+    tiles: std::collections::HashMap<u64, (wgpu::Buffer, u32, u64)>,
+    lru: std::collections::VecDeque<u64>,
+}
+
+impl GpuTileCache {
+    pub fn new(max_bytes: u64, max_single_buffer_bytes: u64) -> Self {
+        Self {
+            max_bytes: max_bytes.max(4096),
+            used_bytes: 0,
+            max_single_buffer_bytes: max_single_buffer_bytes.max(1024),
+            hits: 0,
+            misses: 0,
+            tiles: std::collections::HashMap::new(),
+            lru: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// 切换场景时清空旧场景 GPU 缓冲，禁止复用上一个场景的 buffer
+    pub fn invalidate_scene(&mut self) {
+        self.tiles.clear();
+        self.lru.clear();
+        self.used_bytes = 0;
+    }
+
+    /// 分块上传指定 tile 至 GPU（尊重 device.limits().max_buffer_size 与自定义上限）(F5-03 契约方法)
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tile_id: u64,
+        atoms: &[GpuAtom],
+    ) -> Result<u32, RenderError> {
+        if let Some((_, count, _)) = self.tiles.get(&tile_id) {
+            self.hits += 1;
+            let c = *count;
+            self.lru.retain(|&id| id != tile_id);
+            self.lru.push_back(tile_id);
+            return Ok(c);
+        }
+
+        self.misses += 1;
+        let bytes_needed = ((atoms.len().max(1)) * std::mem::size_of::<GpuAtom>()) as u64;
+        let hw_limit = device
+            .limits()
+            .max_buffer_size
+            .min(self.max_single_buffer_bytes);
+        if bytes_needed > hw_limit {
+            return Err(RenderError::Pipeline(format!(
+                "Tile {tile_id} size {bytes_needed} exceeds buffer limit {hw_limit}"
+            )));
+        }
+
+        while self.used_bytes + bytes_needed > self.max_bytes {
+            if let Some(evict_id) = self.lru.pop_front() {
+                if let Some((_, _, sz)) = self.tiles.remove(&evict_id) {
+                    self.used_bytes = self.used_bytes.saturating_sub(sz);
+                }
+            } else {
+                break;
+            }
+        }
+
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GpuTileCache Tile Buffer"),
+            size: bytes_needed,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !atoms.is_empty() {
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(atoms));
+        }
+
+        self.used_bytes += bytes_needed;
+        self.lru.push_back(tile_id);
+        self.tiles
+            .insert(tile_id, (buf, atoms.len() as u32, bytes_needed));
+        Ok(atoms.len() as u32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
