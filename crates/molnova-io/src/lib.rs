@@ -8,5 +8,6 @@ pub mod gro;
 pub mod hybrid36;
 pub mod load;
 pub mod pdb;
+pub mod streaming;
 
 pub use error::{ParseError, ParseResult};

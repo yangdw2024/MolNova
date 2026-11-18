@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::residue::{
     AtomNameDictionary, ChainDictionary, ResidueDictionary, UnknownElementDiagnostics,
 };
+use crate::sha256::Sha256;
 
 /// 晶胞（支持正交与三斜晶胞，内部长度统一 Å）
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -21,6 +22,51 @@ pub struct UnitCell {
 }
 
 impl UnitCell {
+    /// 从 PDB CRYST1 参数 (Å, 度) 构造晶胞
+    pub fn from_pdb_cryst1(
+        a: f64,
+        b: f64,
+        c: f64,
+        alpha: f64,
+        beta: f64,
+        gamma: f64,
+    ) -> Option<Self> {
+        if ![a, b, c, alpha, beta, gamma].iter().all(|v| v.is_finite())
+            || a <= 0.0
+            || b <= 0.0
+            || c <= 0.0
+        {
+            return None;
+        }
+        let ar = alpha.to_radians();
+        let br = beta.to_radians();
+        let gr = gamma.to_radians();
+        let cos_a = ar.cos();
+        let cos_b = br.cos();
+        let cos_g = gr.cos();
+        let sin_g = gr.sin();
+        if sin_g.abs() < 1e-12 {
+            return None;
+        }
+        let v1 = [a, 0.0, 0.0];
+        let v2 = [b * cos_g, b * sin_g, 0.0];
+        let cx = c * cos_b;
+        let cy = c * (cos_a - cos_b * cos_g) / sin_g;
+        let cz_sq = c * c - cx * cx - cy * cy;
+        if cz_sq <= 0.0 {
+            return None;
+        }
+        let v3 = [cx, cy, cz_sq.sqrt()];
+        Some(Self {
+            a,
+            b,
+            c,
+            alpha,
+            beta,
+            gamma,
+            matrix_angstrom: [v1, v2, v3],
+        })
+    }
     /// 从 GRO 3 分量或 9 分量盒向量（nm）构造（自动转换至 Å）
     pub fn from_gro_box_nm(values_nm: &[f64]) -> Option<Self> {
         let m = match values_nm.len() {
@@ -94,6 +140,8 @@ pub struct Molecule {
     pub chains: ChainDictionary,
     /// 未识别元素诊断
     pub unknown_elements: UnknownElementDiagnostics,
+    /// 来源 5 字节原始 serial 标签（与 AtomId 0..N-1 一一对应）
+    pub source_serials: Vec<[u8; 5]>,
     /// 晶胞
     pub cell: Option<UnitCell>,
     /// 分子名
@@ -141,5 +189,17 @@ impl Molecule {
             }
         }
         Some((min_p, max_p))
+    }
+
+    /// 计算与独立 golden_oracle.py 一致的规范毫埃 (milli-Å, i64 LE) SHA-256 校验值
+    pub fn xyz_milli_a_sha256(&self) -> String {
+        let mut hasher = Sha256::new();
+        for chunk in self.atoms.positions.as_chunks::<3>().0 {
+            for &coord in chunk {
+                let q = (coord * 1000.0).round() as i64;
+                hasher.update(&q.to_le_bytes());
+            }
+        }
+        hasher.finalize_hex()
     }
 }
