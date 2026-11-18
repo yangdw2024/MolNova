@@ -5,6 +5,35 @@
 
 use nalgebra::{Matrix4, Point3, Vector3};
 
+/// WebGPU 坐标系适配矩阵（将 OpenGL [-1, 1] 深度映射至 WebGPU [0, 1] 深度）
+#[rustfmt::skip]
+pub const OPENGL_TO_WGPU_MATRIX: Matrix4<f32> = Matrix4::new(
+    1.0, 0.0, 0.0, 0.0,
+    0.0, 1.0, 0.0, 0.0,
+    0.0, 0.0, 0.5, 0.5,
+    0.0, 0.0, 0.0, 1.0,
+);
+
+/// 相机 Uniform 缓冲区数据（与 WGSL `CameraUniforms` 内存布局严格 1:1 对齐）
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CameraUniforms {
+    /// 视图投影组合矩阵（投影已映射至 WebGPU [0, 1] 深度）
+    pub view_proj: [f32; 16],
+    /// 视图矩阵
+    pub view: [f32; 16],
+    /// WebGPU 投影矩阵
+    pub proj: [f32; 16],
+    /// 相机观察点世界坐标
+    pub camera_pos: [f32; 3],
+    /// 近裁剪面
+    pub near: f32,
+    /// 远裁剪面
+    pub far: f32,
+    pub _pad0: f32,
+    pub _pad1: [f32; 2],
+}
+
 /// 相机模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraMode {
@@ -63,6 +92,39 @@ impl Camera {
     /// 计算视图 * 投影矩阵
     pub fn view_proj_matrix(&self) -> Matrix4<f32> {
         self.projection_matrix() * self.view_matrix()
+    }
+
+    /// 计算符合 WebGPU [0, 1] 深度约定的投影矩阵
+    pub fn wgpu_projection_matrix(&self) -> Matrix4<f32> {
+        OPENGL_TO_WGPU_MATRIX * self.projection_matrix()
+    }
+
+    /// 计算符合 WebGPU 规范的视图投影组合矩阵
+    pub fn wgpu_view_proj_matrix(&self) -> Matrix4<f32> {
+        self.wgpu_projection_matrix() * self.view_matrix()
+    }
+
+    /// 构建 Uniform 缓冲对象
+    pub fn build_uniforms(&self) -> CameraUniforms {
+        let view = self.view_matrix();
+        let proj = self.wgpu_projection_matrix();
+        let view_proj = proj * view;
+        let mut vp_arr = [0.0f32; 16];
+        vp_arr.copy_from_slice(view_proj.as_slice());
+        let mut v_arr = [0.0f32; 16];
+        v_arr.copy_from_slice(view.as_slice());
+        let mut p_arr = [0.0f32; 16];
+        p_arr.copy_from_slice(proj.as_slice());
+        CameraUniforms {
+            view_proj: vp_arr,
+            view: v_arr,
+            proj: p_arr,
+            camera_pos: [self.eye.x, self.eye.y, self.eye.z],
+            near: self.near,
+            far: self.far,
+            _pad0: 0.0,
+            _pad1: [0.0, 0.0],
+        }
     }
 
     /// 轨道旋转（水平和垂直角度，弧度）

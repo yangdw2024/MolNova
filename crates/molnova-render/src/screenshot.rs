@@ -5,15 +5,14 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-/// 将 GPU 渲染纹理中的 RGBA8 数据回读并编码为标准 PNG 文件
-pub fn save_texture_rgba8_png(
+/// 从 GPU 渲染纹理中回读 RGBA8 紧凑像素数组
+pub fn read_texture_rgba8(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-    out_path: &Path,
-) -> Result<(), RenderError> {
+) -> Result<Vec<u8>, RenderError> {
     let bytes_per_pixel = 4u32;
     let unpadded_bytes_per_row = width * bytes_per_pixel;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -77,6 +76,19 @@ pub fn save_texture_rgba8_png(
     }
     drop(mapped);
     readback_buf.unmap();
+    Ok(rgba)
+}
+
+/// 将 GPU 渲染纹理中的 RGBA8 数据回读并编码为标准 PNG 文件
+pub fn save_texture_rgba8_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<(), RenderError> {
+    let rgba = read_texture_rgba8(device, queue, texture, width, height)?;
 
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()

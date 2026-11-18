@@ -4,9 +4,14 @@
 
 pub mod camera;
 pub mod context;
+pub mod pipelines;
 pub mod renderer;
 pub mod screenshot;
 
-pub use camera::Camera;
+pub use camera::{Camera, CameraUniforms};
 pub use context::{DeviceReport, GpuTier, RenderContext};
+pub use pipelines::{
+    SphereInstance, SpherePipeline, create_sphere_bind_group_layout, create_sphere_pipeline,
+};
 pub use renderer::{RenderMode, Renderer, SceneRenderer};
+pub use screenshot::{read_texture_rgba8, save_texture_rgba8_png};
