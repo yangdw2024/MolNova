@@ -658,22 +658,39 @@ mod tests {
         let mut mol = Molecule::new();
         // 构造具有代表性的多原子化学结构：中心 C (Z=6)，连接 O (Z=8), N (Z=7), Cl (Z=17)
         mol.atoms.positions = vec![
-            0.0, 0.0, 0.0,      // Atom 0: C
-            1.4, 0.0, 0.0,      // Atom 1: O
-            -0.8, 1.2, 0.0,     // Atom 2: N
-            0.0, -1.0, 1.4,     // Atom 3: Cl
+            0.0, 0.0, 0.0, // Atom 0: C
+            1.4, 0.0, 0.0, // Atom 1: O
+            -0.8, 1.2, 0.0, // Atom 2: N
+            0.0, -1.0, 1.4, // Atom 3: Cl
         ];
-        mol.atoms.elements = vec![
-            6u8.into(),
-            8u8.into(),
-            7u8.into(),
-            17u8.into(),
-        ];
-        mol.bonds.push(AtomId(0), AtomId(1), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
-        mol.bonds.push(AtomId(0), AtomId(2), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
-        mol.bonds.push(AtomId(0), AtomId(3), molnova_core::bond::BondOrder::Single, molnova_core::bond::BondOrigin::SourceUnambiguous).unwrap();
+        mol.atoms.elements = vec![6u8.into(), 8u8.into(), 7u8.into(), 17u8.into()];
+        mol.bonds
+            .push(
+                AtomId(0),
+                AtomId(1),
+                molnova_core::bond::BondOrder::Single,
+                molnova_core::bond::BondOrigin::SourceUnambiguous,
+            )
+            .unwrap();
+        mol.bonds
+            .push(
+                AtomId(0),
+                AtomId(2),
+                molnova_core::bond::BondOrder::Single,
+                molnova_core::bond::BondOrigin::SourceUnambiguous,
+            )
+            .unwrap();
+        mol.bonds
+            .push(
+                AtomId(0),
+                AtomId(3),
+                molnova_core::bond::BondOrder::Single,
+                molnova_core::bond::BondOrigin::SourceUnambiguous,
+            )
+            .unwrap();
 
-        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("Upload scene failed");
+        let gpu_scene =
+            GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("Upload scene failed");
         let gpu_bonds = GpuBondBuffer::from_molecule(&ctx.device, &mol, false, 0.18);
         assert_eq!(gpu_bonds.bond_count, 3);
         assert!(!gpu_bonds.has_ambiguous_bonds);
@@ -721,7 +738,8 @@ mod tests {
         assert_eq!(stats_line.bond_count, 3);
         assert_eq!(stats_line.draw_calls, 1);
         assert_eq!(stats_line.vertices_drawn, 6);
-        let px_line = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_line, size.0, size.1).unwrap();
+        let px_line =
+            read_texture_rgba8(&ctx.device, &ctx.queue, &tex_line, size.0, size.1).unwrap();
         let hash_line = sha256_bytes(&px_line);
 
         // 4. BallStick 模式渲染（缩小球 + 圆柱体键，生成证据截图）
@@ -738,7 +756,13 @@ mod tests {
             .join("scene.png");
         renderer.set_representation(RepresentationMode::BallStick);
         let tex_bs = renderer
-            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, Some(&gpu_bonds), size, Some(&evidence_png))
+            .render_scene_offscreen_with_bonds(
+                &ctx,
+                &gpu_scene,
+                Some(&gpu_bonds),
+                size,
+                Some(&evidence_png),
+            )
             .expect("Render ball-stick failed");
         let stats_bs = renderer.last_draw_stats;
         assert_eq!(stats_bs.mode, RepresentationMode::BallStick);
@@ -762,7 +786,7 @@ mod tests {
 
         // 像素点计数与面积层级核验
         let bg = [px_pts[0], px_pts[1], px_pts[2], px_pts[3]];
-        let count_non_bg = |px: &[u8]| px.chunks_exact(4).filter(|p| p != &bg).count();
+        let count_non_bg = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| *p != &bg).count();
         let pts_cnt = count_non_bg(&px_pts);
         let vdw_cnt = count_non_bg(&px_vdw);
         let line_cnt = count_non_bg(&px_line);
@@ -774,8 +798,18 @@ mod tests {
         assert!(bs_cnt > 0, "BallStick mode must render visible pixels");
 
         // VDW 占据最大表面面积，Points 占据较小离散像素
-        assert!(vdw_cnt > bs_cnt, "VDW spheres must cover more pixels than Ball&Stick balls, got vdw={}, bs={}", vdw_cnt, bs_cnt);
-        assert!(vdw_cnt > pts_cnt, "VDW spheres must cover more pixels than Points, got vdw={}, pts={}", vdw_cnt, pts_cnt);
+        assert!(
+            vdw_cnt > bs_cnt,
+            "VDW spheres must cover more pixels than Ball&Stick balls, got vdw={}, bs={}",
+            vdw_cnt,
+            bs_cnt
+        );
+        assert!(
+            vdw_cnt > pts_cnt,
+            "VDW spheres must cover more pixels than Points, got vdw={}, pts={}",
+            vdw_cnt,
+            pts_cnt
+        );
 
         // 6. 歧义状态（Ambiguity）与几何推断（Inference）核验
         let mut amb_mol = Molecule::new();
@@ -783,14 +817,23 @@ mod tests {
         amb_mol.atoms.elements = vec![6u8.into(), 6u8.into()];
         amb_mol.bonds.conect_stats.duplicate_source_labels = 42;
         let amb_bonds = GpuBondBuffer::from_molecule(&ctx.device, &amb_mol, false, 0.2);
-        assert!(amb_bonds.has_ambiguous_bonds, "Duplicate CONECT labels must trigger ambiguous bond status");
+        assert!(
+            amb_bonds.has_ambiguous_bonds,
+            "Duplicate CONECT labels must trigger ambiguous bond status"
+        );
 
         let mut no_bond_mol = Molecule::new();
         no_bond_mol.atoms.positions = vec![0.0, 0.0, 0.0, 1.2, 0.0, 0.0];
         no_bond_mol.atoms.elements = vec![6u8.into(), 6u8.into()];
         let inferred_bonds = GpuBondBuffer::from_molecule(&ctx.device, &no_bond_mol, true, 0.2);
-        assert!(inferred_bonds.is_inferred, "Geometric inference must mark is_inferred");
-        assert_eq!(inferred_bonds.bond_count, 1, "Nearby carbon atoms must be inferred as bonded");
+        assert!(
+            inferred_bonds.is_inferred,
+            "Geometric inference must mark is_inferred"
+        );
+        assert_eq!(
+            inferred_bonds.bond_count, 1,
+            "Nearby carbon atoms must be inferred as bonded"
+        );
 
         assert!(evidence_png.is_file(), "Evidence scene.png must exist");
         let meta = std::fs::metadata(&evidence_png).unwrap();

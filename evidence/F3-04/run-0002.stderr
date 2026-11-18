@@ -1,0 +1,20 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src\lib.rs (target\debug\deps\molnova_app-0d57538a8ad9cb33.exe)
+     Running unittests src\main.rs (target\debug\deps\molnova-600958e243098cb9.exe)
+     Running tests\verify_f0_04_app.rs (target\debug\deps\verify_f0_04_app-af66c0be20e13128.exe)
+     Running ..\..\tests\e2e\pdb_real.rs (target\debug\deps\verify_f3_01_pdb_real-1d9514afb212eeb9.exe)
+     Running ..\..\tests\e2e\gro_real.rs (target\debug\deps\verify_f3_02_gro_real-55a00273585be71e.exe)
+     Running ..\..\tests\e2e\picking.rs (target\debug\deps\verify_f3_04_picking-3e79b75ad32438d4.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_bench-b3f5ec84b7eb3044.exe)
+     Running unittests src\main.rs (target\debug\deps\mnbench-1d832c80c1c73904.exe)
+     Running tests\real_data.rs (target\debug\deps\real_data-3587188b880f604c.exe)
+     Running tests\verify_f0_04.rs (target\debug\deps\verify_f0_04-57f2b91a485e189b.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_core-0c310f6a8a3d97db.exe)
+     Running tests\verify_f0.rs (target\debug\deps\verify_f0-2bd9f03367e07772.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_io-b430d54bf8d7ee1b.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_render-de865aeb7c28dfd3.exe)
+   Doc-tests molnova_app
+   Doc-tests molnova_bench
+   Doc-tests molnova_core
+   Doc-tests molnova_io
+   Doc-tests molnova_render

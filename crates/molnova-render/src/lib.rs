@@ -6,6 +6,7 @@ pub mod bonds;
 pub mod camera;
 pub mod context;
 pub mod gpu_types;
+pub mod picking;
 pub mod pipelines;
 pub mod renderer;
 pub mod screenshot;
@@ -15,6 +16,7 @@ pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraUniforms};
 pub use context::{DeviceReport, GpuTier, RenderContext};
 pub use gpu_types::GpuAtom;
+pub use picking::{PickingPipeline, PickingResources};
 pub use pipelines::{
     CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,
     create_sphere_bind_group_layout, create_sphere_pipeline,

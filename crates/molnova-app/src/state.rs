@@ -6,7 +6,9 @@
 //! - `AppState::cancel_load`
 
 use crate::load_job::{LoadJob, LoadJobPoll};
+use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
+use molnova_core::selection::SelectionSet;
 use molnova_render::camera::Camera;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,7 @@ pub struct AppState {
     pub open_path_input: String,
     pub pending_upload: bool,
     pub selected_atom: Option<SelectedAtomInfo>,
+    pub selection: SelectionSet,
 }
 
 impl Default for AppState {
@@ -78,6 +81,7 @@ impl AppState {
             open_path_input: String::new(),
             pending_upload: false,
             selected_atom: None,
+            selection: SelectionSet::new(),
         }
     }
 
@@ -227,7 +231,12 @@ impl AppState {
             .get(atom_id)
             .map(|b| String::from_utf8_lossy(b).trim().to_string())
             .unwrap_or_default();
-        let res_idx = mol.atoms.residue_indices.get(atom_id).copied().unwrap_or(-1);
+        let res_idx = mol
+            .atoms
+            .residue_indices
+            .get(atom_id)
+            .copied()
+            .unwrap_or(-1);
         let res_entry = mol.residues.get(res_idx);
         let residue_name = res_entry
             .map(|r| r.res_name.clone())
@@ -250,12 +259,14 @@ impl AppState {
             position: pos,
         };
         self.selected_atom = Some(info.clone());
+        self.selection.select_single(AtomId(atom_id as u32));
         Some(info)
     }
 
     /// 清除当前选中的原子
     pub fn clear_selection(&mut self) {
         self.selected_atom = None;
+        self.selection.clear();
     }
 
     /// 获取当前已加载分子的源元数据诊断信息

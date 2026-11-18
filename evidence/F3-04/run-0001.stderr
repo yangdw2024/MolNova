@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running ..\..\tests\e2e\picking.rs (target\debug\deps\verify_f3_04_picking-3e79b75ad32438d4.exe)

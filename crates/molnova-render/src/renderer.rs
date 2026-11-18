@@ -3,9 +3,11 @@
 use crate::bonds::GpuBondBuffer;
 use crate::camera::{Camera, CameraUniforms};
 use crate::context::{RenderContext, RenderError};
+use crate::picking::{PickingPipeline, PickingResources};
 use crate::pipelines::{CylinderPipeline, LinePipeline, PointsPipeline, SpherePipeline};
 use crate::screenshot::save_texture_rgba8_png;
 use crate::upload::GpuScene;
+use molnova_core::atom::AtomId;
 use std::path::Path;
 
 /// 渲染模式
@@ -124,6 +126,8 @@ pub struct SceneRenderer {
     pub points_pipeline: PointsPipeline,
     pub cylinder_pipeline: CylinderPipeline,
     pub line_pipeline: LinePipeline,
+    pub picking_pipeline: PickingPipeline,
+    pub picking_resources: Option<PickingResources>,
     pub camera_uniform_buffer: wgpu::Buffer,
     pub camera_bind_group: wgpu::BindGroup,
     pub last_draw_stats: DrawStats,
@@ -164,6 +168,8 @@ impl SceneRenderer {
             Some(DepthTarget::FORMAT),
             &sphere_pipeline.bind_group_layout,
         );
+        let picking_pipeline =
+            PickingPipeline::new(&ctx.device, &sphere_pipeline.bind_group_layout);
 
         let camera = Camera::new();
         let uniforms = camera.build_uniforms();
@@ -195,6 +201,8 @@ impl SceneRenderer {
             points_pipeline,
             cylinder_pipeline,
             line_pipeline,
+            picking_pipeline,
+            picking_resources: None,
             camera_uniform_buffer,
             camera_bind_group,
             last_draw_stats: DrawStats::default(),
@@ -212,6 +220,142 @@ impl SceneRenderer {
 
     pub fn update_camera(&mut self, camera: Camera) {
         self.camera = camera;
+    }
+
+    /// 精确拾取当前视口中指定屏幕坐标处的原子（F3-04 规范契约）
+    ///
+    /// - 输出 AtomId + 1 编码，0 严格代表背景未命中返回 None；
+    /// - 共享与 Sphere Impostor 完全一致的 Ray-Sphere 几何测试与深度投影；
+    /// - 剪裁区域（Scissor Rect）仅覆盖 1 像素，计算开销极低；
+    /// - 异步 Staging Buffer 回读，避免无意义全屏回读与 UI 卡顿。
+    pub fn pick(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        screen_pos: (u32, u32),
+    ) -> Option<AtomId> {
+        let vp = self.viewport_size;
+        self.pick_at(ctx, scene, screen_pos, vp)
+    }
+
+    /// 在指定视口尺寸下拾取指定屏幕像素处的原子
+    pub fn pick_at(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        screen_pos: (u32, u32),
+        viewport_size: (u32, u32),
+    ) -> Option<AtomId> {
+        let (vp_w, vp_h) = viewport_size;
+        if scene.atom_count == 0 || screen_pos.0 >= vp_w || screen_pos.1 >= vp_h {
+            return None;
+        }
+
+        let need_recreate = match &self.picking_resources {
+            Some(res) => res.width != vp_w || res.height != vp_h,
+            None => true,
+        };
+        if need_recreate {
+            self.picking_resources = Some(PickingResources::new(&ctx.device, vp_w, vp_h));
+        }
+        let res = self.picking_resources.as_ref().unwrap();
+
+        // 拾取与当前相机参数与缩放严格对齐
+        self.sync_camera_uniforms(&ctx.queue);
+
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("MolNova Picking Command Encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("MolNova Picking Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &res.id_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &res.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            // 硬件 Scissor Rect 仅剪裁拾取点所在的 1x1 像素
+            pass.set_scissor_rect(screen_pos.0, screen_pos.1, 1, 1);
+            pass.set_pipeline(&self.picking_pipeline.pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, scene.atom_buffer.slice(..));
+            pass.draw(0..6, 0..scene.atom_count);
+        }
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &res.id_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: screen_pos.0,
+                    y: screen_pos.1,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &res.staging_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        ctx.queue.submit(Some(encoder.finish()));
+
+        let slice = res.staging_buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+
+        rx.recv().ok()?.ok()?;
+        let mapped = slice.get_mapped_range().ok()?;
+        let raw_val = u32::from_ne_bytes(mapped[0..4].try_into().ok()?);
+        drop(mapped);
+        res.staging_buffer.unmap();
+
+        if raw_val == 0 {
+            None
+        } else {
+            Some(AtomId(raw_val - 1))
+        }
     }
 
     /// 将当前相机参数同步至 GPU Uniform 缓冲区（按表示法自动调节半径缩放）
@@ -306,12 +450,12 @@ impl SceneRenderer {
                 }
             }
             RepresentationMode::Line => {
-                if let Some(b) = bonds {
-                    if b.bond_count > 0 {
-                        self.draw_bonds(pass, b);
-                        draw_calls += 1;
-                        vertices_drawn += (b.bond_count as u64) * 2;
-                    }
+                if let Some(b) = bonds
+                    && b.bond_count > 0
+                {
+                    self.draw_bonds(pass, b);
+                    draw_calls += 1;
+                    vertices_drawn += (b.bond_count as u64) * 2;
                 }
             }
             RepresentationMode::BallStick => {
@@ -320,12 +464,12 @@ impl SceneRenderer {
                     draw_calls += 1;
                     vertices_drawn += (scene.atom_count as u64) * 6;
                 }
-                if let Some(b) = bonds {
-                    if b.bond_count > 0 {
-                        self.draw_bonds(pass, b);
-                        draw_calls += 1;
-                        vertices_drawn += (b.bond_count as u64) * 6;
-                    }
+                if let Some(b) = bonds
+                    && b.bond_count > 0
+                {
+                    self.draw_bonds(pass, b);
+                    draw_calls += 1;
+                    vertices_drawn += (b.bond_count as u64) * 6;
                 }
             }
         }

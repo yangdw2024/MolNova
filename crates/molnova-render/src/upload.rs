@@ -39,6 +39,27 @@ impl GpuScene {
         molecule: &Molecule,
         radius_scale: f32,
     ) -> Result<Self, RenderError> {
+        Self::upload_scaled_with_selection(device, queue, molecule, radius_scale, None)
+    }
+
+    /// 从真实 Molecule 结构体构建 GPU 场景并应用高亮选择集
+    pub fn upload_with_selection(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        molecule: &Molecule,
+        selection: &molnova_core::selection::SelectionSet,
+    ) -> Result<Self, RenderError> {
+        Self::upload_scaled_with_selection(device, queue, molecule, 1.0, Some(selection))
+    }
+
+    /// 支持缩放与选择集高亮的完整上传方法
+    pub fn upload_scaled_with_selection(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        molecule: &Molecule,
+        radius_scale: f32,
+        selection: Option<&molnova_core::selection::SelectionSet>,
+    ) -> Result<Self, RenderError> {
         let n = molecule.atoms.len();
         if n == 0 {
             let dummy = GpuAtom::new([0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0, 0.0]);
@@ -73,8 +94,16 @@ impl GpuScene {
         let mut sum_pos = [0.0f64; 3];
 
         for i in 0..n {
-            let gpu_atom = GpuAtom::from_molecule_atom_scaled(molecule, i, radius_scale)
+            let mut gpu_atom = GpuAtom::from_molecule_atom_scaled(molecule, i, radius_scale)
                 .map_err(|e| RenderError::Pipeline(e.to_string()))?;
+
+            if let Some(sel) = selection
+                && sel.is_selected(molnova_core::atom::AtomId(i as u32))
+            {
+                // 选中状态：明亮琥珀金并微扩轮廓
+                gpu_atom.color = [1.0, 0.85, 0.15, 1.0];
+                gpu_atom.radius *= 1.15;
+            }
 
             for k in 0..3 {
                 let p = gpu_atom.position[k];

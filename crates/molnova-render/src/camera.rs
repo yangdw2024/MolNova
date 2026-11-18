@@ -153,6 +153,34 @@ impl Camera {
         self.far = (distance + radius * 3.0).max(10.0);
     }
 
+    /// 将世界三维坐标投影为屏幕像素坐标 (x, y)
+    pub fn world_to_screen(
+        &self,
+        world_pos: [f32; 3],
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Option<(u32, u32)> {
+        let p = Point3::new(world_pos[0], world_pos[1], world_pos[2]);
+        let clip = self.wgpu_view_proj_matrix() * p.to_homogeneous();
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc_x = clip.x / clip.w;
+        let ndc_y = clip.y / clip.w;
+        let ndc_z = clip.z / clip.w;
+        if ndc_x < -1.0 || ndc_x > 1.0 || ndc_y < -1.0 || ndc_y > 1.0 || ndc_z < 0.0 || ndc_z > 1.0
+        {
+            return None;
+        }
+        let screen_x = ((ndc_x + 1.0) * 0.5 * (screen_width as f32)).round() as u32;
+        let screen_y = ((1.0 - ndc_y) * 0.5 * (screen_height as f32)).round() as u32;
+        if screen_x < screen_width && screen_y < screen_height {
+            Some((screen_x, screen_y))
+        } else {
+            None
+        }
+    }
+
     /// 轨道旋转（水平和垂直角度，弧度；内置极点夹紧，防止奇异点与翻转）
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
         let offset = self.eye - self.target;

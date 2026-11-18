@@ -82,19 +82,19 @@ impl AppState {
                 });
 
                 ui.separator();
-                if let Some(scene) = &self.active_scene {
-                    if let Some(ref cell) = scene.cell {
-                        ui.collapsing("Unit Cell / Box", |ui| {
-                            ui.label(format!("a: {:.3} Å ({:.3} nm)", cell.a, cell.a / 10.0));
-                            ui.label(format!("b: {:.3} Å ({:.3} nm)", cell.b, cell.b / 10.0));
-                            ui.label(format!("c: {:.3} Å ({:.3} nm)", cell.c, cell.c / 10.0));
-                            ui.label(format!(
-                                "Angles: α={:.1}°, β={:.1}°, γ={:.1}°",
-                                cell.alpha, cell.beta, cell.gamma
-                            ));
-                        });
-                        ui.separator();
-                    }
+                if let Some(scene) = &self.active_scene
+                    && let Some(ref cell) = scene.cell
+                {
+                    ui.collapsing("Unit Cell / Box", |ui| {
+                        ui.label(format!("a: {:.3} Å ({:.3} nm)", cell.a, cell.a / 10.0));
+                        ui.label(format!("b: {:.3} Å ({:.3} nm)", cell.b, cell.b / 10.0));
+                        ui.label(format!("c: {:.3} Å ({:.3} nm)", cell.c, cell.c / 10.0));
+                        ui.label(format!(
+                            "Angles: α={:.1}°, β={:.1}°, γ={:.1}°",
+                            cell.alpha, cell.beta, cell.gamma
+                        ));
+                    });
+                    ui.separator();
                 }
 
                 ui.collapsing("Atom Properties", |ui| {
@@ -102,7 +102,10 @@ impl AppState {
                         ui.label(format!("AtomId: {}", info.atom_id));
                         ui.label(format!("Raw Serial: {}", info.raw_serial));
                         ui.label(format!("Element: {}", info.element));
-                        ui.label(format!("Residue: {} (seq: {})", info.residue_name, info.res_seq));
+                        ui.label(format!(
+                            "Residue: {} (seq: {})",
+                            info.residue_name, info.res_seq
+                        ));
                         ui.label(format!("Atom Name: {}", info.atom_name));
                         ui.label(format!(
                             "Coord: [{:.3}, {:.3}, {:.3}] Å",

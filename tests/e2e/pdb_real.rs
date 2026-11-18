@@ -45,11 +45,19 @@ fn get_evidence_dir() -> PathBuf {
 fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     let data_dir = get_data_dir();
     let real_pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
-    assert!(real_pdb_path.is_file(), "Real PDB file must exist: {:?}", real_pdb_path);
+    assert!(
+        real_pdb_path.is_file(),
+        "Real PDB file must exist: {:?}",
+        real_pdb_path
+    );
 
     // 1. 同步加载真实分子并核验基础属性
     let mol = load_file(&real_pdb_path).expect("Failed to load real 321k PDB");
-    assert_eq!(mol.atom_count(), 321_554, "Atom count must be exactly 321,554");
+    assert_eq!(
+        mol.atom_count(),
+        321_554,
+        "Atom count must be exactly 321,554"
+    );
     assert_eq!(
         mol.source_sha256.as_deref(),
         Some("05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936"),
@@ -65,7 +73,10 @@ fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     // 2. inspect_source_metadata 验证（独立 oracle 验证与 188 个碘原子）
     let meta = inspect_source_metadata(&mol);
     assert_eq!(meta.atom_count, 321_554);
-    assert_eq!(meta.iodine_count, 188, "Iodine (I) atoms must be exactly 188");
+    assert_eq!(
+        meta.iodine_count, 188,
+        "Iodine (I) atoms must be exactly 188"
+    );
     assert_eq!(meta.element_counts.get("C").copied(), Some(80_692));
     assert_eq!(meta.element_counts.get("Cl").copied(), Some(150_380));
     assert_eq!(meta.element_counts.get("F").copied(), Some(780));
@@ -82,7 +93,9 @@ fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     assert_eq!(app.load_status, LoadStatus::Ready);
     assert_eq!(app.atom_count(), 321_554);
 
-    let state_meta = app.inspect_source_metadata().expect("state inspect metadata must be Some");
+    let state_meta = app
+        .inspect_source_metadata()
+        .expect("state inspect metadata must be Some");
     assert_eq!(state_meta["atom_count"], 321_554);
     assert_eq!(state_meta["iodine_count"], 188);
     assert_eq!(
@@ -100,34 +113,46 @@ fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     assert!((s0.position[1] - 133.285).abs() < 1e-3);
     assert!((s0.position[2] - 172.074).abs() < 1e-3);
 
-    let s99998 = app.select_atom(99_998).expect("Atom 99998 must be selectable");
+    let s99998 = app
+        .select_atom(99_998)
+        .expect("Atom 99998 must be selectable");
     assert_eq!(s99998.raw_serial, "99999");
     assert_eq!(s99998.element, "Cl");
     assert_eq!(s99998.residue_name, "CF");
     assert!((s99998.position[0] - 325.641).abs() < 1e-3);
 
     // 跨 99999 边界进入 16 进制 serial (186A0)
-    let s99999 = app.select_atom(99_999).expect("Atom 99999 must be selectable");
+    let s99999 = app
+        .select_atom(99_999)
+        .expect("Atom 99999 must be selectable");
     assert_eq!(s99999.raw_serial, "186A0");
     assert_eq!(s99999.element, "Cl");
     assert_eq!(s99999.residue_name, "CF");
     assert!((s99999.position[0] - 325.676).abs() < 1e-3);
 
-    let s100000 = app.select_atom(100_000).expect("Atom 100000 must be selectable");
+    let s100000 = app
+        .select_atom(100_000)
+        .expect("Atom 100000 must be selectable");
     assert_eq!(s100000.raw_serial, "186A1");
     assert_eq!(s100000.element, "C");
     assert_eq!(s100000.residue_name, "CF");
 
-    let s131298 = app.select_atom(131_298).expect("Atom 131298 must be selectable");
+    let s131298 = app
+        .select_atom(131_298)
+        .expect("Atom 131298 must be selectable");
     assert_eq!(s131298.raw_serial, "200E3");
     assert_eq!(s131298.element, "Cl");
 
-    let s199999 = app.select_atom(199_999).expect("Atom 199999 must be selectable");
+    let s199999 = app
+        .select_atom(199_999)
+        .expect("Atom 199999 must be selectable");
     assert_eq!(s199999.raw_serial, "30D40");
     assert_eq!(s199999.element, "Cl");
 
     // 末尾 I 原子 (4E812)
-    let s_last = app.select_atom(321_553).expect("Last atom 321553 must be selectable");
+    let s_last = app
+        .select_atom(321_553)
+        .expect("Last atom 321553 must be selectable");
     assert_eq!(s_last.atom_id, 321_553);
     assert_eq!(s_last.raw_serial, "4E812");
     assert_eq!(s_last.element, "I");
@@ -169,7 +194,8 @@ fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
         }
     };
 
-    let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("GPU atom upload failed");
+    let gpu_scene =
+        GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("GPU atom upload failed");
     let mut renderer = SceneRenderer::new(&ctx);
     if let Some((min_b, max_b)) = mol.bounding_box() {
         let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];
@@ -190,11 +216,14 @@ fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     let meta = std::fs::metadata(&screenshot_path).expect("Failed to stat screenshot");
     assert!(meta.len() >= 2000, "Screenshot too small: {}", meta.len());
 
-    let pixels = read_texture_rgba8(&ctx.device, &ctx.queue, &tex, w, h).expect("Read texture failed");
+    let pixels =
+        read_texture_rgba8(&ctx.device, &ctx.queue, &tex, w, h).expect("Read texture failed");
     let bg = [pixels[0], pixels[1], pixels[2], pixels[3]];
     let non_bg = pixels
-        .chunks_exact(4)
-        .filter(|p| p != &bg)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| *p != &bg)
         .count();
     assert!(
         non_bg > 5_000,

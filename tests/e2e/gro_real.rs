@@ -45,11 +45,19 @@ fn get_evidence_dir() -> PathBuf {
 fn verify_f3_02_real_gro_e2e_and_box_closure() {
     let data_dir = get_data_dir();
     let real_gro_path = data_dir.join("FClFCl_md2.gro");
-    assert!(real_gro_path.is_file(), "Real GRO file must exist: {:?}", real_gro_path);
+    assert!(
+        real_gro_path.is_file(),
+        "Real GRO file must exist: {:?}",
+        real_gro_path
+    );
 
     // 1. 同步加载真实 GRO 并核验基础属性
     let mol = load_file(&real_gro_path).expect("Failed to load real 69k GRO");
-    assert_eq!(mol.atom_count(), 69_110, "Atom count must be exactly 69,110");
+    assert_eq!(
+        mol.atom_count(),
+        69_110,
+        "Atom count must be exactly 69,110"
+    );
     assert_eq!(
         mol.source_sha256.as_deref(),
         Some("9197da8bc3290c7f33f2d29ea886d9c56367c000eeae4a584ddb91fbf0c0742c"),
@@ -79,10 +87,26 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
 
     // 负坐标包围盒自适应验证
     let (min_b, max_b) = mol.bounding_box().expect("Bounding box must be present");
-    assert!((min_b[0] - (-51.21)).abs() < 1e-2, "Min X must be negative (-51.21), got {}", min_b[0]);
-    assert!((min_b[1] - (-39.84)).abs() < 1e-2, "Min Y must be negative (-39.84), got {}", min_b[1]);
-    assert!((min_b[2] - (-18.86)).abs() < 1e-2, "Min Z must be negative (-18.86), got {}", min_b[2]);
-    assert!((max_b[0] - 131.09).abs() < 1e-2, "Max X must be 131.09, got {}", max_b[0]);
+    assert!(
+        (min_b[0] - (-51.21)).abs() < 1e-2,
+        "Min X must be negative (-51.21), got {}",
+        min_b[0]
+    );
+    assert!(
+        (min_b[1] - (-39.84)).abs() < 1e-2,
+        "Min Y must be negative (-39.84), got {}",
+        min_b[1]
+    );
+    assert!(
+        (min_b[2] - (-18.86)).abs() < 1e-2,
+        "Min Z must be negative (-18.86), got {}",
+        min_b[2]
+    );
+    assert!(
+        (max_b[0] - 131.09).abs() < 1e-2,
+        "Max X must be 131.09, got {}",
+        max_b[0]
+    );
 
     // 3. AppState 端到端加载与状态机闭环 (e2e_open_gro_real 契约测试)
     let mut app = AppState::new();
@@ -105,7 +129,9 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
     assert!((s0.position[2] - 31.590).abs() < 1e-3);
 
     // 9998 号原子 (serial 9999)
-    let s9998 = app.select_atom(9_998).expect("Atom 9998 must be selectable");
+    let s9998 = app
+        .select_atom(9_998)
+        .expect("Atom 9998 must be selectable");
     assert_eq!(s9998.raw_serial.trim(), "9999");
     assert_eq!(s9998.res_seq, 8);
     assert_eq!(s9998.residue_name, "PD4");
@@ -116,7 +142,9 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
     assert!((s9998.position[2] - 34.740).abs() < 1e-3);
 
     // 9999 号原子跨 5 位字段边界 (serial 10000，不与原子名混淆)
-    let s9999 = app.select_atom(9_999).expect("Atom 9999 must be selectable");
+    let s9999 = app
+        .select_atom(9_999)
+        .expect("Atom 9999 must be selectable");
     assert_eq!(s9999.raw_serial.trim(), "10000");
     assert_eq!(s9999.res_seq, 8);
     assert_eq!(s9999.residue_name, "PD4");
@@ -127,7 +155,9 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
     assert!((s9999.position[2] - 34.170).abs() < 1e-3);
 
     // 末尾 69109 号原子（负坐标 [80.8, -5.97, -10.34] Å）
-    let s_last = app.select_atom(69_109).expect("Last atom 69109 must be selectable");
+    let s_last = app
+        .select_atom(69_109)
+        .expect("Last atom 69109 must be selectable");
     assert_eq!(s_last.atom_id, 69_109);
     assert_eq!(s_last.raw_serial.trim(), "69110");
     assert_eq!(s_last.res_seq, 3);
@@ -162,7 +192,8 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
         }
     };
 
-    let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("GPU atom upload failed");
+    let gpu_scene =
+        GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("GPU atom upload failed");
     let mut renderer = SceneRenderer::new(&ctx);
     renderer.camera.fit_bounds(
         [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32],
@@ -182,11 +213,14 @@ fn verify_f3_02_real_gro_e2e_and_box_closure() {
     let meta = std::fs::metadata(&screenshot_path).expect("Failed to stat screenshot");
     assert!(meta.len() >= 2000, "Screenshot too small: {}", meta.len());
 
-    let pixels = read_texture_rgba8(&ctx.device, &ctx.queue, &tex, w, h).expect("Read texture failed");
+    let pixels =
+        read_texture_rgba8(&ctx.device, &ctx.queue, &tex, w, h).expect("Read texture failed");
     let bg = [pixels[0], pixels[1], pixels[2], pixels[3]];
     let non_bg = pixels
-        .chunks_exact(4)
-        .filter(|p| p != &bg)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| *p != &bg)
         .count();
     assert!(
         non_bg > 5_000,

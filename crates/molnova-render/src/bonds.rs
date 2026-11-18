@@ -134,8 +134,8 @@ impl GpuBondBuffer {
         allow_infer: bool,
         bond_radius: f32,
     ) -> Self {
-        let mut has_ambiguous = mol.bonds.conect_stats.duplicate_source_labels > 0
-            || !mol.bonds.ambiguous.is_empty();
+        let mut has_ambiguous =
+            mol.bonds.conect_stats.duplicate_source_labels > 0 || !mol.bonds.ambiguous.is_empty();
         let mut is_inferred = false;
 
         let n_atoms = mol.atoms.len();
@@ -191,8 +191,14 @@ impl GpuBondBuffer {
                     color1: col_b,
                 });
 
-                line_vertices.push(LineVertex { position: pa, color: col_a });
-                line_vertices.push(LineVertex { position: pb, color: col_b });
+                line_vertices.push(LineVertex {
+                    position: pa,
+                    color: col_a,
+                });
+                line_vertices.push(LineVertex {
+                    position: pb,
+                    color: col_b,
+                });
             }
         } else if allow_infer && n_atoms <= 100_000 {
             // 显式几何推断（仅用于无键格式如 GRO，或显式请求几何连接）
@@ -221,8 +227,14 @@ impl GpuBondBuffer {
                     color1: col_b,
                 });
 
-                line_vertices.push(LineVertex { position: pa, color: col_a });
-                line_vertices.push(LineVertex { position: pb, color: col_b });
+                line_vertices.push(LineVertex {
+                    position: pa,
+                    color: col_a,
+                });
+                line_vertices.push(LineVertex {
+                    position: pb,
+                    color: col_b,
+                });
             }
         }
 
