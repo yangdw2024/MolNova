@@ -31,6 +31,9 @@ pub enum CoreError {
 
     #[error("Trajectory error: {0}")]
     Trajectory(String),
+
+    #[error("Validation error: {0}")]
+    Validation(String),
 }
 
 impl CoreError {
@@ -44,6 +47,7 @@ impl CoreError {
             Self::SpatialError(_) => "CORE_SPATIAL",
             Self::Storage(_) => "CORE_STORAGE",
             Self::Trajectory(_) => "CORE_TRAJ",
+            Self::Validation(_) => "CORE_VALIDATION",
         }
     }
 }
