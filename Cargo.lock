@@ -1367,10 +1367,12 @@ dependencies = [
  "anyhow",
  "molnova-core",
  "molnova-io",
+ "molnova-render",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]
@@ -1404,6 +1406,7 @@ dependencies = [
  "molnova-io",
  "nalgebra",
  "png",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",

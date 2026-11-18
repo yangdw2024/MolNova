@@ -77,7 +77,7 @@ fn run(args: &[String]) -> Result<()> {
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "generate" => cmd_unimplemented("generate", &args[1..]),
-        "render" => cmd_unimplemented("render", &args[1..]),
+        "render" => cmd_render(&args[1..]),
         "memory" => cmd_unimplemented("memory", &args[1..]),
         "stress" => cmd_unimplemented("stress", &args[1..]),
         other => bail!("unknown subcommand: '{other}'"),
@@ -199,5 +199,106 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         verified["atom_count"],
         verified["xyz_milli_A_sha256"].as_str().unwrap_or("")
     );
+    Ok(())
+}
+
+fn cmd_render(args: &[String]) -> Result<()> {
+    let mut scene: Option<String> = None;
+    let mut frames: usize = 30;
+    let mut width: u32 = 1920;
+    let mut height: u32 = 1080;
+    let mut screenshot: Option<String> = None;
+    let mut format = "json";
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "mnbench render - Run headless 1080p GPU render benchmark\n\n\
+                     OPTIONS:\n\
+                       --scene <PATH>         Input molecular file (PDB/GRO)\n\
+                       --frames <N>           Number of frames to benchmark (default: 30)\n\
+                       --width <W>            Viewport width (default: 1920)\n\
+                       --height <H>           Viewport height (default: 1080)\n\
+                       --screenshot <PATH>    Save final rendered frame PNG\n\
+                       -f, --format <text|json> Output format (default: json)"
+                );
+                return Ok(());
+            }
+            "--scene" => {
+                i += 1;
+                scene = Some(args.get(i).context("missing value for --scene")?.clone());
+            }
+            "--frames" => {
+                i += 1;
+                frames = args
+                    .get(i)
+                    .context("missing value for --frames")?
+                    .parse()
+                    .context("invalid --frames")?;
+            }
+            "--width" => {
+                i += 1;
+                width = args
+                    .get(i)
+                    .context("missing value for --width")?
+                    .parse()
+                    .context("invalid --width")?;
+            }
+            "--height" => {
+                i += 1;
+                height = args
+                    .get(i)
+                    .context("missing value for --height")?
+                    .parse()
+                    .context("invalid --height")?;
+            }
+            "--screenshot" => {
+                i += 1;
+                screenshot = Some(
+                    args.get(i)
+                        .context("missing value for --screenshot")?
+                        .clone(),
+                );
+            }
+            "-f" | "--format" => {
+                i += 1;
+                let v = args.get(i).context("missing value for --format")?;
+                format = match v.as_str() {
+                    "text" => "text",
+                    "json" => "json",
+                    other => bail!("unsupported format '{other}'"),
+                };
+            }
+            unknown => bail!("unknown option for render: '{unknown}'"),
+        }
+        i += 1;
+    }
+
+    let scene_path = scene.context("missing required --scene <PATH>")?;
+    let stats = molnova_bench::render::run_render_benchmark(
+        Path::new(&scene_path),
+        frames,
+        width,
+        height,
+        screenshot.as_deref().map(Path::new),
+    )?;
+
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&stats)?);
+    } else {
+        println!(
+            "RENDER BENCHMARK: atoms={}, res={}x{}, p50={:.2}ms, p95={:.2}ms, fps={:.2}, gpu={} ({})",
+            stats.visible_atom_count,
+            stats.width,
+            stats.height,
+            stats.p50_ms,
+            stats.p95_ms,
+            stats.fps,
+            stats.adapter_name,
+            stats.backend
+        );
+    }
     Ok(())
 }

@@ -10,6 +10,7 @@ pub mod picking;
 pub mod pipelines;
 pub mod renderer;
 pub mod screenshot;
+pub mod stats;
 pub mod upload;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
@@ -25,4 +26,5 @@ pub use renderer::{
     DepthTarget, DrawStats, RenderMode, Renderer, RepresentationMode, SceneRenderer,
 };
 pub use screenshot::{read_texture_rgba8, save_texture_rgba8_png};
+pub use stats::GpuFrameStats;
 pub use upload::GpuScene;
