@@ -117,6 +117,15 @@ impl AppState {
                 });
 
                 ui.separator();
+                let mol_arc = self.active_scene.clone();
+                if let Some(clicked_id) =
+                    self.structure_tree
+                        .ui(ui, mol_arc.as_deref(), &mut self.selection)
+                {
+                    self.select_atom(clicked_id);
+                }
+
+                ui.separator();
                 let mol_ref = self.active_scene.as_deref();
                 self.measurement_panel.render_ui(ui, mol_ref);
 
@@ -131,6 +140,20 @@ impl AppState {
                     ui.radio_value(&mut self.display_mode, DisplayMode::Vdw, "Van der Waals");
                     ui.radio_value(&mut self.display_mode, DisplayMode::Wireframe, "Wireframe");
                 });
+            });
+
+        egui::Panel::right("inspector_panel")
+            .default_size(250.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                let mol_arc = self.active_scene.clone();
+                let sel_clone = self.selected_atom.clone();
+                if let Some(jump_id) =
+                    self.inspector_panel
+                        .ui(ui, mol_arc.as_deref(), sel_clone.as_ref())
+                {
+                    self.select_atom(jump_id);
+                }
             });
     }
 }
