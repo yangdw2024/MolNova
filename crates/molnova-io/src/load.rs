@@ -30,7 +30,8 @@ pub fn load_pdb(path: &Path) -> ParseResult<Molecule> {
 
 /// 加载 GRO 文件
 pub fn load_gro(path: &Path) -> ParseResult<Molecule> {
-    // P0-06 / P1 阶段实现完整解析
-    let _ = path;
-    todo!("GRO 解析器将在 P1 阶段实现")
+    let mut sink = crate::streaming::MoleculeSink::new();
+    let _summary =
+        crate::gro::parse_gro(path, &crate::streaming::ParseOptions::default(), &mut sink)?;
+    Ok(sink.molecule)
 }
