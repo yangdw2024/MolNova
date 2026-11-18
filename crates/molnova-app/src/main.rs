@@ -182,12 +182,21 @@ fn dispatch() -> Result<()> {
 
             // 输出 scene-json
             if let Some(ref target) = scene_json {
+                let mut element_counts = std::collections::BTreeMap::new();
+                for &el in &mol.atoms.elements {
+                    *element_counts
+                        .entry(el.element().symbol.to_string())
+                        .or_insert(0) += 1;
+                }
+                let xyz_sha = mol.xyz_milli_a_sha256();
                 let scene_payload = json!({
                     "file": p.display().to_string(),
                     "sha256": source_sha256,
                     "atom_count": atom_count,
                     "bond_count": bond_count,
                     "bounds": bounds_val,
+                    "xyz_milli_A_sha256": xyz_sha,
+                    "element_counts": element_counts,
                 });
                 write_json_target(target, &scene_payload)?;
             }

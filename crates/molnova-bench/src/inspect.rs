@@ -13,6 +13,39 @@ pub fn canonical_coordinate_checksum(mol: &Molecule) -> String {
     mol.xyz_milli_a_sha256()
 }
 
+/// 源文件与分子元数据诊断结构体
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SourceMetadata {
+    pub source_sha256: String,
+    pub atom_count: u64,
+    pub xyz_milli_a_sha256: String,
+    pub element_counts: std::collections::BTreeMap<String, usize>,
+    pub iodine_count: usize,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+}
+
+/// 提取分子的源元数据（包含独立哈希、元素统计、I原子数与包围盒）
+pub fn inspect_source_metadata(mol: &Molecule) -> SourceMetadata {
+    let mut element_counts = std::collections::BTreeMap::new();
+    for &el in &mol.atoms.elements {
+        *element_counts
+            .entry(el.element().symbol.to_string())
+            .or_insert(0) += 1;
+    }
+    let iodine_count = *element_counts.get("I").unwrap_or(&0);
+    let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+    SourceMetadata {
+        source_sha256: mol.source_sha256.clone().unwrap_or_default(),
+        atom_count: mol.atom_count(),
+        xyz_milli_a_sha256: canonical_coordinate_checksum(mol),
+        element_counts,
+        iodine_count,
+        bounds_min: min_b,
+        bounds_max: max_b,
+    }
+}
+
 /// 解析分子文件并生成稳定字段的诊断 JSON
 pub fn inspect_to_json(path: &Path) -> Result<Value> {
     let meta = std::fs::metadata(path)

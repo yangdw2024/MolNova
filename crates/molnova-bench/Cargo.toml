@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "molnova_bench"
+path = "src/lib.rs"
+
 [[bin]]
 name = "mnbench"
 path = "src/main.rs"

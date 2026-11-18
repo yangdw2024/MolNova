@@ -1,6 +1,6 @@
 //! MolNova Bench — 性能基准与诊断工具
 
-mod inspect;
+use molnova_bench::inspect;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -151,6 +151,9 @@ fn cmd_inspect(args: &[String]) -> Result<()> {
             "xyz_milli_A_sha256: {}",
             payload["xyz_milli_A_sha256"].as_str().unwrap_or("")
         );
+        if let Some(i_cnt) = payload["element_counts"].get("I") {
+            println!("iodine_atoms: {}", i_cnt);
+        }
         println!("resolved_bond_count: {}", payload["resolved_bond_count"]);
         println!("ambiguous_bond_count: {}", payload["ambiguous_bond_count"]);
         println!("elapsed_ms: {}", payload["elapsed_ms"]);

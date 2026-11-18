@@ -1346,6 +1346,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "molnova-bench",
  "molnova-core",
  "molnova-io",
  "molnova-render",

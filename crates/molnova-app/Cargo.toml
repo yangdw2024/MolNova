@@ -23,3 +23,10 @@ egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 winit.workspace = true
+
+[dev-dependencies]
+molnova-bench = { path = "../molnova-bench" }
+
+[[test]]
+name = "verify_f3_01_pdb_real"
+path = "../../tests/e2e/pdb_real.rs"

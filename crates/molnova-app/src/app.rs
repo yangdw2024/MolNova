@@ -72,8 +72,29 @@ impl AppState {
                         ui.label(format!("Name: {}", self.molecule_name()));
                         ui.label(format!("Atoms: {}", scene.atom_count()));
                         ui.label(format!("Bonds: {}", scene.bond_count()));
+                        if let Some(ref sha) = scene.source_sha256 {
+                            let short_sha = if sha.len() >= 12 { &sha[..12] } else { sha };
+                            ui.label(format!("Source SHA: {short_sha}..."));
+                        }
                     } else {
                         ui.label("No molecule loaded");
+                    }
+                });
+
+                ui.separator();
+                ui.collapsing("Atom Properties", |ui| {
+                    if let Some(info) = &self.selected_atom {
+                        ui.label(format!("AtomId: {}", info.atom_id));
+                        ui.label(format!("Raw Serial: {}", info.raw_serial));
+                        ui.label(format!("Element: {}", info.element));
+                        ui.label(format!("Residue: {}", info.residue_name));
+                        ui.label(format!("Atom Name: {}", info.atom_name));
+                        ui.label(format!(
+                            "Coord: [{:.3}, {:.3}, {:.3}] Å",
+                            info.position[0], info.position[1], info.position[2]
+                        ));
+                    } else {
+                        ui.label("No atom selected");
                     }
                 });
 

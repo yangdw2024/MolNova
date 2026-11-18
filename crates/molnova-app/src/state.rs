@@ -30,6 +30,16 @@ pub enum DisplayMode {
     Wireframe,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SelectedAtomInfo {
+    pub atom_id: usize,
+    pub raw_serial: String,
+    pub element: String,
+    pub residue_name: String,
+    pub atom_name: String,
+    pub position: [f64; 3],
+}
+
 /// MolNova 主应用状态机（唯一权威 Scene 所有权）
 pub struct AppState {
     pub camera: Camera,
@@ -43,6 +53,7 @@ pub struct AppState {
     pub open_dialog_open: bool,
     pub open_path_input: String,
     pub pending_upload: bool,
+    pub selected_atom: Option<SelectedAtomInfo>,
 }
 
 impl Default for AppState {
@@ -65,6 +76,7 @@ impl AppState {
             open_dialog_open: false,
             open_path_input: String::new(),
             pending_upload: false,
+            selected_atom: None,
         }
     }
 
@@ -193,5 +205,91 @@ impl AppState {
                 }
             })
             .unwrap_or("No molecule loaded")
+    }
+
+    /// 选择/点选指定 AtomId (0-based) 并提取精确的化学与源数据属性
+    pub fn select_atom(&mut self, atom_id: usize) -> Option<SelectedAtomInfo> {
+        let mol = self.active_scene.as_ref()?;
+        if atom_id >= mol.atoms.len() {
+            self.selected_atom = None;
+            return None;
+        }
+        let p = atom_id * 3;
+        let pos = [
+            mol.atoms.positions[p],
+            mol.atoms.positions[p + 1],
+            mol.atoms.positions[p + 2],
+        ];
+        let el = mol.atoms.elements[atom_id].element().symbol.to_string();
+        let raw_serial = mol
+            .source_serials
+            .get(atom_id)
+            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+            .unwrap_or_default();
+        let res_idx = mol.atoms.residue_indices.get(atom_id).copied().unwrap_or(-1);
+        let residue_name = mol
+            .residues
+            .get(res_idx)
+            .map(|r| r.res_name.clone())
+            .unwrap_or_else(|| "UNK".to_string());
+        let name_idx = mol.atoms.name_indices.get(atom_id).copied().unwrap_or(0);
+        let atom_name = mol
+            .atom_names
+            .get(name_idx)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| el.clone());
+
+        let info = SelectedAtomInfo {
+            atom_id,
+            raw_serial,
+            element: el,
+            residue_name,
+            atom_name,
+            position: pos,
+        };
+        self.selected_atom = Some(info.clone());
+        Some(info)
+    }
+
+    /// 清除当前选中的原子
+    pub fn clear_selection(&mut self) {
+        self.selected_atom = None;
+    }
+
+    /// 获取当前已加载分子的源元数据诊断信息
+    pub fn inspect_source_metadata(&self) -> Option<serde_json::Value> {
+        let mol = self.active_scene.as_ref()?;
+        let mut element_counts = std::collections::BTreeMap::new();
+        for &el in &mol.atoms.elements {
+            *element_counts
+                .entry(el.element().symbol.to_string())
+                .or_insert(0) += 1;
+        }
+        let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+        Some(serde_json::json!({
+            "source_sha256": mol.source_sha256.clone().unwrap_or_default(),
+            "atom_count": mol.atom_count(),
+            "xyz_milli_A_sha256": mol.xyz_milli_a_sha256(),
+            "element_counts": element_counts,
+            "iodine_count": element_counts.get("I").copied().unwrap_or(0),
+            "bounds": {
+                "min": min_b,
+                "max": max_b,
+            }
+        }))
+    }
+
+    /// 端到端同步加载真实 PDB 并初始化相机 fit bounds（供 E2E 测试与无头首帧验证）
+    pub fn e2e_open_pdb_real(&mut self, path: impl AsRef<Path>) -> anyhow::Result<()> {
+        let path = path.as_ref();
+        let mol = molnova_io::load::load_file(path)?;
+        let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+        self.active_scene = Some(Arc::new(mol));
+        self.load_status = LoadStatus::Ready;
+        self.pending_upload = true;
+        let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];
+        let max_f32 = [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32];
+        self.camera.fit_bounds(min_f32, max_f32);
+        Ok(())
     }
 }
