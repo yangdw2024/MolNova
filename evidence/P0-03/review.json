@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-03",
+  "test_selector": "verify_p0_03",
+  "code_commit": "97ce4fdf3fa283680c85c25e85aa8780c4465e4e",
+  "checks": [
+    {
+      "name": "verify_p0_03 quality command entry scripts validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
