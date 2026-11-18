@@ -84,14 +84,19 @@ fn dispatch() -> Result<()> {
             source_sha256 = Value::String(sha256_file(p)?);
         }
 
+        let gpu_val = match molnova_render::RenderContext::probe_headless() {
+            Ok(ctx) => ctx.report.to_json_value(),
+            Err(_) => Value::Null,
+        };
+
         let payload = json!({
-            "status": "UNVERIFIED",
+            "status": if gpu_val.is_null() { "UNVERIFIED" } else { "GPU_PROBED" },
             "open_path": open_path,
             "source_sha256": source_sha256,
             "atom_count": Value::Null,
             "xyz_milli_A_sha256": Value::Null,
             "bond_ambiguity": Value::Null,
-            "gpu": Value::Null,
+            "gpu": gpu_val,
             "screenshot_path": screenshot_path,
             "elapsed_ms": Value::Null,
             "peak_private_bytes": Value::Null,

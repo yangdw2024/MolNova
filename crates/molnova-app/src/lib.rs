@@ -84,9 +84,9 @@ impl ApplicationHandler for MolNovaWindowApp {
     }
 }
 
-/// P0-08: 探测 GPU 设备（简化版，实际初始化在渲染器中进行）
+/// P0-08/F2-01: 真实探测 GPU 设备
 fn probe_gpu() -> Result<String> {
-    // 窗口创建成功即说明系统有图形环境
-    // 完整的 wgpu adapter/device 初始化在 P2 渲染管线中实现
-    Ok("GPU environment detected (window system available)".to_string())
+    let ctx = molnova_render::RenderContext::probe_headless()
+        .map_err(|e| anyhow::anyhow!("GPU probe failed: {e}"))?;
+    Ok(ctx.report.to_json())
 }

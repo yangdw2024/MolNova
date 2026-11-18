@@ -23,9 +23,12 @@ fn verify_f0_04_molnova_diagnose_cli() {
         .unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("\"status\": \"UNVERIFIED\""));
+    assert!(
+        stdout.contains("\"status\": \"GPU_PROBED\"")
+            || stdout.contains("\"status\": \"UNVERIFIED\"")
+    );
     assert!(stdout.contains("\"source_sha256\""));
-    assert!(stdout.contains("\"gpu\": null"));
+    assert!(stdout.contains("\"gpu\":"));
 
     // 反例：未知参数必须退出非 0
     let bad = Command::new(bin).arg("--bad-arg").output().unwrap();

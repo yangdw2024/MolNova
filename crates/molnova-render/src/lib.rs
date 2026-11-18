@@ -5,6 +5,7 @@
 pub mod camera;
 pub mod context;
 pub mod renderer;
+pub mod screenshot;
 
 pub use camera::Camera;
 pub use context::{DeviceReport, GpuTier, RenderContext};
