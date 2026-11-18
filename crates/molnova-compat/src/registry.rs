@@ -24,6 +24,9 @@ pub enum SupportedFormat {
     Dcd,
     Lammpstrj,
     Xdatcar,
+    Cube,
+    Dx,
+    Mrc,
     Unknown,
 }
 
@@ -43,6 +46,9 @@ impl SupportedFormat {
             Self::Dcd => "DCD (CHARMM/NAMD Binary Trajectory)",
             Self::Lammpstrj => "LAMMPS Trajectory (Dump)",
             Self::Xdatcar => "XDATCAR (VASP Trajectory)",
+            Self::Cube => "CUBE (Gaussian Volumetric Cube)",
+            Self::Dx => "OpenDX (Electrostatic Scalar Field)",
+            Self::Mrc => "MRC/CCP4 (Cryo-EM Density Map)",
             Self::Unknown => "Unknown Format",
         }
     }
@@ -77,6 +83,11 @@ impl FormatRegistry {
             // 1. MOL2 特征: 包含 @<TRIPOS>
             if trimmed.contains("@<TRIPOS>MOLECULE") || trimmed.contains("@<TRIPOS>ATOM") {
                 return SupportedFormat::Mol2;
+            }
+
+            // OpenDX 特征: 包含 class gridpositions counts
+            if trimmed.contains("class gridpositions") || trimmed.contains("gridpositions counts") {
+                return SupportedFormat::Dx;
             }
 
             // 2. SDF / MOL 特征: 包含 $$$$ 分隔符 或 V2000 / V3000 / M  END
@@ -184,6 +195,9 @@ impl FormatRegistry {
                 "dcd" => SupportedFormat::Dcd,
                 "lammpstrj" | "dump" => SupportedFormat::Lammpstrj,
                 "xdatcar" => SupportedFormat::Xdatcar,
+                "cube" => SupportedFormat::Cube,
+                "dx" => SupportedFormat::Dx,
+                "mrc" | "ccp4" | "map" => SupportedFormat::Mrc,
                 _ => SupportedFormat::Unknown,
             }
         } else {
@@ -259,6 +273,20 @@ impl FormatRegistry {
                 can_read_cell: true,
                 can_read_charges: false,
                 can_read_multiple_frames: true,
+            },
+            SupportedFormat::Cube => FormatCapability {
+                can_read_atoms: true,
+                can_read_bonds: false,
+                can_read_cell: true,
+                can_read_charges: true,
+                can_read_multiple_frames: false,
+            },
+            SupportedFormat::Dx | SupportedFormat::Mrc => FormatCapability {
+                can_read_atoms: false,
+                can_read_bonds: false,
+                can_read_cell: true,
+                can_read_charges: false,
+                can_read_multiple_frames: false,
             },
             SupportedFormat::Unknown => FormatCapability {
                 can_read_atoms: false,

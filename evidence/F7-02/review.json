@@ -1,0 +1,22 @@
+{
+  "task_id": "F7-02",
+  "test_selector": "verify_f7_02",
+  "code_commit": "81c2dddec609239e300c5e54b7eefb90cb81f3fe",
+  "checks": [
+    {
+      "name": "verify_f7_02 TRR, DCD, LAMMPS, XDATCAR multi-source trajectory",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0003.stdout"
+    },
+    {
+      "name": "Multi-source trajectory timeline playback scene render",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

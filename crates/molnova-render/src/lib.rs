@@ -16,6 +16,7 @@ pub mod screenshot;
 pub mod stats;
 pub mod upload;
 pub mod visibility;
+pub mod volume;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraMode, CameraUniforms};
@@ -39,3 +40,6 @@ pub use screenshot::{read_texture_rgba8, save_texture_rgba8_png};
 pub use stats::GpuFrameStats;
 pub use upload::GpuScene;
 pub use visibility::VisibilitySet;
+pub use volume::{
+    ColorMap, IsosurfaceMesh, SliceAxis, VolumeSliceImage, extract_isosurface, render_volume_slice,
+};

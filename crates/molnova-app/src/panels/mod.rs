@@ -8,6 +8,7 @@ pub mod rendering;
 pub mod selection;
 pub mod structure;
 pub mod timeline;
+pub mod volume;
 
 pub use file_menu::render_file_menu;
 pub use inspector::InspectorPanel;
@@ -17,3 +18,4 @@ pub use rendering::{ColorScheme, RenderPanel};
 pub use selection::SelectionPanel;
 pub use structure::{StructureTree, TreeRow};
 pub use timeline::{TimelineAction, TimelinePanel};
+pub use volume::VolumePanel;

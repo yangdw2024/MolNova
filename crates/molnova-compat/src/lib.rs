@@ -12,22 +12,28 @@
 //! - `lammps`: LAMMPS dump 文本轨迹解析器 (F7-02)
 //! - `xdatcar`: VASP XDATCAR 晶格与直接坐标轨迹解析器 (F7-02)
 
+pub mod cube;
 pub mod dcd;
+pub mod dx;
 pub mod error;
 pub mod lammps;
 pub mod mol2;
 pub mod mol_sdf;
+pub mod mrc;
 pub mod registry;
 pub mod selection_dsl;
 pub mod trr;
 pub mod xdatcar;
 pub mod xyz;
 
+pub use cube::{CubeAtom, CubeData, parse_cube, write_cube};
 pub use dcd::{DcdTrajectory, read_dcd, write_dcd};
+pub use dx::{parse_dx, write_dx};
 pub use error::CompatError;
 pub use lammps::{LammpsTrajectory, read_lammpstrj};
 pub use mol_sdf::{parse_mol, parse_mol_sdf};
 pub use mol2::parse_mol2;
+pub use mrc::{parse_mrc, write_mrc};
 pub use registry::{FormatCapability, FormatRegistry, SupportedFormat};
 pub use selection_dsl::{
     Axis, CompOp, SelectionAst, SelectionError, evaluate_selection, parse_selection_expr,
@@ -35,3 +41,70 @@ pub use selection_dsl::{
 pub use trr::{TrrTrajectory, read_trr, write_trr_frame};
 pub use xdatcar::{XdatcarTrajectory, read_xdatcar};
 pub use xyz::parse_xyz;
+
+/// Unified volumetric grid reader for CUBE, OpenDX, and CCP4/MRC
+pub fn read_grid(
+    path: impl AsRef<std::path::Path>,
+) -> Result<molnova_core::volume::VolumeGrid, CompatError> {
+    let p = path.as_ref();
+    let bytes = std::fs::read(p).map_err(|e| CompatError::InvalidFormat {
+        format: "Grid",
+        line: 0,
+        message: format!("Failed to read file '{}': {}", p.display(), e),
+    })?;
+
+    read_grid_bytes(&bytes, p.extension().and_then(|s| s.to_str()))
+}
+
+/// Unified volumetric grid reader from bytes with optional extension hint
+pub fn read_grid_bytes(
+    bytes: &[u8],
+    extension_hint: Option<&str>,
+) -> Result<molnova_core::volume::VolumeGrid, CompatError> {
+    if bytes.is_empty() {
+        return Err(CompatError::EmptyContent);
+    }
+
+    let ext = extension_hint.map(|s| s.to_ascii_lowercase());
+
+    // 1. Check for CCP4/MRC binary signature
+    if bytes.len() >= 1024 && &bytes[208..212] == b"MAP " {
+        return mrc::parse_mrc(bytes);
+    }
+    if let Some(ref e) = ext
+        && (e == "mrc" || e == "ccp4" || e == "map")
+    {
+        return mrc::parse_mrc(bytes);
+    }
+
+    // 2. Text formats (OpenDX and Gaussian CUBE)
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(_) => {
+            return Err(CompatError::InvalidFormat {
+                format: "Grid",
+                line: 0,
+                message: "Non-UTF-8 binary data without valid MRC header".to_string(),
+            });
+        }
+    };
+
+    if let Some(ref e) = ext {
+        match e.as_str() {
+            "dx" => return dx::parse_dx(text),
+            "cube" => return cube::parse_cube(text).map(|c| c.grid),
+            _ => {}
+        }
+    }
+
+    // Sniff text
+    if text.contains("gridpositions") || text.contains("class gridpositions") {
+        return dx::parse_dx(text);
+    }
+
+    // Attempt CUBE then DX
+    match cube::parse_cube(text) {
+        Ok(c) => Ok(c.grid),
+        Err(_) => dx::parse_dx(text),
+    }
+}

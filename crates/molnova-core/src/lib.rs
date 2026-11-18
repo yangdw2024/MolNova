@@ -16,6 +16,8 @@ pub mod sha256;
 pub mod spatial;
 pub mod storage;
 pub mod units;
+pub mod volume;
 
 pub use error::{CoreError, Result};
 pub use selection::SelectionSet;
+pub use volume::{MAX_SAFE_VOXEL_COUNT, VolumeGrid};
