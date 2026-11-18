@@ -5,9 +5,11 @@
 
 pub mod app;
 pub mod diagnostics;
+pub mod load_job;
 
-pub use app::MolNovaApp;
+pub use app::{LoadStatus, MolNovaApp};
 pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
+pub use load_job::{LoadJob, LoadJobPoll};
 
 use anyhow::Result;
 use std::sync::Arc;
