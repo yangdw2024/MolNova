@@ -78,7 +78,7 @@ fn run(args: &[String]) -> Result<()> {
         "verify" => cmd_verify(&args[1..]),
         "generate" => cmd_generate(&args[1..]),
         "render" => cmd_render(&args[1..]),
-        "memory" => cmd_unimplemented("memory", &args[1..]),
+        "memory" => cmd_memory(&args[1..]),
         "stress" => cmd_unimplemented("stress", &args[1..]),
         other => bail!("unknown subcommand: '{other}'"),
     }
@@ -365,5 +365,19 @@ fn cmd_generate(args: &[String]) -> Result<()> {
     let manifest =
         molnova_bench::fixtures::generate_streaming_dataset(Path::new(&out_path), atoms, seed)?;
     println!("{}", serde_json::to_string_pretty(&manifest)?);
+    Ok(())
+}
+
+fn cmd_memory(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "mnbench memory - Sample real Windows process PrivateBytes & WorkingSet\n\n\
+             OPTIONS:\n\
+               -h, --help    Show this help message"
+        );
+        return Ok(());
+    }
+    let mem = molnova_bench::metrics::ProcessMemoryMetrics::sample();
+    println!("{}", serde_json::to_string_pretty(&mem)?);
     Ok(())
 }

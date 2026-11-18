@@ -1,0 +1,47 @@
+{
+  "scene": "ydw-PM6-FClFCl.pdb (321,554 atoms)",
+  "runs": [
+    {
+      "p50_ms": 0.6183,
+      "p95_ms": 1.1941,
+      "fps": 1332.2675193178789,
+      "visible_atom_count": 321554,
+      "representation": "BallStick",
+      "width": 1920,
+      "height": 1080,
+      "adapter_name": "NVIDIA GeForce RTX 5060 Ti",
+      "backend": "Vulkan",
+      "sample_frames": 5
+    },
+    {
+      "p50_ms": 0.4839,
+      "p95_ms": 1.0854000000000001,
+      "fps": 1599.8976065531806,
+      "visible_atom_count": 321554,
+      "representation": "BallStick",
+      "width": 1920,
+      "height": 1080,
+      "adapter_name": "NVIDIA GeForce RTX 5060 Ti",
+      "backend": "Vulkan",
+      "sample_frames": 5
+    },
+    {
+      "p50_ms": 0.6547999999999999,
+      "p95_ms": 1.2062,
+      "fps": 1348.4721810189058,
+      "visible_atom_count": 321554,
+      "representation": "BallStick",
+      "width": 1920,
+      "height": 1080,
+      "adapter_name": "NVIDIA GeForce RTX 5060 Ti",
+      "backend": "Vulkan",
+      "sample_frames": 5
+    }
+  ],
+  "memory": {
+    "pid": 45888,
+    "private_bytes": 338370560,
+    "working_set_bytes": 135524352
+  },
+  "private_bytes_under_2gb": true
+}

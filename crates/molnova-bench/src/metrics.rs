@@ -49,3 +49,25 @@ impl ProcessMemoryMetrics {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PerfReport {
+    pub scene: String,
+    pub runs: Vec<molnova_render::stats::GpuFrameStats>,
+    pub memory: ProcessMemoryMetrics,
+    pub private_bytes_under_2gb: bool,
+}
+
+impl PerfReport {
+    /// 将性能与内存基准报告原子写入 JSON 文件（F5-05 契约方法）
+    pub fn write_json(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, json)?;
+        Ok(())
+    }
+}
