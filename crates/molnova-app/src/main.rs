@@ -203,7 +203,7 @@ fn dispatch() -> Result<()> {
         // 输出 diagnose-json
         if let Some(ref diag_target) = diagnose_json {
             let diag_payload = json!({
-                "status": "PASS",
+                "status": "GPU_PROBED",
                 "open_path": open_path,
                 "source_sha256": source_sha256,
                 "atom_count": atom_count_val,
