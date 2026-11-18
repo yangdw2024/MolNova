@@ -39,3 +39,7 @@ path = "../../tests/e2e/gro_real.rs"
 [[test]]
 name = "verify_f3_04_picking"
 path = "../../tests/e2e/picking.rs"
+
+[[test]]
+name = "verify_f3_05_measurement"
+path = "../../tests/integration/measurement.rs"

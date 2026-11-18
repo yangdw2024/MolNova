@@ -117,6 +117,10 @@ impl AppState {
                 });
 
                 ui.separator();
+                let mol_ref = self.active_scene.as_deref();
+                self.measurement_panel.render_ui(ui, mol_ref);
+
+                ui.separator();
                 ui.collapsing("Rendering Settings", |ui| {
                     ui.label("Representation:");
                     ui.radio_value(

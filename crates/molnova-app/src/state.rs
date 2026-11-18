@@ -6,6 +6,7 @@
 //! - `AppState::cancel_load`
 
 use crate::load_job::{LoadJob, LoadJobPoll};
+use crate::panels::measurement::MeasurementPanel;
 use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
 use molnova_core::selection::SelectionSet;
@@ -58,6 +59,7 @@ pub struct AppState {
     pub pending_upload: bool,
     pub selected_atom: Option<SelectedAtomInfo>,
     pub selection: SelectionSet,
+    pub measurement_panel: MeasurementPanel,
 }
 
 impl Default for AppState {
@@ -82,6 +84,7 @@ impl AppState {
             pending_upload: false,
             selected_atom: None,
             selection: SelectionSet::new(),
+            measurement_panel: MeasurementPanel::new(),
         }
     }
 
