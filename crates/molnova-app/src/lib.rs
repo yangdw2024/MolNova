@@ -11,6 +11,8 @@ pub mod events;
 pub mod input;
 pub mod load_job;
 pub mod panels;
+pub mod preferences;
+pub mod project;
 pub mod state;
 
 pub use app::MolNovaApp;

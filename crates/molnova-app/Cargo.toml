@@ -51,3 +51,7 @@ path = "../../tests/e2e/panels_f4_01.rs"
 [[test]]
 name = "verify_f4_02_menus"
 path = "../../tests/e2e/menus_f4_02.rs"
+
+[[test]]
+name = "verify_f4_03_project"
+path = "../../tests/e2e/project_f4_03.rs"
