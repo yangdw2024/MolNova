@@ -8,6 +8,8 @@
 use crate::load_job::{LoadJob, LoadJobPoll};
 use crate::panels::inspector::InspectorPanel;
 use crate::panels::measurement::MeasurementPanel;
+use crate::panels::rendering::RenderPanel;
+use crate::panels::selection::SelectionPanel;
 use crate::panels::structure::StructureTree;
 use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
@@ -64,6 +66,8 @@ pub struct AppState {
     pub measurement_panel: MeasurementPanel,
     pub structure_tree: StructureTree,
     pub inspector_panel: InspectorPanel,
+    pub render_panel: RenderPanel,
+    pub selection_panel: SelectionPanel,
 }
 
 impl Default for AppState {
@@ -91,6 +95,8 @@ impl AppState {
             measurement_panel: MeasurementPanel::new(),
             structure_tree: StructureTree::new(),
             inspector_panel: InspectorPanel::new(),
+            render_panel: RenderPanel::new(),
+            selection_panel: SelectionPanel::new(),
         }
     }
 

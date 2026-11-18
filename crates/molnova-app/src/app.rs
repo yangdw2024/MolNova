@@ -22,6 +22,42 @@ impl AppState {
                         self.camera = molnova_render::camera::Camera::new();
                     }
                 });
+                ui.menu_button("Edit", |ui| {
+                    if ui.button("Undo Selection").clicked()
+                        && self.selection_panel.undo(&mut self.selection)
+                    {
+                        self.pending_upload = true;
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    if ui.button("Fit Bounds (F)").clicked()
+                        && let Some(mol) = &self.active_scene
+                        && let Some((min_b, max_b)) = mol.bounding_box()
+                    {
+                        self.camera.fit_bounds(
+                            [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32],
+                            [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32],
+                        );
+                    }
+                });
+                ui.menu_button("Representation", |ui| {
+                    let _ = ui.button("Ball & Stick / VDW / Line / Points");
+                });
+                ui.menu_button("Selection", |ui| {
+                    if ui.button("Clear Selection").clicked() {
+                        self.clear_selection();
+                        self.pending_upload = true;
+                    }
+                });
+                ui.menu_button("Measure", |ui| {
+                    let _ = ui.button("Distance / Angle / Dihedral");
+                });
+                ui.menu_button("Trajectory", |ui| {
+                    let _ = ui.button("Play / Pause");
+                });
+                ui.menu_button("Analysis", |ui| {
+                    let _ = ui.button("Source Metadata");
+                });
                 ui.menu_button("Help", |ui| {
                     let _ = ui.button("About MolNova");
                 });
@@ -128,6 +164,20 @@ impl AppState {
                 ui.separator();
                 let mol_ref = self.active_scene.as_deref();
                 self.measurement_panel.render_ui(ui, mol_ref);
+
+                ui.separator();
+                let mol_arc2 = self.active_scene.clone();
+                if self
+                    .selection_panel
+                    .ui(ui, mol_arc2.as_deref(), &mut self.selection)
+                {
+                    self.pending_upload = true;
+                }
+
+                ui.separator();
+                if self.render_panel.ui(ui) {
+                    self.pending_upload = true;
+                }
 
                 ui.separator();
                 ui.collapsing("Rendering Settings", |ui| {

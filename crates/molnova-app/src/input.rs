@@ -98,3 +98,31 @@ pub fn evaluate_keyboard_shortcut(key: &Key, shift: bool, ctrl: bool) -> Viewpor
         _ => ViewportAction::None,
     }
 }
+
+/// 键鼠输入优先级路由目标
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputTarget {
+    UiText,
+    UiPanel,
+    Viewport3d,
+}
+
+impl crate::events::InputRouter {
+    /// 明确键鼠输入优先级路由（F4-02 契约方法）
+    ///
+    /// - UI 文本输入框获取焦点时，键盘事件绝不触发 3D 相机快捷键
+    /// - 鼠标位于 UI 面板上方或被 UI 捕获时，绝不旋转/缩放 3D 模型
+    pub fn route(
+        ui_wants_keyboard: bool,
+        ui_wants_pointer: bool,
+        is_key_event: bool,
+    ) -> InputTarget {
+        if is_key_event && ui_wants_keyboard {
+            InputTarget::UiText
+        } else if !is_key_event && ui_wants_pointer {
+            InputTarget::UiPanel
+        } else {
+            InputTarget::Viewport3d
+        }
+    }
+}
