@@ -77,3 +77,7 @@ path = "../../tests/security/malformed_inputs.rs"
 [[test]]
 name = "verify_scale_regression"
 path = "../../tests/stress/scale_regression.rs"
+
+[[test]]
+name = "verify_f8_02"
+path = "../../tests/e2e/packaging_release.rs"

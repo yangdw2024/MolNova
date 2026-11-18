@@ -3,6 +3,8 @@
 //! 支持交互式 GUI 启动与无头/离屏 smoke 验收参数：
 //! `molnova.exe --open <PATH> --screenshot <PNG> --diagnose-json <JSON> --scene-json <JSON>`
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result, bail};
 use molnova_core::sha256::sha256_file;
 use molnova_render::{GpuScene, RenderContext, SceneRenderer};
