@@ -1,0 +1,22 @@
+{
+  "task_id": "F3-04",
+  "test_selector": "verify_f3_04",
+  "code_commit": "fb2f26c8b1934a07552432cf4977dcb1a5decfa9",
+  "checks": [
+    {
+      "name": "SceneRenderer::pick GPU atom picking with R32Uint ID target (AtomId + 1), background returns None and exact ray-sphere intersection outside quad",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "SelectionSet::set, SelectionSet::clear and 1000 loops zero drift without GPU validation errors",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "1280x720 real GPU offscreen composite render with highlighted selection uploaded to GPU scene",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
