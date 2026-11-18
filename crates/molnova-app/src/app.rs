@@ -1,65 +1,25 @@
 //! App — 应用状态与后台加载状态机
 
-use crate::load_job::{LoadJob, LoadJobPoll};
-use molnova_core::molecule::Molecule;
-use molnova_render::camera::Camera;
+pub use crate::state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 use std::path::PathBuf;
-use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadStatus {
-    Empty,
-    Loading { loaded_atoms: u64 },
-    Ready,
-    Error(String),
-}
+pub type MolNovaApp = AppState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DisplayMode {
-    #[default]
-    BallAndStick,
-    Vdw,
-    Wireframe,
-}
-
-/// MolNova 主应用状态（唯一权威 Scene 所有权）
-pub struct MolNovaApp {
-    pub camera: Camera,
-    pub active_scene: Option<Arc<Molecule>>,
-    pub active_job: Option<LoadJob>,
-    pub load_status: LoadStatus,
-    pub window_size: (u32, u32),
-    pub display_mode: DisplayMode,
-}
-
-impl MolNovaApp {
-    pub fn new() -> Self {
-        Self {
-            camera: Camera::new(),
-            active_scene: None,
-            active_job: None,
-            load_status: LoadStatus::Empty,
-            window_size: (1024, 720),
-            display_mode: DisplayMode::default(),
-        }
+impl AppState {
+    /// 兼容接口：发起后台异步加载（转发至 open_file）
+    pub fn start_load(&mut self, path: PathBuf) {
+        self.open_file(path);
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.window_size = (width, height);
-    }
-
-    /// 渲染主桌面 egui 界面（顶部菜单栏、左侧工具与属性面板、底部状态栏）
+    /// 渲染主桌面 egui 界面（顶部菜单栏、左侧工具与属性面板、底部状态栏、模态框）
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         // 顶部菜单栏
         egui::Panel::top("top_menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    let _ = ui.button("Open... (Ctrl+O)");
-                    let _ = ui.button("Exit");
-                });
+                crate::panels::render_file_menu(ui, self);
                 ui.menu_button("View", |ui| {
                     if ui.button("Reset View").clicked() {
-                        self.camera = Camera::new();
+                        self.camera = molnova_render::camera::Camera::new();
                     }
                 });
                 ui.menu_button("Help", |ui| {
@@ -75,16 +35,16 @@ impl MolNovaApp {
                     LoadStatus::Empty => {
                         ui.label("Status: Ready (No molecule loaded)");
                     }
-                    LoadStatus::Loading { loaded_atoms } => {
+                    LoadStatus::Loading { loaded_atoms, path } => {
                         ui.spinner();
-                        ui.label(format!("Loading... {loaded_atoms} atoms"));
+                        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                        ui.label(format!("Loading {fname}... {loaded_atoms} atoms"));
+                        if ui.button("Cancel").clicked() {
+                            self.cancel_load();
+                        }
                     }
                     LoadStatus::Ready => {
-                        let count = self
-                            .active_scene
-                            .as_ref()
-                            .map(|m| m.atom_count())
-                            .unwrap_or(0);
+                        let count = self.atom_count();
                         ui.label(format!("Status: Ready | Atoms: {count}"));
                     }
                     LoadStatus::Error(err) => {
@@ -109,14 +69,7 @@ impl MolNovaApp {
 
                 ui.collapsing("Molecule Info", |ui| {
                     if let Some(scene) = &self.active_scene {
-                        ui.label(format!(
-                            "Name: {}",
-                            if scene.name.is_empty() {
-                                "Untitled"
-                            } else {
-                                &scene.name
-                            }
-                        ));
+                        ui.label(format!("Name: {}", self.molecule_name()));
                         ui.label(format!("Atoms: {}", scene.atom_count()));
                         ui.label(format!("Bonds: {}", scene.bond_count()));
                     } else {
@@ -137,80 +90,13 @@ impl MolNovaApp {
                 });
             });
     }
-
-    /// 发起后台异步加载（若已有加载任务，先取消旧任务）
-    pub fn start_load(&mut self, path: PathBuf) {
-        if let Some(old) = self.active_job.take() {
-            old.cancel();
-        }
-        self.load_status = LoadStatus::Loading { loaded_atoms: 0 };
-        self.active_job = Some(LoadJob::start(path));
-    }
-
-    /// 取消当前后台加载并保留上一个有效场景
-    pub fn cancel_load(&mut self) {
-        if let Some(job) = self.active_job.take() {
-            job.cancel();
-        }
-        self.load_status = if self.active_scene.is_some() {
-            LoadStatus::Ready
-        } else {
-            LoadStatus::Empty
-        };
-    }
-
-    /// 非阻塞轮询后台加载结果；提交前必须通过 validate()，失败则保留旧场景和相机
-    pub fn poll_load(&mut self) -> bool {
-        let Some(job) = self.active_job.as_mut() else {
-            return false;
-        };
-        match job.poll() {
-            LoadJobPoll::Pending { loaded_atoms } => {
-                self.load_status = LoadStatus::Loading { loaded_atoms };
-                false
-            }
-            LoadJobPoll::Ready(mol) => {
-                self.active_job = None;
-                match mol.validate() {
-                    Ok(()) => {
-                        self.active_scene = Some(Arc::from(mol));
-                        self.load_status = LoadStatus::Ready;
-                        true
-                    }
-                    Err(e) => {
-                        self.load_status = LoadStatus::Error(format!("validation failed: {e}"));
-                        false
-                    }
-                }
-            }
-            LoadJobPoll::Failed(err) => {
-                self.active_job = None;
-                self.load_status = LoadStatus::Error(err);
-                false
-            }
-            LoadJobPoll::Cancelled => {
-                self.active_job = None;
-                self.load_status = if self.active_scene.is_some() {
-                    LoadStatus::Ready
-                } else {
-                    LoadStatus::Empty
-                };
-                false
-            }
-        }
-    }
-}
-
-impl Default for MolNovaApp {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn wait_for_load(app: &mut MolNovaApp) {

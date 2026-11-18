@@ -9,11 +9,14 @@ pub mod app;
 pub mod diagnostics;
 pub mod events;
 pub mod load_job;
+pub mod panels;
+pub mod state;
 
-pub use app::{DisplayMode, LoadStatus, MolNovaApp};
+pub use app::MolNovaApp;
 pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
 pub use load_job::{LoadJob, LoadJobPoll};
+pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 
 use anyhow::Result;
 use molnova_render::context::RenderError;
@@ -139,6 +142,13 @@ impl ApplicationHandler for MolNovaWindowApp {
                 tracing::info!("Close requested, exiting...");
                 event_loop.exit();
             }
+            WindowEvent::DroppedFile(path) => {
+                tracing::info!("File dropped into window: {:?}", path);
+                self.app.open_file(path);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
                     renderer.resize(ctx, size.width, size.height);
@@ -163,17 +173,21 @@ impl ApplicationHandler for MolNovaWindowApp {
                     return;
                 };
 
-                // 1. 轮询后台文件加载任务，如果加载完成则上传至 GPU 场景
-                if self.app.poll_load()
-                    && let Some(mol) = &self.app.active_scene
-                {
-                    match GpuScene::upload(&ctx.device, &ctx.queue, mol) {
-                        Ok(scene) => {
-                            renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
-                            self.app.camera = renderer.camera.clone();
-                            self.gpu_scene = Some(scene);
+                // 1. 轮询后台文件加载任务，如果加载完成或有待提交场景则上传至 GPU
+                let load_finished = self.app.poll_load();
+                if load_finished || self.app.pending_upload {
+                    self.app.pending_upload = false;
+                    if let Some(mol) = &self.app.active_scene {
+                        match GpuScene::upload(&ctx.device, &ctx.queue, mol) {
+                            Ok(scene) => {
+                                renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+                                self.app.camera = renderer.camera.clone();
+                                self.gpu_scene = Some(scene);
+                            }
+                            Err(e) => tracing::error!("Failed to upload GpuScene: {e}"),
                         }
-                        Err(e) => tracing::error!("Failed to upload GpuScene: {e}"),
+                    } else {
+                        self.gpu_scene = None;
                     }
                 }
 
@@ -521,5 +535,176 @@ mod tests {
 
         router.reset();
         assert!(!router.is_dragging(), "Router should reset state");
+    }
+
+    #[test]
+    fn verify_f2_06_file_menu_drag_drop_and_load_state_machine() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("90_原始进度快照_只读")
+            .join("04_测试数据");
+
+        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
+        let real_gro = data_dir.join("FClFCl_md2.gro");
+
+        assert!(
+            real_pdb.is_file(),
+            "real PDB file must exist: {:?}",
+            real_pdb
+        );
+        assert!(
+            real_gro.is_file(),
+            "real GRO file must exist: {:?}",
+            real_gro
+        );
+
+        let mut app = MolNovaApp::new();
+        let mut renderer = SceneRenderer::new(&ctx);
+        let egui_ctx = egui::Context::default();
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            &ctx.device,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            egui_wgpu::RendererOptions::default(),
+        );
+
+        // =========================================================================
+        // 1. 正例 1：打开真实 321,554 原子大分子 PDB
+        // =========================================================================
+        app.open_file(&real_pdb);
+        assert!(app.recent_files.contains(&real_pdb));
+        assert!(matches!(app.load_status, LoadStatus::Loading { .. }));
+
+        // 轮询直至加载完成
+        let start = std::time::Instant::now();
+        while app.active_job.is_some() && start.elapsed() < std::time::Duration::from_secs(30) {
+            app.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.load_status, LoadStatus::Ready);
+        assert_eq!(app.atom_count(), 321_554);
+        assert!(app.active_scene.is_some());
+
+        let pdb_mol = app.active_scene.as_ref().unwrap();
+        let pdb_scene =
+            GpuScene::upload(&ctx.device, &ctx.queue, pdb_mol).expect("upload pdb failed");
+        renderer
+            .camera
+            .fit_bounds(pdb_scene.bounds.0, pdb_scene.bounds.1);
+        app.camera = renderer.camera.clone();
+
+        // 渲染复合帧并输出至 evidence/F2-06/scene.png
+        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("state")
+            .join("evidence")
+            .join("F2-06")
+            .join("scene.png");
+
+        let comp_tex_1 = render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&pdb_scene),
+            (1024, 768),
+            1.0,
+            Some(&evidence_png),
+        )
+        .expect("render pdb failed");
+
+        assert!(evidence_png.is_file(), "evidence scene.png must exist");
+
+        // 像素断言：中心区域必须有分子的像素
+        let pixels_1 = read_texture_rgba8(&ctx.device, &ctx.queue, &comp_tex_1, 1024, 768).unwrap();
+        let center_idx = ((384 * 1024 + 512) * 4) as usize;
+        assert_ne!(&pixels_1[center_idx..center_idx + 3], &[0, 0, 0]);
+
+        // =========================================================================
+        // 2. 正例 2：切换打开真实 69,110 原子 GRO 文件
+        // =========================================================================
+        app.open_file(&real_gro);
+        assert_eq!(app.recent_files[0], real_gro);
+        assert_eq!(app.recent_files[1], real_pdb);
+
+        let start_gro = std::time::Instant::now();
+        while app.active_job.is_some() && start_gro.elapsed() < std::time::Duration::from_secs(30) {
+            app.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.load_status, LoadStatus::Ready);
+        assert_eq!(app.atom_count(), 69_110);
+
+        let gro_mol = app.active_scene.as_ref().unwrap();
+        let gro_scene =
+            GpuScene::upload(&ctx.device, &ctx.queue, gro_mol).expect("upload gro failed");
+        renderer
+            .camera
+            .fit_bounds(gro_scene.bounds.0, gro_scene.bounds.1);
+        app.camera = renderer.camera.clone();
+
+        let _comp_tex_2 = render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&gro_scene),
+            (1024, 768),
+            1.0,
+            None,
+        )
+        .expect("render gro failed");
+
+        // 记录此时有效的 69,110 原子指针与相机
+        let prev_scene_ptr = Arc::as_ptr(app.active_scene.as_ref().unwrap());
+        let prev_eye = app.camera.eye;
+
+        // =========================================================================
+        // 3. 反例：打开不存在或损坏的文件，必须返回可恢复错误且绝不丢失旧场景
+        // =========================================================================
+        app.open_file(data_dir.join("non_existent_molecule.pdb"));
+        assert!(matches!(app.load_status, LoadStatus::Error(_)));
+        assert!(app.error_dialog.is_some());
+        // 旧场景和相机必须保持 100% 完整
+        assert_eq!(
+            Arc::as_ptr(app.active_scene.as_ref().unwrap()),
+            prev_scene_ptr
+        );
+        assert_eq!(app.atom_count(), 69_110);
+        assert_eq!(app.camera.eye, prev_eye);
+
+        // 模拟用户在错误对话框上点击 Dismiss
+        app.error_dialog = None;
+
+        // =========================================================================
+        // 4. 边界用例：重复快速加载与取消加载（State Machine 稳定性）
+        // =========================================================================
+        for _ in 0..5 {
+            app.open_file(&real_pdb);
+            assert!(app.active_job.is_some());
+            app.cancel_load();
+            assert!(app.active_job.is_none());
+            // 取消后恢复旧场景
+            assert_eq!(app.load_status, LoadStatus::Ready);
+            assert_eq!(
+                Arc::as_ptr(app.active_scene.as_ref().unwrap()),
+                prev_scene_ptr
+            );
+        }
     }
 }
