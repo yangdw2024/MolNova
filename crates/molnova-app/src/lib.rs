@@ -8,6 +8,7 @@
 pub mod app;
 pub mod diagnostics;
 pub mod events;
+pub mod export;
 pub mod input;
 pub mod load_job;
 pub mod panels;

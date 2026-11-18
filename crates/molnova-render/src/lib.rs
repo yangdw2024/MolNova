@@ -4,6 +4,7 @@
 
 pub mod bonds;
 pub mod camera;
+pub mod capture;
 pub mod context;
 pub mod gpu_types;
 pub mod picking;
@@ -15,6 +16,7 @@ pub mod upload;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraUniforms};
+pub use capture::capture_viewport_png;
 pub use context::{DeviceReport, GpuTier, RenderContext};
 pub use gpu_types::GpuAtom;
 pub use picking::{PickingPipeline, PickingResources};
