@@ -139,27 +139,27 @@ impl Camera {
         let dz = (max[2] - min[2]).abs();
         let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(1.0);
 
-        let half_fov = (self.fov_y * 0.5).max(0.1);
-        let distance = (radius / half_fov.sin()) * 1.25;
+        let half_fov = (self.fov_y * 0.5).clamp(0.05, 1.5);
+        let distance = (radius / half_fov.sin()) * 1.35;
 
         self.target = center;
         self.eye = center + Vector3::new(0.0, 0.0, distance);
-        self.near = (distance - radius * 2.0).max(0.1);
-        self.far = distance + radius * 3.0;
+        self.near = (distance - radius * 1.5).max(0.1).min(distance * 0.5);
+        self.far = (distance + radius * 3.0).max(10.0);
     }
 
-    /// 轨道旋转（水平和垂直角度，弧度）
+    /// 轨道旋转（水平和垂直角度，弧度；内置极点夹紧，防止奇异点与翻转）
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
-        // 简化：围绕目标旋转
         let offset = self.eye - self.target;
-        let distance = offset.norm();
+        let distance = offset.norm().max(0.1);
 
-        // 当前球坐标
+        // 当前球坐标（防除以零与超出 asin 范围）
         let yaw = offset.z.atan2(offset.x);
-        let pitch = (offset.y / distance).asin();
+        let sin_pitch = (offset.y / distance).clamp(-0.999, 0.999);
+        let pitch = sin_pitch.asin();
 
         let new_yaw = yaw + delta_yaw;
-        let new_pitch = (pitch + delta_pitch).clamp(-1.5, 1.5); // 限制俯仰角
+        let new_pitch = (pitch + delta_pitch).clamp(-1.55, 1.55); // 限制俯仰角在 ±88.8°
 
         // 新的偏移
         let new_offset = Vector3::new(
@@ -171,20 +171,41 @@ impl Camera {
         self.eye = self.target + new_offset;
     }
 
-    /// 缩放（改变距离）
+    /// 缩放（改变距离，支持微观到宏观数十万埃范围，防负距离与 NaN）
     pub fn zoom(&mut self, delta: f32) {
         let offset = self.eye - self.target;
         let distance = offset.norm();
-        let new_distance = (distance * (1.0 + delta)).clamp(1.0, 1000.0);
+        let dir = if distance > 1e-4 {
+            offset / distance
+        } else {
+            Vector3::new(0.0, 0.0, 1.0)
+        };
 
-        self.eye = self.target + offset.normalize() * new_distance;
+        let factor = (1.0 + delta).clamp(0.01, 10.0);
+        let new_distance = (distance * factor).clamp(0.1, 100_000.0);
+
+        self.eye = self.target + dir * new_distance;
     }
 
-    /// 平移（移动目标和相机）
+    /// 平移（在相机观察平面内平移目标和视点，防共线奇异点）
     pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
-        // 简化：在相机平面内平移
-        let forward = (self.target - self.eye).normalize();
-        let right = forward.cross(&self.up).normalize();
+        let forward_raw = self.target - self.eye;
+        let forward = if forward_raw.norm() > 1e-4 {
+            forward_raw.normalize()
+        } else {
+            Vector3::new(0.0, 0.0, -1.0)
+        };
+
+        let mut right = forward.cross(&self.up);
+        if right.norm() < 1e-4 {
+            right = forward.cross(&Vector3::x());
+        }
+        let right = if right.norm() < 1e-4 {
+            Vector3::x()
+        } else {
+            right.normalize()
+        };
+
         let up = right.cross(&forward).normalize();
 
         let delta = right * delta_x + up * delta_y;
@@ -216,5 +237,42 @@ mod tests {
         let vp = cam.view_proj_matrix();
         // 矩阵应该是有效的（不全是 0）
         assert!(vp[(0, 0)].abs() > 0.0);
+    }
+
+    #[test]
+    fn test_camera_robustness_and_boundary_cases() {
+        let mut cam = Camera::new();
+
+        // 1. 轨道旋转与极点夹紧（防止超过 ±pi/2 导致颠倒翻转）
+        let init_eye = cam.eye;
+        cam.orbit(0.5, 0.5);
+        assert_ne!(cam.eye, init_eye);
+        assert!(!cam.eye.x.is_nan() && !cam.eye.y.is_nan() && !cam.eye.z.is_nan());
+
+        // 极端旋转多圈，验证无 NaN
+        for _ in 0..100 {
+            cam.orbit(1.0, 1.0);
+        }
+        assert!(!cam.eye.x.is_nan() && !cam.eye.y.is_nan() && !cam.eye.z.is_nan());
+
+        // 2. 缩放极限（负向极端缩放与正向极大缩放）
+        cam.zoom(-1000.0);
+        assert!(cam.eye.coords.norm() >= 0.1);
+        assert!(!cam.eye.x.is_nan());
+
+        cam.zoom(10000.0);
+        assert!(cam.eye.coords.norm() <= 100_000.0);
+        assert!(!cam.eye.x.is_nan());
+
+        // 3. 平移
+        let init_target = cam.target;
+        cam.pan(10.0, -5.0);
+        assert_ne!(cam.target, init_target);
+
+        // 4. 边界用例：零高/单点包围盒 fit_bounds
+        cam.fit_bounds([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        assert!(cam.near > 0.0);
+        assert!(cam.far > cam.near);
+        assert!(!cam.eye.x.is_nan());
     }
 }

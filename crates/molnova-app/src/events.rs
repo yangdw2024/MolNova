@@ -4,6 +4,7 @@
 //! 仅在 egui 未消费（wants_pointer_input == false / wants_keyboard_input == false）
 //! 时才转发给 3D 相机漫游与原子交互。
 
+use crate::input::{ViewportAction, evaluate_keyboard_shortcut};
 use egui_winit::EventResponse;
 use molnova_render::camera::Camera;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -13,9 +14,11 @@ use winit::window::Window;
 #[derive(Debug, Default)]
 pub struct InputRouter {
     pub mouse_pressed: bool,
+    pub middle_pressed: bool,
     pub last_cursor_pos: Option<(f64, f64)>,
     pub shift_pressed: bool,
     pub ctrl_pressed: bool,
+    pub scene_bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 impl InputRouter {
@@ -24,11 +27,12 @@ impl InputRouter {
     }
 
     pub fn is_dragging(&self) -> bool {
-        self.mouse_pressed && self.last_cursor_pos.is_some()
+        (self.mouse_pressed || self.middle_pressed) && self.last_cursor_pos.is_some()
     }
 
     pub fn reset(&mut self) {
         self.mouse_pressed = false;
+        self.middle_pressed = false;
         self.last_cursor_pos = None;
         self.shift_pressed = false;
         self.ctrl_pressed = false;
@@ -55,24 +59,31 @@ impl InputRouter {
 
         // 3D 视口相机交互
         match event {
-            WindowEvent::MouseInput { state, button, .. } => {
-                if *button == MouseButton::Left {
+            WindowEvent::MouseInput { state, button, .. } => match button {
+                MouseButton::Left => {
                     self.mouse_pressed = *state == ElementState::Pressed;
-                    if !self.mouse_pressed {
+                    if !self.mouse_pressed && !self.middle_pressed {
                         self.last_cursor_pos = None;
                     }
                 }
-            }
+                MouseButton::Middle => {
+                    self.middle_pressed = *state == ElementState::Pressed;
+                    if !self.mouse_pressed && !self.middle_pressed {
+                        self.last_cursor_pos = None;
+                    }
+                }
+                _ => {}
+            },
             WindowEvent::CursorMoved { position, .. } => {
-                if self.mouse_pressed {
+                if self.mouse_pressed || self.middle_pressed {
                     if let Some((last_x, last_y)) = self.last_cursor_pos {
                         let dx = (position.x - last_x) as f32;
                         let dy = (position.y - last_y) as f32;
-                        if self.shift_pressed {
-                            // 平移视口
+                        if self.middle_pressed || self.shift_pressed {
+                            // 平移视口 (Pan)
                             camera.pan(-dx * 0.05, dy * 0.05);
-                        } else {
-                            // 轨道旋转
+                        } else if self.mouse_pressed {
+                            // 轨道旋转 (Orbit)
                             camera.orbit(-dx * 0.01, -dy * 0.01);
                         }
                     }
@@ -85,6 +96,28 @@ impl InputRouter {
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) * 0.05,
                 };
                 camera.zoom(-scroll * 0.1);
+            }
+            WindowEvent::KeyboardInput {
+                event: key_event, ..
+            } => {
+                if key_event.state == ElementState::Pressed {
+                    let action = evaluate_keyboard_shortcut(
+                        &key_event.logical_key,
+                        self.shift_pressed,
+                        self.ctrl_pressed,
+                    );
+                    match action {
+                        ViewportAction::FitBounds => {
+                            if let Some((min, max)) = self.scene_bounds {
+                                camera.fit_bounds(min, max);
+                            }
+                        }
+                        ViewportAction::ResetView => {
+                            *camera = Camera::new();
+                        }
+                        _ => {}
+                    }
+                }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.shift_pressed = modifiers.state().shift_key();

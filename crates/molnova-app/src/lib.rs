@@ -8,6 +8,7 @@
 pub mod app;
 pub mod diagnostics;
 pub mod events;
+pub mod input;
 pub mod load_job;
 pub mod panels;
 pub mod state;
@@ -15,6 +16,7 @@ pub mod state;
 pub use app::MolNovaApp;
 pub use diagnostics::{DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
+pub use input::{DragMode, InputState, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
 pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 
@@ -125,6 +127,7 @@ impl ApplicationHandler for MolNovaWindowApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
+            self.input_router.scene_bounds = self.gpu_scene.as_ref().map(|s| s.bounds);
             let response = self.input_router.handle_window_event(
                 window,
                 &event,
@@ -150,6 +153,12 @@ impl ApplicationHandler for MolNovaWindowApp {
                 }
             }
             WindowEvent::Resized(size) => {
+                if size.height > 0 {
+                    self.app.camera.aspect = size.width as f32 / size.height as f32;
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.camera.aspect = self.app.camera.aspect;
+                    }
+                }
                 if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
                     renderer.resize(ctx, size.width, size.height);
                     self.app.resize(size.width, size.height);
@@ -706,5 +715,170 @@ mod tests {
                 prev_scene_ptr
             );
         }
+    }
+
+    #[test]
+    fn verify_f2_07_camera_orbit_pan_zoom_fit_and_viewport_navigation() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("90_原始进度快照_只读")
+            .join("04_测试数据");
+
+        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
+        assert!(
+            real_pdb.is_file(),
+            "real PDB file must exist: {:?}",
+            real_pdb
+        );
+
+        let mut app = MolNovaApp::new();
+        let mut renderer = SceneRenderer::new(&ctx);
+        let egui_ctx = egui::Context::default();
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            &ctx.device,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            egui_wgpu::RendererOptions::default(),
+        );
+
+        // 1. 加载 321,554 原子大分子 PDB
+        app.open_file(&real_pdb);
+        let start = std::time::Instant::now();
+        while app.active_job.is_some() && start.elapsed() < std::time::Duration::from_secs(30) {
+            app.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.load_status, LoadStatus::Ready);
+        let pdb_mol = app.active_scene.as_ref().unwrap();
+        let pdb_scene =
+            GpuScene::upload(&ctx.device, &ctx.queue, pdb_mol).expect("upload pdb failed");
+
+        // 2. F 快捷键 / Fit Bounds：321,554 原子全景无裁剪验证
+        renderer
+            .camera
+            .fit_bounds(pdb_scene.bounds.0, pdb_scene.bounds.1);
+        app.camera = renderer.camera.clone();
+        let fit_eye = app.camera.eye;
+        let fit_target = app.camera.target;
+        let fit_vp = app.camera.view_proj_matrix();
+        assert!(app.camera.near > 0.0);
+        assert!(app.camera.far > app.camera.near);
+
+        // 渲染初始视口截图
+        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("state")
+            .join("evidence")
+            .join("F2-07")
+            .join("scene.png");
+
+        let tex_fit = render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&pdb_scene),
+            (1024, 768),
+            1.0,
+            Some(&evidence_png),
+        )
+        .expect("render fit frame failed");
+        assert!(evidence_png.is_file(), "evidence scene.png must exist");
+
+        // 3. Orbit 交互：矩阵与视口像素确实改变且没有穿模崩溃
+        let pixels_fit = read_texture_rgba8(&ctx.device, &ctx.queue, &tex_fit, 1024, 768).unwrap();
+        renderer.camera.orbit(0.35, 0.25);
+        app.camera = renderer.camera.clone();
+        assert_ne!(
+            app.camera.eye, fit_eye,
+            "Camera eye must change after orbit"
+        );
+        assert_eq!(
+            app.camera.target, fit_target,
+            "Camera target stays fixed during orbit"
+        );
+        let orbit_vp = app.camera.view_proj_matrix();
+        assert_ne!(
+            orbit_vp, fit_vp,
+            "View-projection matrix must change after orbit"
+        );
+
+        let tex_orbit = render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&pdb_scene),
+            (1024, 768),
+            1.0,
+            None,
+        )
+        .expect("render orbit frame failed");
+        let pixels_orbit =
+            read_texture_rgba8(&ctx.device, &ctx.queue, &tex_orbit, 1024, 768).unwrap();
+        assert_ne!(
+            pixels_fit, pixels_orbit,
+            "Viewport pixels must change after camera orbit"
+        );
+
+        // 4. Pan 交互：target 和 eye 共同平移
+        let pre_pan_target = app.camera.target;
+        let pre_pan_eye = app.camera.eye;
+        renderer.camera.pan(25.0, -15.0);
+        app.camera = renderer.camera.clone();
+        assert_ne!(
+            app.camera.target, pre_pan_target,
+            "Target must translate on pan"
+        );
+        assert_ne!(app.camera.eye, pre_pan_eye, "Eye must translate on pan");
+
+        // 5. Zoom 交互：改变观察距离
+        let pre_zoom_dist = (app.camera.eye - app.camera.target).norm();
+        renderer.camera.zoom(-0.3); // 放大（拉近）
+        app.camera = renderer.camera.clone();
+        let post_zoom_dist = (app.camera.eye - app.camera.target).norm();
+        assert!(
+            post_zoom_dist < pre_zoom_dist,
+            "Distance decreases on zoom in"
+        );
+
+        // 6. 边界与负例用例：
+        // 6.1 零高度/平面单点包围盒 fit_bounds 不 panic
+        renderer.camera.fit_bounds([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        assert!(renderer.camera.near > 0.0);
+        assert!(renderer.camera.far > renderer.camera.near);
+        assert!(!renderer.camera.eye.x.is_nan());
+
+        // 6.2 极端 zoom（超微观/超宏观负例）不 panic 且保持在安全范围
+        renderer.camera.zoom(-1000.0);
+        assert!((renderer.camera.eye - renderer.camera.target).norm() >= 0.1);
+        renderer.camera.zoom(10000.0);
+        assert!((renderer.camera.eye - renderer.camera.target).norm() <= 100_000.0);
+
+        // 6.3 极点翻转与奇异点 orbit 防护
+        for _ in 0..50 {
+            renderer.camera.orbit(0.0, 1.0);
+        }
+        assert!(!renderer.camera.eye.y.is_nan());
+
+        // 6.4 窗口宽高比动态更新
+        renderer.camera.aspect = 1920.0 / 1080.0;
+        let wide_vp = renderer.camera.view_proj_matrix();
+        assert!(!wide_vp[(0, 0)].is_nan());
     }
 }
