@@ -881,4 +881,120 @@ mod tests {
         let wide_vp = renderer.camera.view_proj_matrix();
         assert!(!wide_vp[(0, 0)].is_nan());
     }
+
+    #[test]
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn verify_f2_08_real_molecule_viewport_smoke_and_evidence() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("90_原始进度快照_只读")
+            .join("04_测试数据");
+
+        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
+        let real_gro = data_dir.join("FClFCl_md2.gro");
+
+        assert!(
+            real_pdb.is_file(),
+            "real PDB file must exist: {:?}",
+            real_pdb
+        );
+        assert!(
+            real_gro.is_file(),
+            "real GRO file must exist: {:?}",
+            real_gro
+        );
+
+        // 1. 负例/基线检测：空场景或未绘制时必须纯为背景底色
+        let mut renderer = SceneRenderer::new(&ctx);
+        let empty_mol = Molecule::new();
+        let empty_scene = GpuScene::upload(&ctx.device, &ctx.queue, &empty_mol).unwrap();
+        let empty_tex = renderer
+            .render_scene_offscreen(&ctx, &empty_scene, (1024, 768), None)
+            .expect("render empty failed");
+        let pixels_empty =
+            read_texture_rgba8(&ctx.device, &ctx.queue, &empty_tex, 1024, 768).unwrap();
+        let bg_color = [pixels_empty[0], pixels_empty[1], pixels_empty[2]];
+        for chunk in pixels_empty.chunks_exact(4) {
+            assert_eq!(
+                &chunk[0..3],
+                &bg_color,
+                "Every pixel in empty scene must equal clear color"
+            );
+        }
+
+        // 2. 解析真实 321,554 原子 PDB
+        let mol_pdb = molnova_io::load::load_file(&real_pdb).expect("PDB load failed");
+        assert_eq!(mol_pdb.atom_count(), 321_554);
+
+        let scene_pdb = GpuScene::upload(&ctx.device, &ctx.queue, &mol_pdb)
+            .expect("PDB GPU scene upload failed");
+
+        renderer
+            .camera
+            .fit_bounds(scene_pdb.bounds.0, scene_pdb.bounds.1);
+
+        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("v5_blueprint")
+            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+            .join("state")
+            .join("evidence")
+            .join("F2-08")
+            .join("scene.png");
+
+        let pdb_tex = renderer
+            .render_scene_offscreen(&ctx, &scene_pdb, (1024, 768), Some(&evidence_png))
+            .expect("render offscreen pdb failed");
+
+        assert!(evidence_png.is_file(), "evidence scene.png must exist");
+
+        // 检查 PDB 截图像素变化（非纯色背景，中心区域有大量分子着色像素）
+        let pixels_pdb = read_texture_rgba8(&ctx.device, &ctx.queue, &pdb_tex, 1024, 768).unwrap();
+        let non_bg_count_pdb = pixels_pdb
+            .chunks_exact(4)
+            .filter(|chunk| chunk[0..3] != bg_color)
+            .count();
+        assert!(
+            non_bg_count_pdb > 10_000,
+            "PDB viewport must contain rendered atoms, found {} non-background pixels",
+            non_bg_count_pdb
+        );
+
+        // 3. 解析真实 69,110 原子 GRO
+        let mol_gro = molnova_io::load::load_file(&real_gro).expect("GRO load failed");
+        assert_eq!(mol_gro.atom_count(), 69_110);
+
+        let scene_gro = GpuScene::upload(&ctx.device, &ctx.queue, &mol_gro)
+            .expect("GRO GPU scene upload failed");
+
+        renderer
+            .camera
+            .fit_bounds(scene_gro.bounds.0, scene_gro.bounds.1);
+        let gro_tex = renderer
+            .render_scene_offscreen(&ctx, &scene_gro, (1024, 768), None)
+            .expect("render offscreen gro failed");
+
+        let pixels_gro = read_texture_rgba8(&ctx.device, &ctx.queue, &gro_tex, 1024, 768).unwrap();
+        let non_bg_count_gro = pixels_gro
+            .chunks_exact(4)
+            .filter(|chunk| chunk[0..3] != bg_color)
+            .count();
+        assert!(
+            non_bg_count_gro > 5_000,
+            "GRO viewport must contain rendered atoms, found {} non-background pixels",
+            non_bg_count_gro
+        );
+    }
 }

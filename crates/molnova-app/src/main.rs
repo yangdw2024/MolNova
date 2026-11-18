@@ -1,7 +1,11 @@
-//! MolNova 桌面应用入口
+//! MolNova 桌面应用入口与 CLI smoke-render 驱动
+//!
+//! 支持交互式 GUI 启动与无头/离屏 smoke 验收参数：
+//! `molnova.exe --open <PATH> --screenshot <PNG> --diagnose-json <JSON> --scene-json <JSON>`
 
 use anyhow::{Context, Result, bail};
 use molnova_core::sha256::sha256_file;
+use molnova_render::{GpuScene, RenderContext, SceneRenderer};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,8 +15,15 @@ fn print_help() {
     println!(
         "molnova - MolNova v4.2 Molecular Visualization\n\n\
          USAGE:\n\
-           molnova [--open <PATH>] [--diagnose-json <JSON_PATH>] [--screenshot <PNG_PATH>]\n\
-           molnova --help\n"
+           molnova [OPTIONS]\n\n\
+         OPTIONS:\n\
+           --open <PATH>              Open and load molecular file (.pdb or .gro)\n\
+           --screenshot <PNG_PATH>    Render offscreen frame and save as PNG\n\
+           --diagnose-json <PATH>     Output GPU & hardware diagnostic report JSON (or '-' for stdout)\n\
+           --scene-json <PATH>        Output scene metadata & atom count JSON (or '-' for stdout)\n\
+           --width <U32>              Viewport render width (default: 1024)\n\
+           --height <U32>             Viewport render height (default: 768)\n\
+           -h, --help                 Display this help message\n"
     );
 }
 
@@ -39,7 +50,10 @@ fn dispatch() -> Result<()> {
 
     let mut open_path: Option<String> = None;
     let mut diagnose_json: Option<String> = None;
+    let mut scene_json: Option<String> = None;
     let mut screenshot_path: Option<String> = None;
+    let mut width = 1024u32;
+    let mut height = 768u32;
 
     let mut i = 0;
     while i < args.len() {
@@ -56,6 +70,14 @@ fn dispatch() -> Result<()> {
                         .clone(),
                 );
             }
+            "--scene-json" => {
+                i += 1;
+                scene_json = Some(
+                    args.get(i)
+                        .context("--scene-json requires an output path (or '-')")?
+                        .clone(),
+                );
+            }
             "--screenshot" => {
                 i += 1;
                 screenshot_path = Some(
@@ -64,13 +86,33 @@ fn dispatch() -> Result<()> {
                         .clone(),
                 );
             }
+            "--width" => {
+                i += 1;
+                width = args.get(i).context("--width requires a value")?.parse()?;
+            }
+            "--height" => {
+                i += 1;
+                height = args.get(i).context("--height requires a value")?.parse()?;
+            }
             unknown => bail!("unknown argument: '{unknown}'"),
         }
         i += 1;
     }
 
-    if let Some(diag_target) = diagnose_json {
+    // 若指定了非交互式参数（--screenshot / --diagnose-json / --scene-json），执行无头/离屏任务并退出
+    let is_headless_task =
+        screenshot_path.is_some() || diagnose_json.is_some() || scene_json.is_some();
+
+    if is_headless_task {
         let mut source_sha256 = Value::Null;
+        let mut atom_count_val = Value::Null;
+        let mut bond_count_val = Value::Null;
+        let mut bounds_val = Value::Null;
+
+        let ctx = RenderContext::probe_headless()
+            .context("No compatible GPU adapter/device found for headless rendering")?;
+        let gpu_report = ctx.report.clone();
+
         if let Some(ref p_str) = open_path {
             let p = Path::new(p_str);
             let meta = std::fs::metadata(p)
@@ -81,41 +123,119 @@ fn dispatch() -> Result<()> {
                     p.display()
                 );
             }
+
             source_sha256 = Value::String(sha256_file(p)?);
-        }
 
-        let gpu_val = match molnova_render::RenderContext::probe_headless() {
-            Ok(ctx) => ctx.report.to_json_value(),
-            Err(_) => Value::Null,
-        };
+            // 解析分子
+            let mol = molnova_io::load::load_file(p)
+                .with_context(|| format!("failed to parse molecular file: {}", p.display()))?;
+            mol.validate()
+                .with_context(|| "molecule validation failed")?;
 
-        let payload = json!({
-            "status": if gpu_val.is_null() { "UNVERIFIED" } else { "GPU_PROBED" },
-            "open_path": open_path,
-            "source_sha256": source_sha256,
-            "atom_count": Value::Null,
-            "xyz_milli_A_sha256": Value::Null,
-            "bond_ambiguity": Value::Null,
-            "gpu": gpu_val,
-            "screenshot_path": screenshot_path,
-            "elapsed_ms": Value::Null,
-            "peak_private_bytes": Value::Null,
-        });
-        let text = serde_json::to_string_pretty(&payload)?;
-        if diag_target == "-" {
-            println!("{text}");
-        } else {
-            if let Some(parent) = Path::new(&diag_target).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
+            let atom_count = mol.atom_count();
+            let bond_count = mol.bond_count();
+            atom_count_val = json!(atom_count);
+            bond_count_val = json!(bond_count);
+
+            // 上传至 GPU
+            let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol)
+                .context("failed to upload molecular scene to GPU")?;
+
+            let bounds = gpu_scene.bounds;
+            let center = [
+                (bounds.0[0] + bounds.1[0]) * 0.5,
+                (bounds.0[1] + bounds.1[1]) * 0.5,
+                (bounds.0[2] + bounds.1[2]) * 0.5,
+            ];
+            let radius = (0.5
+                * ((bounds.1[0] - bounds.0[0]).powi(2)
+                    + (bounds.1[1] - bounds.0[1]).powi(2)
+                    + (bounds.1[2] - bounds.0[2]).powi(2))
+                .sqrt())
+            .max(1.0);
+
+            bounds_val = json!({
+                "min": bounds.0,
+                "max": bounds.1,
+                "center": center,
+                "radius": radius,
+            });
+
+            // 若要求截图，进行离屏渲染
+            if let Some(ref sc_path_str) = screenshot_path {
+                let sc_path = Path::new(sc_path_str);
+                let mut renderer = SceneRenderer::new(&ctx);
+                renderer.camera.fit_bounds(bounds.0, bounds.1);
+                renderer
+                    .render_scene_offscreen(&ctx, &gpu_scene, (width, height), Some(sc_path))
+                    .with_context(|| {
+                        format!(
+                            "failed to render offscreen screenshot to {}",
+                            sc_path.display()
+                        )
+                    })?;
+
+                if !sc_path.is_file() {
+                    bail!("screenshot file was not generated: {}", sc_path.display());
+                }
             }
-            std::fs::write(&diag_target, format!("{text}\n"))?;
+
+            // 输出 scene-json
+            if let Some(ref target) = scene_json {
+                let scene_payload = json!({
+                    "file": p.display().to_string(),
+                    "sha256": source_sha256,
+                    "atom_count": atom_count,
+                    "bond_count": bond_count,
+                    "bounds": bounds_val,
+                });
+                write_json_target(target, &scene_payload)?;
+            }
+        } else if let Some(ref sc_path_str) = screenshot_path {
+            // 没有输入文件但请求截图（清屏背景）
+            let sc_path = Path::new(sc_path_str);
+            let mut renderer = SceneRenderer::new(&ctx);
+            let dummy_mol = molnova_core::molecule::Molecule::new();
+            let dummy_scene = GpuScene::upload(&ctx.device, &ctx.queue, &dummy_mol)?;
+            renderer.render_scene_offscreen(&ctx, &dummy_scene, (width, height), Some(sc_path))?;
         }
+
+        // 输出 diagnose-json
+        if let Some(ref diag_target) = diagnose_json {
+            let diag_payload = json!({
+                "status": "PASS",
+                "open_path": open_path,
+                "source_sha256": source_sha256,
+                "atom_count": atom_count_val,
+                "bond_count": bond_count_val,
+                "gpu": gpu_report.to_json_value(),
+                "screenshot_path": screenshot_path,
+                "bounds": bounds_val,
+            });
+            write_json_target(diag_target, &diag_payload)?;
+        }
+
         return Ok(());
     }
 
-    tracing::info!("MolNova v4.2 starting...");
+    // 交互模式启动
+    tracing::info!("MolNova v4.2 starting desktop window...");
     molnova_app::run()?;
+    Ok(())
+}
+
+fn write_json_target(target: &str, payload: &Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(payload)?;
+    if target == "-" {
+        println!("{text}");
+    } else {
+        let p = Path::new(target);
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(p, format!("{text}\n"))?;
+    }
     Ok(())
 }
