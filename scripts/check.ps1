@@ -45,7 +45,7 @@ Run-Step "cargo clippy" {
     cargo clippy --workspace --all-targets -- -D warnings
 }
 
-# Full level: also test + build
+# Full level: also test + build + mnbench diagnostics
 if ($Level -eq "full") {
     Run-Step "cargo test" {
         cargo test --workspace
@@ -53,6 +53,14 @@ if ($Level -eq "full") {
 
     Run-Step "cargo build" {
         cargo build --workspace
+    }
+
+    Run-Step "mnbench inspect diagnostics" {
+        cargo run -p molnova-bench --bin mnbench -- inspect --help
+    }
+
+    Run-Step "mnbench render diagnostics" {
+        cargo run -p molnova-bench --bin mnbench -- render --help
     }
 }
 

@@ -65,3 +65,15 @@ path = "../../tests/e2e/export_f4_04.rs"
 [[test]]
 name = "verify_f4_05_mvp"
 path = "../../tests/e2e/open_select_measure_export.rs"
+
+[[test]]
+name = "verify_f8_01"
+path = "../../tests/e2e/full_pipeline.rs"
+
+[[test]]
+name = "verify_security"
+path = "../../tests/security/malformed_inputs.rs"
+
+[[test]]
+name = "verify_scale_regression"
+path = "../../tests/stress/scale_regression.rs"
