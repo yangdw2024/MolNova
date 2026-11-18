@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-02",
+  "test_selector": "verify_p0_02",
+  "code_commit": "a7cd62212d4a326ed69ffc6794749761df02994b",
+  "checks": [
+    {
+      "name": "verify_p0_02 dependency locking and third party manifest test pass",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
