@@ -5,5 +5,9 @@ pub mod inspect;
 pub mod metrics;
 pub mod render;
 pub mod report;
+pub mod stress;
+pub mod ui_review;
 
 pub use report::{FinalReport, ReleaseGate};
+pub use stress::{StressReport, StressRunner};
+pub use ui_review::UiReview;

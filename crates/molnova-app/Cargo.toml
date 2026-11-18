@@ -85,3 +85,7 @@ path = "../../tests/e2e/packaging_release.rs"
 [[test]]
 name = "verify_f8_03"
 path = "../../tests/e2e/final_delivery.rs"
+
+[[test]]
+name = "verify_f8_04"
+path = "../../tests/stress/long_term_stability.rs"
