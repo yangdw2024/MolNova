@@ -13,6 +13,7 @@ pub mod molecule;
 pub mod residue;
 pub mod selection;
 pub mod sha256;
+pub mod spatial;
 pub mod storage;
 pub mod units;
 

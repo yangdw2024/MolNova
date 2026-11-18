@@ -13,6 +13,7 @@ pub mod renderer;
 pub mod screenshot;
 pub mod stats;
 pub mod upload;
+pub mod visibility;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraUniforms};
@@ -30,3 +31,4 @@ pub use renderer::{
 pub use screenshot::{read_texture_rgba8, save_texture_rgba8_png};
 pub use stats::GpuFrameStats;
 pub use upload::GpuScene;
+pub use visibility::VisibilitySet;
