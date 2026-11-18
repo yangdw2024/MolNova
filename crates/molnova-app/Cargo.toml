@@ -59,3 +59,7 @@ path = "../../tests/e2e/project_f4_03.rs"
 [[test]]
 name = "verify_f4_04_export"
 path = "../../tests/e2e/export_f4_04.rs"
+
+[[test]]
+name = "verify_f4_05_mvp"
+path = "../../tests/e2e/open_select_measure_export.rs"
