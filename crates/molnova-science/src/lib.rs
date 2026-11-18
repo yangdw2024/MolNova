@@ -6,9 +6,14 @@
 //! - `gro_trajectory`: 多帧拼接 GRO 轨迹流式解析器
 
 pub mod gro_trajectory;
+pub mod secondary_structure;
 pub mod trajectory;
 pub mod xtc;
 
 pub use gro_trajectory::GroTrajectory;
+pub use secondary_structure::{
+    ProteinChainStructure, ResidueStructure, SecondaryStructureReport, SecondaryStructureType,
+    assign_secondary_structure,
+};
 pub use trajectory::{Trajectory, TrajectoryCache, TrajectoryError, TrajectoryFrame};
 pub use xtc::{XtcReader, write_xtc_uncompressed_frame};

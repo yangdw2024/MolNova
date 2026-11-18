@@ -37,6 +37,7 @@ pub enum DisplayMode {
     BallAndStick,
     Vdw,
     Wireframe,
+    Cartoon,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -72,6 +73,8 @@ pub struct AppState {
     pub selection_panel: SelectionPanel,
     pub trajectory: Option<TrajectoryCache>,
     pub timeline_panel: TimelinePanel,
+    pub secondary_structure: Option<molnova_science::SecondaryStructureReport>,
+    pub ssao_enabled: bool,
 }
 
 impl Default for AppState {
@@ -103,6 +106,8 @@ impl AppState {
             selection_panel: SelectionPanel::new(),
             trajectory: None,
             timeline_panel: TimelinePanel::new(),
+            secondary_structure: None,
+            ssao_enabled: false,
         }
     }
 
@@ -221,6 +226,8 @@ impl AppState {
         match result {
             Ok(mol) => match mol.validate() {
                 Ok(()) => {
+                    let ss = molnova_science::secondary_structure::assign_secondary_structure(&mol);
+                    self.secondary_structure = Some(ss);
                     self.active_scene = Some(Arc::new(mol));
                     self.load_status = LoadStatus::Ready;
                     self.pending_upload = true;
@@ -270,6 +277,60 @@ impl AppState {
                 false
             }
         }
+    }
+
+    /// 从二级结构分析报告生成可用于渲染的 Cartoon 片段序列
+    pub fn build_cartoon_segments(&self) -> Vec<molnova_render::cartoon::CartoonSegment> {
+        let Some(ss) = &self.secondary_structure else {
+            return Vec::new();
+        };
+        let mut segments = Vec::new();
+        for chain in &ss.chains {
+            let mut curr_points = Vec::new();
+            let n = chain.residues.len();
+            for i in 0..n {
+                let res = &chain.residues[i];
+                let is_sheet_end = res.sec_type == molnova_science::SecondaryStructureType::Sheet
+                    && (i + 1 == n
+                        || chain.residues[i + 1].sec_type
+                            != molnova_science::SecondaryStructureType::Sheet
+                        || res.break_to_next);
+                let (color, structure) = match res.sec_type {
+                    molnova_science::SecondaryStructureType::Helix => (
+                        [0.92, 0.25, 0.45, 1.0],
+                        molnova_render::cartoon::CartoonStructureType::Helix,
+                    ),
+                    molnova_science::SecondaryStructureType::Sheet => (
+                        [0.95, 0.82, 0.15, 1.0],
+                        molnova_render::cartoon::CartoonStructureType::Sheet,
+                    ),
+                    _ => (
+                        [0.25, 0.75, 0.65, 1.0],
+                        molnova_render::cartoon::CartoonStructureType::Coil,
+                    ),
+                };
+                curr_points.push(molnova_render::cartoon::CartoonPoint {
+                    pos: [
+                        res.ca_pos[0] as f32,
+                        res.ca_pos[1] as f32,
+                        res.ca_pos[2] as f32,
+                    ],
+                    structure,
+                    is_sheet_end,
+                    color,
+                });
+                if res.break_to_next || i + 1 == n {
+                    if curr_points.len() >= 2 {
+                        segments.push(molnova_render::cartoon::CartoonSegment {
+                            points: std::mem::take(&mut curr_points),
+                        });
+                    } else {
+                        curr_points.clear();
+                    }
+                }
+            }
+        }
+        segments
     }
 
     /// 获取当前加载分子的真实原子数量

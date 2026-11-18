@@ -40,8 +40,10 @@ pub struct CameraUniforms {
 pub enum CameraMode {
     /// 轨道相机（围绕目标旋转）
     Orbit,
-    /// 漫游相机（自由飞行）
+    /// 漫游相机
     Walk,
+    /// 自由飞行漫游相机
+    Freefly,
 }
 
 /// 轨道相机状态
@@ -244,6 +246,67 @@ impl Camera {
         let delta = right * delta_x + up * delta_y;
         self.target += delta;
         self.eye += delta;
+    }
+
+    /// 自由漫游相机飞行控制（WASD 前后左右平移，QE 上下飞行，鼠标自由偏航与俯仰转向）
+    ///
+    /// - `move_forward`: 沿视线前进/后退增量（正前负后，单位 Å）
+    /// - `move_right`: 沿右侧横移增量（正右负左，单位 Å）
+    /// - `move_up`: 沿世界上方向抬升/下降增量（正上负下，单位 Å）
+    /// - `delta_yaw`: 水平偏航旋转（弧度）
+    /// - `delta_pitch`: 垂直俯仰旋转（弧度，含奇异点与上下 ±88.8° 夹紧）
+    pub fn freefly(
+        &mut self,
+        move_forward: f32,
+        move_right: f32,
+        move_up: f32,
+        delta_yaw: f32,
+        delta_pitch: f32,
+    ) {
+        self.mode = CameraMode::Freefly;
+
+        // 计算当前视线方向与当前注视点距离
+        let forward = self.target - self.eye;
+        let dist = forward.norm().clamp(0.1, 100_000.0);
+        let forward_dir = if forward.norm() > 1e-4 {
+            forward.normalize()
+        } else {
+            Vector3::new(0.0, 0.0, -1.0)
+        };
+
+        // 当前球坐标偏航角与俯仰角
+        let current_yaw = forward_dir.z.atan2(forward_dir.x);
+        let current_pitch = forward_dir.y.clamp(-0.999, 0.999).asin();
+
+        let new_yaw = current_yaw + delta_yaw;
+        let new_pitch = (current_pitch + delta_pitch).clamp(-1.55, 1.55);
+
+        // 计算旋转后的新前向向量
+        let new_forward = Vector3::new(
+            new_pitch.cos() * new_yaw.cos(),
+            new_pitch.sin(),
+            new_pitch.cos() * new_yaw.sin(),
+        )
+        .normalize();
+
+        // 计算右手横向向量与世界上方向
+        let mut right = new_forward.cross(&Vector3::y());
+        if right.norm() < 1e-4 {
+            right = new_forward.cross(&Vector3::x());
+        }
+        let right_dir = if right.norm() > 1e-4 {
+            right.normalize()
+        } else {
+            Vector3::x()
+        };
+
+        let up_dir = Vector3::y();
+
+        // 应用位置位移
+        let displacement = new_forward * move_forward + right_dir * move_right + up_dir * move_up;
+        self.eye += displacement;
+        self.target = self.eye + new_forward * dist;
+        self.up = Vector3::y();
     }
 }
 

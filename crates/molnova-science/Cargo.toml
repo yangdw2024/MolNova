@@ -22,3 +22,7 @@ wgpu.workspace = true
 [[test]]
 name = "verify_f6_01"
 path = "tests/verify_f6_01.rs"
+
+[[test]]
+name = "verify_f6_02"
+path = "tests/verify_f6_02.rs"

@@ -20,7 +20,7 @@ pub enum RenderMode {
     Cartoon,
 }
 
-/// 分子显示表示法（F3-03 规范契约）
+/// 分子显示表示法（F3-03 / F6-02 规范契约）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RepresentationMode {
     Points,
@@ -28,6 +28,7 @@ pub enum RepresentationMode {
     Line,
     #[default]
     BallStick,
+    Cartoon,
 }
 
 /// 单帧绘制调用与几何统计
@@ -126,6 +127,10 @@ pub struct SceneRenderer {
     pub points_pipeline: PointsPipeline,
     pub cylinder_pipeline: CylinderPipeline,
     pub line_pipeline: LinePipeline,
+    pub cartoon_pipeline: crate::cartoon::CartoonPipeline,
+    pub cartoon_mesh: Option<crate::cartoon::CartoonMesh>,
+    pub ssao_pass: crate::post::SsaoPass,
+    pub ssao_enabled: bool,
     pub picking_pipeline: PickingPipeline,
     pub picking_resources: Option<PickingResources>,
     pub camera_uniform_buffer: wgpu::Buffer,
@@ -168,6 +173,9 @@ impl SceneRenderer {
             Some(DepthTarget::FORMAT),
             &sphere_pipeline.bind_group_layout,
         );
+        let cartoon_pipeline =
+            crate::cartoon::CartoonPipeline::new(&ctx.device, color_format, DepthTarget::FORMAT);
+        let ssao_pass = crate::post::SsaoPass::new(&ctx.device, color_format);
         let picking_pipeline =
             PickingPipeline::new(&ctx.device, &sphere_pipeline.bind_group_layout);
 
@@ -201,6 +209,10 @@ impl SceneRenderer {
             points_pipeline,
             cylinder_pipeline,
             line_pipeline,
+            cartoon_pipeline,
+            cartoon_mesh: None,
+            ssao_pass,
+            ssao_enabled: false,
             picking_pipeline,
             picking_resources: None,
             camera_uniform_buffer,
@@ -216,6 +228,16 @@ impl SceneRenderer {
     /// 设置分子显示表示法（F3-03 契约方法）
     pub fn set_representation(&mut self, mode: RepresentationMode) {
         self.config.representation = mode;
+    }
+
+    /// 设置待渲染的 Cartoon 骨架网格
+    pub fn set_cartoon_mesh(&mut self, mesh: Option<crate::cartoon::CartoonMesh>) {
+        self.cartoon_mesh = mesh;
+    }
+
+    /// 设置 SSAO 屏幕空间环境光遮蔽开关
+    pub fn set_ssao_enabled(&mut self, enabled: bool) {
+        self.ssao_enabled = enabled;
     }
 
     pub fn update_camera(&mut self, camera: Camera) {
@@ -365,6 +387,7 @@ impl SceneRenderer {
             RepresentationMode::Vdw => 1.0,
             RepresentationMode::Line => 0.1,
             RepresentationMode::BallStick => 0.35,
+            RepresentationMode::Cartoon => 0.2,
         };
         let uniforms = self.camera.build_uniforms_with_scale(r_scale);
         queue.write_buffer(
@@ -472,6 +495,20 @@ impl SceneRenderer {
                     vertices_drawn += (b.bond_count as u64) * 6;
                 }
             }
+            RepresentationMode::Cartoon => {
+                if let Some(m) = &self.cartoon_mesh
+                    && !m.is_empty()
+                {
+                    crate::cartoon::draw_cartoon(
+                        &self.cartoon_pipeline,
+                        pass,
+                        m,
+                        &self.camera_bind_group,
+                    );
+                    draw_calls += 1;
+                    vertices_drawn += m.index_count as u64;
+                }
+            }
         }
 
         DrawStats {
@@ -569,7 +606,9 @@ impl SceneRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -611,6 +650,52 @@ impl SceneRenderer {
 
         ctx.queue.submit(Some(encoder.finish()));
         self.frames_rendered += 1;
+
+        if self.ssao_enabled {
+            let ssao_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("SceneRenderer Offscreen SSAO Target"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let ssao_view = ssao_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let mut ssao_encoder =
+                ctx.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("SceneRenderer SSAO Encoder"),
+                    });
+
+            crate::post::apply_ssao(
+                &self.ssao_pass,
+                &ctx.device,
+                &ctx.queue,
+                &mut ssao_encoder,
+                &color_view,
+                &self.depth.view,
+                &ssao_view,
+                &self.camera,
+                w,
+                h,
+                true,
+            );
+
+            ctx.queue.submit(Some(ssao_encoder.finish()));
+
+            if let Some(path) = save_png {
+                save_texture_rgba8_png(&ctx.device, &ctx.queue, &ssao_tex, w, h, path)?;
+            }
+
+            return Ok(ssao_tex);
+        }
 
         if let Some(path) = save_png {
             save_texture_rgba8_png(&ctx.device, &ctx.queue, &color_tex, w, h, path)?;

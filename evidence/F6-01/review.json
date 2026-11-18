@@ -1,0 +1,22 @@
+{
+  "task_id": "F6-01",
+  "test_selector": "verify_f6_01",
+  "code_commit": "a4a6f243d459098210634f7032799031c6cbd0aa",
+  "checks": [
+    {
+      "name": "verify_f6_01 XTC/GRO trajectory parsing, LRU cache and timeline UI",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "Timeline and composite scene rendering",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

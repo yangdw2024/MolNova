@@ -5,10 +5,12 @@
 pub mod bonds;
 pub mod camera;
 pub mod capture;
+pub mod cartoon;
 pub mod context;
 pub mod gpu_types;
 pub mod picking;
 pub mod pipelines;
+pub mod post;
 pub mod renderer;
 pub mod screenshot;
 pub mod stats;
@@ -16,8 +18,12 @@ pub mod upload;
 pub mod visibility;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
-pub use camera::{Camera, CameraUniforms};
+pub use camera::{Camera, CameraMode, CameraUniforms};
 pub use capture::capture_viewport_png;
+pub use cartoon::{
+    CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
+    CartoonVertex, build_cartoon_mesh, draw_cartoon,
+};
 pub use context::{DeviceReport, GpuTier, RenderContext};
 pub use gpu_types::GpuAtom;
 pub use picking::{PickingPipeline, PickingResources};
@@ -25,6 +31,7 @@ pub use pipelines::{
     CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,
     create_sphere_bind_group_layout, create_sphere_pipeline,
 };
+pub use post::{SsaoPass, SsaoUniforms, apply_ssao};
 pub use renderer::{
     DepthTarget, DrawStats, RenderMode, Renderer, RepresentationMode, SceneRenderer,
 };
