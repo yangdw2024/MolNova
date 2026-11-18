@@ -3,7 +3,9 @@
 use crate::error::{ParseError, ParseResult};
 use crate::hybrid36::SerialScheme;
 use molnova_core::atom::{ElementIndex, PositionAngstrom};
+use molnova_core::bond::resolve_connections;
 use molnova_core::molecule::{Molecule, UnitCell};
+use molnova_core::storage::source::build_raw_serial_multimap;
 
 /// AltLoc 过滤策略
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +159,25 @@ impl AtomBatchSink for MoleculeSink {
             self.molecule.name = source.title;
         }
         self.conect_lines = source.conect_lines;
+        if !self.conect_lines.is_empty() {
+            let multimap = build_raw_serial_multimap(&self.molecule.source_serials);
+            let mut raw_pairs = Vec::with_capacity(self.conect_lines.len() * 2);
+            for (_line_num, line) in &self.conect_lines {
+                let tokens = crate::pdb::parse_conect_fixed5(line);
+                if tokens.len() >= 2 {
+                    let src = &tokens[0];
+                    for dst in &tokens[1..] {
+                        raw_pairs.push((src.clone(), dst.clone()));
+                    }
+                }
+            }
+            resolve_connections(
+                self.conect_lines.len(),
+                &raw_pairs,
+                &multimap,
+                &mut self.molecule.bonds,
+            );
+        }
         self.molecule
             .validate()
             .map_err(|e| ParseError::Malformed {

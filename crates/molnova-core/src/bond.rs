@@ -2,6 +2,9 @@
 
 use crate::atom::AtomId;
 use crate::error::{CoreError, Result};
+use crate::sha256::Sha256;
+use crate::storage::source::count_duplicate_labels;
+use std::collections::{BTreeSet, HashMap};
 
 /// 键级
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,20 @@ pub struct AmbiguousBondRecord {
     pub candidates_b: Vec<AtomId>,
 }
 
+/// CONECT 解析与消歧统计（严格区分 raw label pair 与已消歧 AtomId bond）
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConectStats {
+    pub conect_records: usize,
+    pub directed_raw_pairs: usize,
+    pub unique_raw_pairs: usize,
+    pub duplicate_source_labels: usize,
+    pub unique_raw_pairs_with_ambiguous_labels: usize,
+    pub resolved_bonds: usize,
+    pub ambiguous_bonds: usize,
+    pub unresolved_bonds: usize,
+    pub bond_raw_labels_ascii_padded_sha256: String,
+}
+
 /// 键（SOA 布局）
 #[derive(Debug, Clone, Default)]
 pub struct BondBuffer {
@@ -48,6 +65,8 @@ pub struct BondBuffer {
     pub ambiguous: Vec<AmbiguousBondRecord>,
     /// 未解析键统计（例如引用了不存在的 serial）
     pub unresolved_count: usize,
+    /// 来源 CONECT 消歧统计
+    pub conect_stats: ConectStats,
 }
 
 impl BondBuffer {
@@ -59,6 +78,7 @@ impl BondBuffer {
             origin: Vec::with_capacity(capacity),
             ambiguous: Vec::new(),
             unresolved_count: 0,
+            conect_stats: ConectStats::default(),
         }
     }
 
@@ -117,4 +137,95 @@ impl BondBuffer {
         }
         Ok(())
     }
+}
+
+fn pad5(s: &str) -> [u8; 5] {
+    let mut out = [b' '; 5];
+    let bytes = s.as_bytes();
+    let take = bytes.len().min(5);
+    out[..take].copy_from_slice(&bytes[..take]);
+    out
+}
+
+/// 解析与消歧 CONECT 原始端点对：
+/// - 双向/重复/自环去重
+/// - 仅当两端 serial 标签均唯一映射到单个 AtomId 时才写入 `BondOrigin::SourceUnambiguous`
+/// - 涉及重复 serial 标签的对进入 `ambiguous`，绝不猜测或错误绑定
+pub fn resolve_connections(
+    conect_records: usize,
+    raw_pairs: &[(String, String)],
+    multimap: &HashMap<String, Vec<AtomId>>,
+    bonds: &mut BondBuffer,
+) -> ConectStats {
+    let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
+    for (a, b) in raw_pairs {
+        if a == b || a.is_empty() || b.is_empty() {
+            continue;
+        }
+        if a <= b {
+            edges.insert((a.clone(), b.clone()));
+        } else {
+            edges.insert((b.clone(), a.clone()));
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    let mut resolved_bonds = 0usize;
+    let mut ambiguous_bonds = 0usize;
+    let mut unresolved_bonds = 0usize;
+    let mut unique_ambiguous_pairs = 0usize;
+
+    for (la, lb) in &edges {
+        let pa = pad5(la);
+        let pb = pad5(lb);
+        hasher.update(&pa);
+        hasher.update(&pb);
+
+        let cand_a = multimap.get(la);
+        let cand_b = multimap.get(lb);
+        match (cand_a, cand_b) {
+            (Some(va), Some(vb)) => {
+                if va.len() > 1 || vb.len() > 1 {
+                    unique_ambiguous_pairs += 1;
+                    ambiguous_bonds += 1;
+                    bonds.ambiguous.push(AmbiguousBondRecord {
+                        raw_a: pa,
+                        raw_b: pb,
+                        candidates_a: va.clone(),
+                        candidates_b: vb.clone(),
+                    });
+                } else if va.len() == 1 && vb.len() == 1 {
+                    let id_a = va[0];
+                    let id_b = vb[0];
+                    if id_a != id_b
+                        && bonds
+                            .push(id_a, id_b, BondOrder::Single, BondOrigin::SourceUnambiguous)
+                            .is_ok()
+                    {
+                        resolved_bonds += 1;
+                    }
+                } else {
+                    unresolved_bonds += 1;
+                }
+            }
+            _ => {
+                unresolved_bonds += 1;
+            }
+        }
+    }
+
+    bonds.unresolved_count += unresolved_bonds;
+    let stats = ConectStats {
+        conect_records,
+        directed_raw_pairs: raw_pairs.len(),
+        unique_raw_pairs: edges.len(),
+        duplicate_source_labels: count_duplicate_labels(multimap),
+        unique_raw_pairs_with_ambiguous_labels: unique_ambiguous_pairs,
+        resolved_bonds,
+        ambiguous_bonds,
+        unresolved_bonds,
+        bond_raw_labels_ascii_padded_sha256: hasher.finalize_hex(),
+    };
+    bonds.conect_stats = stats.clone();
+    stats
 }
