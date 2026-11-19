@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-04",
+  "test_selector": "verify_p1_04",
+  "code_commit": "27fb66ed483f651fcb0cb8c8de51e94f750e8e30",
+  "checks": [
+    {
+      "name": "verify_p1_04 hybrid36 decode and boundary validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
