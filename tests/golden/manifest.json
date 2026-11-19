@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "generator": "deterministic_p0_06",
+  "fixtures": {
+    "tests/fixtures/pdb/hybrid36.pdb": {
+      "format": "PDB",
+      "atom_count": 2,
+      "units": "Angstrom",
+      "sha256": "3b735951b2b0de3503521bd9e4b503babf5b5d21cbd44f7e950d4010ffc22712",
+      "size_bytes": 186,
+      "provenance": "Hybrid36 sequence indexing test fixture"
+    },
+    "tests/fixtures/pdb/altloc.pdb": {
+      "format": "PDB",
+      "atom_count": 4,
+      "units": "Angstrom",
+      "sha256": "2f876091d6520528fa46dc914ca8942d6d4cede81c3def0202fb2a4090085cc9",
+      "size_bytes": 342,
+      "provenance": "Alternate location indicator (altLoc A/B) test fixture"
+    },
+    "tests/fixtures/pdb/conect.pdb": {
+      "format": "PDB",
+      "atom_count": 3,
+      "units": "Angstrom",
+      "sha256": "9b0c365b05d85014305adc0eb198afa7f17b1a0b5ba62adf88985016ae9e46ed",
+      "size_bytes": 319,
+      "provenance": "CONECT explicit covalent bonds test fixture"
+    },
+    "tests/fixtures/pdb/wrap.pdb": {
+      "format": "PDB",
+      "atom_count": 2,
+      "units": "Angstrom",
+      "sha256": "2657d56c95baa9803510c9044ac8971029f2eb638e2c9a2d85f5aae58985ecc7",
+      "size_bytes": 196,
+      "provenance": "Coordinates wrap-around and negative coordinates test fixture"
+    },
+    "tests/fixtures/pdb/malformed.pdb": {
+      "format": "PDB",
+      "atom_count": 0,
+      "units": "Angstrom",
+      "sha256": "bf4a522629cc526f497ab594f7d1700d155b4f4987f34656e26cc7a1738f1c54",
+      "size_bytes": 107,
+      "provenance": "Malformed float syntax error test fixture"
+    },
+    "tests/fixtures/gro/box_3.gro": {
+      "format": "GRO",
+      "atom_count": 2,
+      "units": "nm_to_Angstrom",
+      "sha256": "f18f1ee971c21abb1915d772c75057ef6c263812973cd283f73fc5bd6c04d9f2",
+      "size_bytes": 152,
+      "provenance": "GROMACS 3-vector orthogonal simulation box test fixture"
+    },
+    "tests/fixtures/gro/box_9.gro": {
+      "format": "GRO",
+      "atom_count": 2,
+      "units": "nm_to_Angstrom",
+      "sha256": "d8061d4b5036f378beea78ef68822cc86096c2d6e4b3bf82a910057875f2db9a",
+      "size_bytes": 213,
+      "provenance": "GROMACS 9-vector triclinic simulation box test fixture"
+    },
+    "tests/fixtures/gro/nanometer.gro": {
+      "format": "GRO",
+      "atom_count": 3,
+      "units": "nm_to_Angstrom",
+      "sha256": "cf91d4d0ac8f67b907a5400b2fe495e94f468a549a2c3bd99dee2e7d7ce8d910",
+      "size_bytes": 197,
+      "provenance": "GROMACS nanometer-to-Angstrom coordinate scaling fixture"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+HEADER    HYBRID36 TEST
+ATOM  A0000  N   ALA A   1       1.000   2.000   3.000  1.00 20.00           N
+ATOM  A0001  CA  ALA A   1       2.500   2.000   3.000  1.00 20.00           C
+END

@@ -1,0 +1,4 @@
+HEADER    WRAP AROUND COORDINATES
+ATOM      1  C   MOL A   1    -150.000-200.000-300.000  1.00  0.00          C 
+ATOM      2  O   MOL A   1     500.000 600.000 700.000  1.00  0.00          O 
+END

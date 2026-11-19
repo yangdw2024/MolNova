@@ -19,6 +19,7 @@ dist/
 build/
 *.exe
 *.pdb
+!tests/**/*.pdb
 
 # Logs
 *.log

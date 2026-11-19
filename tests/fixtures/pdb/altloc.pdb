@@ -1,0 +1,6 @@
+HEADER    ALTLOC TEST
+ATOM      1  N  AALA A   1       1.000   2.000   3.000  0.50 20.00           N
+ATOM      2  N  BALA A   1       1.100   2.100   3.000  0.50 22.00           N
+ATOM      3  CA AALA A   1       2.500   2.000   3.000  0.50 20.00           C
+ATOM      4  CA BALA A   1       2.400   2.100   3.000  0.50 22.00           C
+END

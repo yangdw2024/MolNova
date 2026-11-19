@@ -1,0 +1,8 @@
+HEADER    CONECT TEST
+ATOM      1  C1  BEN A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      2  C2  BEN A   1       1.400   0.000   0.000  1.00  0.00           C
+ATOM      3  C3  BEN A   1       2.100   1.212   0.000  1.00  0.00           C
+CONECT    1    2
+CONECT    2    1    3
+CONECT    3    2
+END
