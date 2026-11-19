@@ -23,6 +23,8 @@ pub use input::{DragMode, InputState, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
 pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 
+pub type App = MolNovaWindowApp;
+
 use anyhow::Result;
 use molnova_render::context::RenderError;
 use molnova_render::screenshot::save_texture_rgba8_png;
@@ -69,6 +71,46 @@ impl Default for MolNovaWindowApp {
             app: MolNovaApp::new(),
             input_router: InputRouter::new(),
             gpu_scene: None,
+        }
+    }
+}
+
+impl MolNovaWindowApp {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 处理窗口事件（P0-07 契约方法）
+    pub fn on_event(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::Resized(size) => {
+                if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
+                    renderer.resize(ctx, size.width, size.height);
+                    self.app.resize(size.width, size.height);
+                }
+                true
+            }
+            WindowEvent::CloseRequested => true,
+            _ => false,
+        }
+    }
+
+    /// 执行帧渲染与合成呈现（P0-07 契约方法）
+    pub fn render_frame(&mut self) -> Result<bool, RenderError> {
+        let Some(ctx) = &mut self.render_ctx else {
+            return Ok(false);
+        };
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(false);
+        };
+        let frame = renderer.render_frame(ctx, self.gpu_scene.as_ref())?;
+        if let Some(f) = frame {
+            ctx.queue.submit(Some(f.encoder.finish()));
+            ctx.queue.present(f.output);
+            renderer.frames_rendered += 1;
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 }
