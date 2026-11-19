@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-09",
+  "test_selector": "verify_p0_09",
+  "code_commit": "7b46460ffba9c7ab16f1145ede9f419b6a218071",
+  "checks": [
+    {
+      "name": "verify_p0_09 evidence protocol and performance contract ADR validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
