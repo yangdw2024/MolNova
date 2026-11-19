@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-04",
+  "test_selector": "verify_p0_04",
+  "code_commit": "ec3ab69181518691ee7f2827185f41683fb9b238",
+  "checks": [
+    {
+      "name": "verify_p0_04 unified diagnostics and structured error domain validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
