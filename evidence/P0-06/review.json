@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-06",
+  "test_selector": "verify_p0_06",
+  "code_commit": "dd072f858d12466ae6e4ae75e67a116e71817514",
+  "checks": [
+    {
+      "name": "verify_p0_06 deterministic golden data and fixtures validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
