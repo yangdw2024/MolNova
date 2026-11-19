@@ -2,9 +2,9 @@
   "scene": "ydw-PM6-FClFCl.pdb (321,554 atoms)",
   "runs": [
     {
-      "p50_ms": 0.5465,
-      "p95_ms": 1.1316,
-      "fps": 1556.2749003984065,
+      "p50_ms": 0.46599999999999997,
+      "p95_ms": 0.9472,
+      "fps": 1749.6588165307767,
       "visible_atom_count": 321554,
       "representation": "BallStick",
       "width": 1920,
@@ -14,9 +14,9 @@
       "sample_frames": 5
     },
     {
-      "p50_ms": 0.4734,
-      "p95_ms": 1.1033,
-      "fps": 1636.875531984548,
+      "p50_ms": 0.472,
+      "p95_ms": 1.0564,
+      "fps": 1680.502806439687,
       "visible_atom_count": 321554,
       "representation": "BallStick",
       "width": 1920,
@@ -26,9 +26,9 @@
       "sample_frames": 5
     },
     {
-      "p50_ms": 0.625,
-      "p95_ms": 0.9433,
-      "fps": 1486.5909496342986,
+      "p50_ms": 0.5535,
+      "p95_ms": 0.9297,
+      "fps": 1635.6439530243058,
       "visible_atom_count": 321554,
       "representation": "BallStick",
       "width": 1920,
@@ -39,9 +39,9 @@
     }
   ],
   "memory": {
-    "pid": 29044,
-    "private_bytes": 320991232,
-    "working_set_bytes": 97652736
+    "pid": 45220,
+    "private_bytes": 321044480,
+    "working_set_bytes": 96944128
   },
   "private_bytes_under_2gb": true
 }
