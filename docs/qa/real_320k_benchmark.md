@@ -5,6 +5,6 @@
 - **Representation**: BallStick
 - **GPU Adapter**: NVIDIA GeForce RTX 5060 Ti (Vulkan)
 - **Sample Frames**: 15
-- **p50 Frame Time**: 0.449 ms
-- **p95 Frame Time**: 1.000 ms
-- **Mean FPS (headless offscreen)**: 2010.51 FPS
+- **p50 Frame Time**: 0.442 ms
+- **p95 Frame Time**: 0.975 ms
+- **Mean FPS (headless offscreen)**: 2045.88 FPS
