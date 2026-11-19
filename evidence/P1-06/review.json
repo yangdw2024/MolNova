@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-06",
+  "test_selector": "verify_p1_06",
+  "code_commit": "8f3be65f86ead68eeed3b5b87c3854087ac07f4c",
+  "checks": [
+    {
+      "name": "verify_p1_06 PDB CONECT bond deduplication validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
