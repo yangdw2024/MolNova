@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-01",
+  "test_selector": "verify_p1_01",
+  "code_commit": "aa962231e431aa8278ffca0dd0659fa6a661251a",
+  "checks": [
+    {
+      "name": "verify_p1_01 AtomId stability and coordinate units validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
