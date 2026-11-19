@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running ..\..\tests\integration\verify_p0_08.rs (target\debug\deps\verify_p0_08-3251bdc426f7f76f.exe)
