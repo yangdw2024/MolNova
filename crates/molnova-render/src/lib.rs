@@ -25,7 +25,7 @@ pub use cartoon::{
     CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
     CartoonVertex, build_cartoon_mesh, draw_cartoon,
 };
-pub use context::{DeviceReport, GpuTier, RenderContext};
+pub use context::{DeviceReport, GpuTier, RenderContext, probe_adapter};
 pub use gpu_types::GpuAtom;
 pub use picking::{PickingPipeline, PickingResources};
 pub use pipelines::{

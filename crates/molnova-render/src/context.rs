@@ -163,6 +163,12 @@ impl DeviceReport {
     }
 }
 
+/// 探测系统默认图形适配器并返回结构化设备能力报告（P0-05 契约方法）
+pub fn probe_adapter() -> Result<DeviceReport, RenderError> {
+    let ctx = RenderContext::probe_headless()?;
+    Ok(ctx.report)
+}
+
 /// 真实 wgpu 渲染上下文（持有 Window 生命期、Surface、Adapter、Device、Queue）
 pub struct RenderContext {
     pub instance: wgpu::Instance,
