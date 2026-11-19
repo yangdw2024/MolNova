@@ -1,0 +1,17 @@
+{
+  "task_id": "P0-07",
+  "test_selector": "verify_p0_07",
+  "code_commit": "de785af362d9553579c5a8b5f9c17bcd61d1cbf7",
+  "checks": [
+    {
+      "name": "verify_p0_07 minimal window and surface lifecycle validation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
