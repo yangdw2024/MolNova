@@ -129,3 +129,7 @@ path = "../../tests/workspace/verify_p0_09.rs"
 [[test]]
 name = "verify_p1_01"
 path = "../../tests/workspace/verify_p1_01.rs"
+
+[[test]]
+name = "verify_p1_02"
+path = "../../tests/workspace/verify_p1_02.rs"
