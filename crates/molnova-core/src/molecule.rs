@@ -74,6 +74,10 @@ impl UnitCell {
 
     /// 从 GRO 3 分量或 9 分量盒向量（nm）构造（自动转换至 Å）
     pub fn from_gro_box_nm(values_nm: &[f64]) -> Option<Self> {
+        // 先检查所有输入值必须为有限数
+        if !values_nm.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let m = match values_nm.len() {
             3 => [
                 [values_nm[0] * 10.0, 0.0, 0.0],
