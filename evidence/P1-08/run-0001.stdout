@@ -1,0 +1,10 @@
+
+running 5 tests
+test verify_p1_08_minimum_image_no_pbc ... ok
+test verify_p1_08_different_box_sizes ... ok
+test verify_p1_08_orthogonal_unit_cell_3_component ... ok
+test verify_p1_08_triclinic_unit_cell_9_component ... ok
+test verify_p1_08_boundary_degenerate_rejected ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
