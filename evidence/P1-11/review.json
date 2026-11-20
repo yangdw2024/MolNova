@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-11",
+  "test_selector": "verify_p1_11",
+  "code_commit": "6398e25e2ab447cc3ee50ad39694e55a21c90848",
+  "checks": [
+    {
+      "name": "verify_p1_11 spatial neighbor bond inference verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
