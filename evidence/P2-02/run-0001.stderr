@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s
+     Running ..\..\tests\integration\camera.rs (target\debug\deps\verify_p2_02-e867830dc5595b71.exe)
