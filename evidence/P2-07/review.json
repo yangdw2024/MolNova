@@ -1,0 +1,17 @@
+{
+  "task_id": "P2-07",
+  "test_selector": "verify_p2_07",
+  "code_commit": "aa9a3d0ad3e1c934143f71b4b57e9bba68f0b7ee",
+  "checks": [
+    {
+      "name": "verify_p2_07 GPU ID picking pass verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p2_07_background_and_minimized_window_returns_none ... ok
+test verify_p2_07_overlapping_spheres_picks_front_atom ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
