@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running ..\..\tests\integration\parser_roundtrip.rs (target\debug\deps\verify_p1_14-ad55ea713e538e53.exe)

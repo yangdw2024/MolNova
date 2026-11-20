@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p1_14_core_types_and_hybrid36_roundtrip ... ok
+test verify_p1_14_core_geometric_and_buffer_isolation ... ok
+test verify_p1_14_parser_roundtrip_pdb_and_gro ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

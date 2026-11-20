@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-14",
+  "test_selector": "verify_p1_14",
+  "code_commit": "76c31d339e5cc29dd5b63fdb48164a69823de2e4",
+  "checks": [
+    {
+      "name": "verify_p1_14 core types and parser roundtrip verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
