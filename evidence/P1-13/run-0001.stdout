@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p1_13_duplicate_source_serials_diagnosed ... ok
+test verify_p1_13_cold_payload_f64_precision_recovery ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
