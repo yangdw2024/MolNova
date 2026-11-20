@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p2_06_zero_length_bond_safely_skipped ... ok
+test verify_p2_06_cylinder_instance_connects_atoms_under_rotation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
