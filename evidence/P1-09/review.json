@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-09",
+  "test_selector": "verify_p1_09",
+  "code_commit": "61f70316c9cd6c27ba0a343aa3a621abad30d12f",
+  "checks": [
+    {
+      "name": "verify_p1_09 residue and chain dictionary stable mapping verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
