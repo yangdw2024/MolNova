@@ -8,6 +8,35 @@ use molnova_core::element::{ELEMENTS, UNKNOWN};
 use molnova_core::error::{CoreError, Result as CoreResult};
 use molnova_core::molecule::Molecule;
 
+/// 紧凑 8 字节 GPU 原子 POD 布局（量化定点坐标与属性打包）
+/// - word0: qx (16 bit) | qy (16 bit)
+/// - word1: qz (16 bit) | element (8 bit) | flags/style (8 bit)
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuAtomCompact8B {
+    pub word0: u32,
+    pub word1: u32,
+}
+
+impl GpuAtomCompact8B {
+    /// 从 16 位量化坐标与元素、标记打包为 8 字节结构体
+    pub fn pack(qx: u16, qy: u16, qz: u16, element: u8, flags: u8) -> Self {
+        let word0 = (qx as u32) | ((qy as u32) << 16);
+        let word1 = (qz as u32) | ((element as u32) << 16) | ((flags as u32) << 24);
+        Self { word0, word1 }
+    }
+
+    /// 解包为各分量
+    pub fn unpack(&self) -> (u16, u16, u16, u8, u8) {
+        let qx = (self.word0 & 0xFFFF) as u16;
+        let qy = ((self.word0 >> 16) & 0xFFFF) as u16;
+        let qz = (self.word1 & 0xFFFF) as u16;
+        let element = ((self.word1 >> 16) & 0xFF) as u8;
+        let flags = ((self.word1 >> 24) & 0xFF) as u8;
+        (qx, qy, qz, element, flags)
+    }
+}
+
 /// GPU 端紧凑原子 POD 数据结构（32 字节，对齐 4 字节）
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]

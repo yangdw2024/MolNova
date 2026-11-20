@@ -1349,6 +1349,7 @@ name = "molnova-app"
 version = "4.0.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "egui",
  "egui-wgpu",
  "egui-winit",

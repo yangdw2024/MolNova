@@ -29,6 +29,8 @@ winit.workspace = true
 [dev-dependencies]
 molnova-bench = { path = "../molnova-bench" }
 nalgebra.workspace = true
+bytemuck = { version = "1.19", features = ["derive"] }
+
 
 [[test]]
 name = "verify_f3_01_pdb_real"
@@ -181,3 +183,8 @@ path = "../../tests/workspace/verify_p1_13.rs"
 [[test]]
 name = "verify_p1_14"
 path = "../../tests/integration/parser_roundtrip.rs"
+
+[[test]]
+name = "verify_p2_01"
+path = "../../tests/workspace/verify_p2_01.rs"
+
