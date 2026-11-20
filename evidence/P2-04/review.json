@@ -1,0 +1,17 @@
+{
+  "task_id": "P2-04",
+  "test_selector": "verify_p2_04",
+  "code_commit": "955ee5062120a2c0e63ee233376914101835a0b1",
+  "checks": [
+    {
+      "name": "verify_p2_04 Impostor FS lighting and depth occlusion verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
