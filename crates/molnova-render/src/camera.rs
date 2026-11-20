@@ -46,6 +46,17 @@ pub enum CameraMode {
     Freefly,
 }
 
+/// 预设观察视角
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetView {
+    /// 正视图 (Z+ 观察)
+    Front,
+    /// 侧视图 (X+ 观察)
+    Side,
+    /// 俯视图 (Y+ 观察)
+    Top,
+}
+
 /// 轨道相机状态
 #[derive(Debug, Clone)]
 pub struct Camera {
@@ -153,6 +164,55 @@ impl Camera {
         self.eye = center + Vector3::new(0.0, 0.0, distance);
         self.near = (distance - radius * 1.5).max(0.1).min(distance * 0.5);
         self.far = (distance + radius * 3.0).max(10.0);
+    }
+
+    /// 适应 AABB 包围盒（别名接口契约；当 atom_count==0 时重置为安全默认相机）
+    pub fn fit_aabb(&mut self, min: [f32; 3], max: [f32; 3], atom_count: usize) {
+        if atom_count == 0 {
+            // 0 个原子 fit 返回安全默认相机
+            *self = Self::new();
+            return;
+        }
+        self.fit_bounds(min, max);
+    }
+
+    /// 缩放比例因子（k > 0），如 k=1.1 放大 / 距离拉近，k=0.9 缩小 / 距离拉远
+    pub fn zoom_factor(&mut self, k: f32) {
+        if k <= 0.0 || k.is_nan() {
+            return;
+        }
+        let offset = self.eye - self.target;
+        let distance = offset.norm();
+        let dir = if distance > 1e-4 {
+            offset / distance
+        } else {
+            Vector3::new(0.0, 0.0, 1.0)
+        };
+        // 距离除以 k 或乘以 1/k
+        let new_distance = (distance / k).clamp(0.1, 100_000.0);
+        self.eye = self.target + dir * new_distance;
+    }
+
+    /// 设置预设视角（前视 Front、侧视 Side、俯视 Top）并定位到中心
+    pub fn set_preset_view(&mut self, view: PresetView, center: Point3<f32>, distance: f32) {
+        let dist = distance.max(1.0);
+        self.target = center;
+        match view {
+            PresetView::Front => {
+                self.eye = center + Vector3::new(0.0, 0.0, dist);
+                self.up = Vector3::y();
+            }
+            PresetView::Side => {
+                self.eye = center + Vector3::new(dist, 0.0, 0.0);
+                self.up = Vector3::y();
+            }
+            PresetView::Top => {
+                self.eye = center + Vector3::new(0.0, dist, 0.0);
+                self.up = Vector3::new(0.0, 0.0, -1.0);
+            }
+        }
+        self.near = (dist * 0.1).max(0.1);
+        self.far = (dist * 10.0).max(100.0);
     }
 
     /// 将世界三维坐标投影为屏幕像素坐标 (x, y)

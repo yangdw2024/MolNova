@@ -188,3 +188,8 @@ path = "../../tests/integration/parser_roundtrip.rs"
 name = "verify_p2_01"
 path = "../../tests/workspace/verify_p2_01.rs"
 
+[[test]]
+name = "verify_p2_02"
+path = "../../tests/integration/camera.rs"
+
+
