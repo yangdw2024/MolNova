@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-10",
+  "test_selector": "verify_p1_10",
+  "code_commit": "c5ab358f263cf50fb8285c150c5babd83774d71d",
+  "checks": [
+    {
+      "name": "verify_p1_10 measurement math primitives verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
