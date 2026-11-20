@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p1_12_nonexistent_and_invalid_path_handled_gracefully ... ok
+test verify_p1_12_cancellable_load_job ... ok
+test verify_p1_12_normal_load_job_completion ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
