@@ -1,0 +1,17 @@
+{
+  "task_id": "P2-08",
+  "test_selector": "verify_p2_08",
+  "code_commit": "90077509d9d93c4c78eadf56c411023c130e6b78",
+  "checks": [
+    {
+      "name": "verify_p2_08 rectangle selection and LOD refinement verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
