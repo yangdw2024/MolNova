@@ -177,3 +177,7 @@ path = "../../tests/workspace/verify_p1_12.rs"
 [[test]]
 name = "verify_p1_13"
 path = "../../tests/workspace/verify_p1_13.rs"
+
+[[test]]
+name = "verify_p1_14"
+path = "../../tests/integration/parser_roundtrip.rs"
