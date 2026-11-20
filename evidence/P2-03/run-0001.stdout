@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p2_03_sulfur_hydrogen_radius_ratio ... ok
+test verify_p2_03_impostor_sphere_screen_bounding_and_multiview ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
