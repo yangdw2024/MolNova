@@ -1,0 +1,17 @@
+{
+  "task_id": "P1-07",
+  "test_selector": "verify_p1_07",
+  "code_commit": "a04affc8f6dd3eb1669e8c262e241d7854e75013",
+  "checks": [
+    {
+      "name": "verify_p1_07 GRO parsing precision and units verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
