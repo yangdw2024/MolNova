@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p2_01_gpu_atom_compact_pod_layout ... ok
+test verify_p2_01_1000_random_records_cpu_wgsl_bitwise_consistency ... ok
+test verify_p2_01_quantization_boundary_precision ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

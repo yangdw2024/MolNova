@@ -1,0 +1,17 @@
+{
+  "task_id": "P2-01",
+  "test_selector": "verify_p2_01",
+  "code_commit": "59e653ac436485e4529ae89713a180c725227b74",
+  "checks": [
+    {
+      "name": "verify_p2_01 GPU POD layout and upload verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
