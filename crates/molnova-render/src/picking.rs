@@ -137,3 +137,58 @@ impl PickingResources {
         }
     }
 }
+
+/// 矩形框选模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RectPickMode {
+    /// 新替换选择集
+    Replace,
+    /// Shift 追加合并
+    Add,
+    /// Ctrl 反选/移除
+    Toggle,
+}
+
+/// 基于屏幕坐标包围盒对分子执行矩形框选（CPU Exact Oracle 与几何投射）
+/// 支持任意反向拖动、零面积保护及视口边界裁剪
+pub fn rectangle_pick(
+    mol: &molnova_core::molecule::Molecule,
+    camera: &crate::camera::Camera,
+    rect: ((f32, f32), (f32, f32)),
+    screen_size: (u32, u32),
+) -> Vec<molnova_core::atom::AtomId> {
+    let (w, h) = screen_size;
+    if w == 0 || h == 0 || mol.atoms.is_empty() {
+        return Vec::new();
+    }
+
+    let min_x = rect.0.0.min(rect.1.0).max(0.0);
+    let max_x = rect.0.0.max(rect.1.0).min(w as f32);
+    let min_y = rect.0.1.min(rect.1.1).max(0.0);
+    let max_y = rect.0.1.max(rect.1.1).min(h as f32);
+
+    if max_x <= min_x || max_y <= min_y {
+        return Vec::new();
+    }
+
+    let n = mol.atoms.len();
+    let mut selected = Vec::new();
+
+    for i in 0..n {
+        let p = i * 3;
+        let pos = [
+            mol.atoms.positions[p] as f32,
+            mol.atoms.positions[p + 1] as f32,
+            mol.atoms.positions[p + 2] as f32,
+        ];
+        if let Some((sx, sy)) = camera.world_to_screen(pos, w, h) {
+            let fx = sx as f32;
+            let fy = sy as f32;
+            if fx >= min_x && fx <= max_x && fy >= min_y && fy <= max_y {
+                selected.push(molnova_core::atom::AtomId(i as u32));
+            }
+        }
+    }
+
+    selected
+}

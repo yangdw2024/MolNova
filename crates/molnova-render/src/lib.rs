@@ -27,7 +27,7 @@ pub use cartoon::{
 };
 pub use context::{DeviceReport, GpuTier, RenderContext, probe_adapter};
 pub use gpu_types::{GpuAtom, GpuAtomCompact8B};
-pub use picking::{PickingPipeline, PickingResources};
+pub use picking::{PickingPipeline, PickingResources, RectPickMode, rectangle_pick};
 pub use pipelines::{
     CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,
     create_sphere_bind_group_layout, create_sphere_pipeline,
