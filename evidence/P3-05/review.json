@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-05",
+  "test_selector": "verify_p3_05",
+  "code_commit": "ea6873c64b2dde0b31e13218d7d4ba20004bea6a",
+  "checks": [
+    {
+      "name": "verify_p3_05 representation/color toolbar, preference restore, GRO bond warning, and 200x GPU switch",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

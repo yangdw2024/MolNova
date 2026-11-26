@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p3_05_gro_no_bonds_notice_and_lod_auto_manual_toggle ... ok
+test verify_p3_05_preferences_persist_and_restore_representation_color ... ok
+test verify_p3_05_switch_200_times_gpu_no_buffer_leak ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 1.00s
+
