@@ -1,0 +1,27 @@
+{
+  "task_id": "P6-02",
+  "test_selector": "verify_p6_02",
+  "code_commit": "b7a53277bcb16a7300d17593dada530cdf8626d8",
+  "checks": [
+    {
+      "name": "verify_p6_02 XYZ 2-frame default-first policy, SDF 2-molecule explicit policy, V2000 fixed-column negative coordinates, bond dedup, AtomBatchSink feed",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "verify_p6_02 V3000 unsupported variant diagnostic, invalid element and illegal bond index line numbers",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 parsed V2000 MOL molecule with bonds render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
