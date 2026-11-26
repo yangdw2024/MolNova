@@ -25,6 +25,7 @@ pub mod psf;
 pub mod registry;
 pub mod selection_dsl;
 pub mod trr;
+pub mod vasp;
 pub mod xdatcar;
 pub mod xyz;
 
@@ -51,6 +52,10 @@ pub use selection_dsl::{
     Axis, CompOp, SelectionAst, SelectionError, evaluate_selection, parse_selection_expr,
 };
 pub use trr::{TrrTrajectory, read_trr, write_trr_frame};
+pub use vasp::{
+    VaspCoordMode, VaspData, VaspScaleSemantics, VaspVersion, parse_vasp, parse_vasp_with_species,
+    unit_cell_from_lattice_angstrom,
+};
 pub use xdatcar::{XdatcarTrajectory, read_xdatcar};
 pub use xyz::{XyzFramePolicy, parse_xyz, parse_xyz_frames, parse_xyz_to_sink};
 

@@ -8,6 +8,8 @@
 use crate::error::CompatError;
 use crate::mol_sdf::parse_mol_sdf;
 use crate::mol2::parse_mol2;
+use crate::pqr::parse_pqr;
+use crate::vasp::parse_vasp;
 use crate::xyz::parse_xyz;
 use molnova_core::atom::PositionAngstrom;
 use molnova_core::molecule::Molecule;
@@ -673,7 +675,9 @@ pub fn import_to_atom_batch_sink(
         SupportedFormat::Xyz
         | SupportedFormat::Mol
         | SupportedFormat::Sdf
-        | SupportedFormat::Mol2 => {
+        | SupportedFormat::Mol2
+        | SupportedFormat::Pqr
+        | SupportedFormat::VaspPoscar => {
             let bytes = std::fs::read(path).map_err(|e| ImportError::Io {
                 path: path.display().to_string(),
                 message: e.to_string(),
@@ -690,6 +694,8 @@ pub fn import_to_atom_batch_sink(
                 SupportedFormat::Mol | SupportedFormat::Sdf => parse_mol_sdf(&text)
                     .and_then(|mut v| v.drain(..1).next().ok_or(CompatError::EmptyContent)),
                 SupportedFormat::Mol2 => parse_mol2(&text),
+                SupportedFormat::Pqr => parse_pqr(&text).map(|p| p.molecule),
+                SupportedFormat::VaspPoscar => parse_vasp(&text).map(|v| v.molecule),
                 _ => unreachable!(),
             }
             .map_err(|e| ImportError::Parse {
