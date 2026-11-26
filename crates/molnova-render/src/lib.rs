@@ -6,6 +6,7 @@ pub mod bonds;
 pub mod camera;
 pub mod capture;
 pub mod cartoon;
+pub mod colors;
 pub mod context;
 pub mod gpu_types;
 pub mod picking;
@@ -24,6 +25,11 @@ pub use capture::capture_viewport_png;
 pub use cartoon::{
     CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
     CartoonVertex, build_cartoon_mesh, draw_cartoon,
+};
+pub use colors::{
+    AtomStyle, AtomStyleMap, ColorScheme, FALLBACK_CHAIN_COLOR, FALLBACK_RESIDUE_COLOR,
+    LARGE_SYSTEM_LOD_THRESHOLD, Representation, RepresentationLodDecision,
+    SELECTION_HIGHLIGHT_COLOR, chain_color, element_color_and_vdw_radius, residue_color,
 };
 pub use context::{DeviceReport, GpuTier, RenderContext, probe_adapter};
 pub use gpu_types::{GpuAtom, GpuAtomCompact8B};

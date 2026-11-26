@@ -2,6 +2,7 @@
 
 use crate::bonds::GpuBondBuffer;
 use crate::camera::{Camera, CameraUniforms};
+use crate::colors::{AtomStyleMap, ColorScheme, Representation, RepresentationLodDecision};
 use crate::context::{RenderContext, RenderError};
 use crate::picking::{PickingPipeline, PickingResources};
 use crate::pipelines::{CylinderPipeline, LinePipeline, PointsPipeline, SpherePipeline};
@@ -47,6 +48,8 @@ pub struct DrawStats {
 pub struct RenderConfig {
     pub mode: RenderMode,
     pub representation: RepresentationMode,
+    pub color_scheme: ColorScheme,
+    pub lod_aggregation_badge: Option<String>,
     pub sphere_quality: f32,
     pub bond_radius: f32,
     pub show_labels: bool,
@@ -58,6 +61,8 @@ impl Default for RenderConfig {
         Self {
             mode: RenderMode::BallAndStick,
             representation: RepresentationMode::BallStick,
+            color_scheme: ColorScheme::Element,
+            lod_aggregation_badge: None,
             sphere_quality: 1.0,
             bond_radius: 0.2,
             show_labels: false,
@@ -223,11 +228,86 @@ impl SceneRenderer {
 
     pub fn set_mode(&mut self, mode: RenderMode) {
         self.config.mode = mode;
+        self.config.representation = match mode {
+            RenderMode::BallAndStick => RepresentationMode::BallStick,
+            RenderMode::Vdw => RepresentationMode::Vdw,
+            RenderMode::Wireframe => RepresentationMode::Line,
+            RenderMode::Points => RepresentationMode::Points,
+            RenderMode::Cartoon => RepresentationMode::Cartoon,
+        };
     }
 
-    /// 设置分子显示表示法（F3-03 契约方法）
+    /// 设置分子显示表示法（F3-03 / P2-10 契约方法，同步 RenderMode 无状态泄漏）
     pub fn set_representation(&mut self, mode: RepresentationMode) {
         self.config.representation = mode;
+        self.config.mode = match mode {
+            RepresentationMode::BallStick => RenderMode::BallAndStick,
+            RepresentationMode::Vdw => RenderMode::Vdw,
+            RepresentationMode::Line => RenderMode::Wireframe,
+            RepresentationMode::Points => RenderMode::Points,
+            RepresentationMode::Cartoon => RenderMode::Cartoon,
+        };
+        self.config.lod_aggregation_badge = None;
+    }
+
+    /// 按统一 `Representation` 切换表示法并自动处理大体系性能 LOD 标记（P2-10 契约方法）
+    pub fn set_unified_representation(
+        &mut self,
+        rep: Representation,
+        atom_count: usize,
+    ) -> RepresentationLodDecision {
+        let decision = AtomStyleMap::resolve_representation_lod(rep, atom_count);
+        self.set_representation(decision.effective.to_mode());
+        self.config.lod_aggregation_badge = decision.ui_aggregation_badge.clone();
+        decision
+    }
+
+    /// 设置着色方案（P2-10 契约方法）
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
+        self.config.color_scheme = scheme;
+    }
+
+    /// 获取当前着色方案
+    pub fn color_scheme(&self) -> ColorScheme {
+        self.config.color_scheme
+    }
+
+    /// 使用共享 `AtomStyleMap` 将分子按当前着色方案与表示法上传为 `GpuScene`（不修改原分子数据）
+    pub fn upload_styled_scene(
+        &self,
+        ctx: &RenderContext,
+        mol: &molnova_core::molecule::Molecule,
+        selection: Option<&molnova_core::selection::SelectionSet>,
+    ) -> Result<(GpuScene, AtomStyleMap), RenderError> {
+        let style_map = AtomStyleMap::build(mol, self.config.color_scheme, selection);
+        let rep = Representation::from_mode(self.config.representation);
+        // 球体/点云着色器在 GPU 端还会乘以 CameraUniforms.radius_scale，此处保持与 VDW 一致的基础半径，
+        // 选中高亮与隐藏原子语义在 AtomStyleMap 中统一处理。
+        let mut gpu_atoms = Vec::with_capacity(style_map.visible_count());
+        for style in &style_map.entries {
+            if style.hidden {
+                continue;
+            }
+            let idx = style.atom_id.as_usize();
+            let pos = [
+                mol.atoms.positions[idx * 3] as f32,
+                mol.atoms.positions[idx * 3 + 1] as f32,
+                mol.atoms.positions[idx * 3 + 2] as f32,
+            ];
+            let radius = if style.selected {
+                style.vdw_radius * 1.15
+            } else {
+                style.vdw_radius
+            };
+            let _ = rep;
+            gpu_atoms.push(crate::gpu_types::GpuAtom::new(
+                pos,
+                radius,
+                style.effective_color(),
+            ));
+        }
+        let scene = GpuScene::upload_atoms(&ctx.device, &ctx.queue, &gpu_atoms)?;
+        Ok((scene, style_map))
     }
 
     /// 设置待渲染的 Cartoon 骨架网格

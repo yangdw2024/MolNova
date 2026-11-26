@@ -220,6 +220,10 @@ path = "../../tests/workspace/verify_p2_08.rs"
 name = "verify_p2_09"
 path = "../../tests/workspace/verify_p2_09.rs"
 
+[[test]]
+name = "verify_p2_10"
+path = "../../tests/workspace/verify_p2_10.rs"
+
 
 
 
