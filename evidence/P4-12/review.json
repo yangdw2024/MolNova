@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-12",
+  "test_selector": "verify_p4_12",
+  "code_commit": "828224ce972cb5141d10c04dfd4e5d77c04d919b",
+  "checks": [
+    {
+      "name": "verify_p4_12 30min replayable script, 100 open/close cycles zero leak slope, device-lost rebuild, 100M query/selection",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+
+running 2 tests
+test stats::p4_12_tests::verify_p4_12_negative_memory_leak_slope_unrecovered_device_lost_and_boundaries ... ok
+test stats::p4_12_tests::verify_p4_12_100_open_close_cycles_device_lost_rebuild_and_100m_query_selection ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.80s
+
