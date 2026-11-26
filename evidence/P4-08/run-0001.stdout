@@ -1,0 +1,7 @@
+
+running 2 tests
+test upload::p4_08_tests::verify_p4_08_disk_throttle_slow_ssd_banner_and_negative_guards ... ok
+test upload::p4_08_tests::verify_p4_08_rapid_50_zooms_bounded_dedup_and_click_unloaded_atom_loads_precise_first ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s
+

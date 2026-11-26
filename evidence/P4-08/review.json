@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-08",
+  "test_selector": "verify_p4_08",
+  "code_commit": "fd4f094c75c590ea12759d3334fc125dbd2914e8",
+  "checks": [
+    {
+      "name": "verify_p4_08 PrefetchPriority bounded dedup queue, 50 rapid zooms, click-unloaded precise focus, disk throttle notice",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
