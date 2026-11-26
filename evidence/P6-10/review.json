@@ -1,0 +1,22 @@
+{
+    "task_id":  "P6-10",
+    "test_selector":  "verify_p6_10",
+    "code_commit":  "da2d652c0d6190dd010a39f22ab889e07ff5d7f7",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Vectorized 64-bit bitset DSL on 1M atoms, (element C or element N) and not chain B golden, quoted names, negative resid, shell/code injection rejection, SelectionPanel UI",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real GPU offscreen render of DSL-selected multi-chain molecule",
+                       "passed":  true
+                   }
+               ]
+}

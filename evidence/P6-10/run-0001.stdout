@@ -1,0 +1,6 @@
+
+running 1 test
+test panels::selection::verify_p6_10_tests::verify_p6_10_dsl_bitset_million_atoms_quoted_neg_resid_injection_and_ui ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.83s
+
