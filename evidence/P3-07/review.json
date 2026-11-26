@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-07",
+  "test_selector": "verify_p3_07",
+  "code_commit": "af86f8afedb12528113e9f8212c54fdc796d1540",
+  "checks": [
+    {
+      "name": "verify_p3_07 bit-packed SelectionStore golden bitset, named sets, and LOD/rerender persistence",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
