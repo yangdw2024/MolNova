@@ -6,9 +6,10 @@
 //! - 结构化活动日志：`ActivityLogEntry`
 
 use crate::state::{DisplayMode, LoadStatus};
+use molnova_core::atom::AtomId;
 use molnova_core::selection::SelectionSet;
 use molnova_render::camera::Camera;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 /// 应用主生命周期状态（P3-01 契约枚举）
@@ -42,6 +43,15 @@ pub enum Command {
     SetDisplayMode(DisplayMode),
     SelectAtom(usize),
     ClearSelection,
+    HideSelected,
+    UnhideAll,
+    IsolateSelected,
+    /// 请求软删除选中原子（默认需要一次用户确认，绝不静默删除）
+    RequestSoftDelete,
+    /// 用户确认后执行非破坏性软删除（可撤销，不重排 AtomId）
+    ConfirmSoftDelete,
+    /// 取消待确认的软删除对话框
+    CancelPendingDelete,
     ToggleSsao(bool),
     Undo,
     Redo,
@@ -57,6 +67,12 @@ pub enum UndoableAction {
     SelectionChanged {
         before: SelectionSet,
         after: SelectionSet,
+    },
+    VisibilityChanged {
+        before_hidden: BTreeSet<AtomId>,
+        after_hidden: BTreeSet<AtomId>,
+        before_soft_deleted: BTreeSet<AtomId>,
+        after_soft_deleted: BTreeSet<AtomId>,
     },
     CameraChanged {
         before: Camera,

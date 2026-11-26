@@ -1237,3 +1237,140 @@ fn verify_p3_08_overlay_wgsl_gpu_validation_and_camera_tracking() {
         "Overlay label & segments must track camera movement"
     );
 }
+
+// ============================================================================
+// P3-09 · 隐藏、隔离、删除的安全语义
+// ============================================================================
+
+#[test]
+fn verify_p3_09_100_hide_undo_cycles_restore_exact_visibility() {
+    let mut mol = Molecule::new();
+    for i in 0..20usize {
+        mol.atoms
+            .push(
+                PositionAngstrom([i as f64, 0.0, 0.0]),
+                ElementIndex(6),
+                0,
+                -1,
+                -1,
+            )
+            .unwrap();
+    }
+    let orig_sha = mol.xyz_milli_a_sha256();
+    let orig_count = mol.atom_count();
+
+    let mut app = AppState::new();
+    assert!(app.on_load_result(Ok(mol)));
+    assert_eq!(app.visible_atom_count(), 20);
+
+    // 100 次隐藏/撤销循环后可见数完全恢复且源分子与 AtomId 毫发无损
+    for i in 0..100usize {
+        let target = i % 20;
+        app.selection.clear();
+        app.selection.set(AtomId(target as u32), true);
+        let hide_out = app.dispatch(Command::HideSelected);
+        assert!(hide_out.applied);
+        assert_eq!(app.visible_atom_count(), 19);
+
+        let undo_out = app.dispatch(Command::Undo);
+        assert!(undo_out.applied);
+        assert_eq!(app.visible_atom_count(), 20);
+    }
+
+    // 隔离选中原子也是非破坏性的，且可撤销
+    app.selection.clear();
+    app.selection.set(AtomId(2), true);
+    app.selection.set(AtomId(5), true);
+    assert!(app.dispatch(Command::IsolateSelected).applied);
+    assert_eq!(app.visible_atom_count(), 2);
+    assert!(app.dispatch(Command::Undo).applied);
+    assert_eq!(app.visible_atom_count(), 20);
+
+    // 验证源 Molecule 数据与稳定 AtomId 完全未被篡改或重排
+    let scene = app.active_scene.as_ref().unwrap();
+    assert_eq!(scene.atom_count(), orig_count);
+    assert_eq!(scene.xyz_milli_a_sha256(), orig_sha);
+}
+
+#[test]
+fn verify_p3_09_soft_delete_requires_confirmation_is_undoable_and_export_only() {
+    use molnova_core::selection::SelectionStore;
+
+    let mut mol = Molecule::new();
+    for i in 0..6usize {
+        mol.atoms
+            .push(
+                PositionAngstrom([i as f64, 1.0, 0.0]),
+                ElementIndex(8),
+                0,
+                -1,
+                -1,
+            )
+            .unwrap();
+    }
+    let orig_sha = mol.xyz_milli_a_sha256();
+
+    let mut app = AppState::new();
+    assert!(app.on_load_result(Ok(mol)));
+    app.selection.set(AtomId(1), true);
+    app.selection.set(AtomId(4), true);
+
+    // 1. 反例/安全门：点击删除默认必须有一次确认，不会直接删除
+    let req = app.dispatch(Command::RequestSoftDelete);
+    assert!(!req.applied, "RequestSoftDelete must wait for confirmation");
+    assert!(app.pending_delete_confirmation.is_some());
+    assert_eq!(app.visible_atom_count(), 6);
+    assert!(app.soft_deleted_atoms.is_empty());
+
+    // 取消确认后无任何删除发生
+    assert!(app.dispatch(Command::CancelPendingDelete).applied);
+    assert!(app.pending_delete_confirmation.is_none());
+    assert!(!app.dispatch(Command::ConfirmSoftDelete).applied);
+
+    // 2. 正例：再次请求并确认软删除 -> 软删除生效但源分子与 AtomId 不变
+    app.dispatch(Command::RequestSoftDelete);
+    let conf = app.dispatch(Command::ConfirmSoftDelete);
+    assert!(conf.applied);
+    assert_eq!(app.visible_atom_count(), 4);
+    assert_eq!(
+        app.atom_count(),
+        6,
+        "Soft delete must NEVER mutate core atom count"
+    );
+    assert_eq!(
+        app.active_scene.as_ref().unwrap().xyz_milli_a_sha256(),
+        orig_sha
+    );
+
+    // 导出阶段才过滤软删除原子，且保留原始稳定 AtomId（0,2,3,5）
+    assert_eq!(
+        app.export_surviving_atom_ids(),
+        vec![AtomId(0), AtomId(2), AtomId(3), AtomId(5)]
+    );
+
+    // 3. 软删除完全可 Undo / Redo
+    assert!(app.dispatch(Command::Undo).applied);
+    assert_eq!(app.visible_atom_count(), 6);
+    assert!(app.soft_deleted_atoms.is_empty());
+    assert!(app.dispatch(Command::Redo).applied);
+    assert_eq!(app.visible_atom_count(), 4);
+
+    // 4. SelectionStore 级别软删除与工程恢复校验 + 历史预算上限
+    let mut store = SelectionStore::new(6);
+    store.set_selected(AtomId(1), true);
+    store.set_selected(AtomId(4), true);
+    assert_eq!(store.soft_delete_selected(), 2);
+    assert_eq!(store.visible_count(), 4);
+    assert_eq!(
+        store.export_surviving_atom_ids(),
+        vec![AtomId(0), AtomId(2), AtomId(3), AtomId(5)]
+    );
+    let saved_del = store.soft_deleted_ids();
+    assert_eq!(saved_del, vec![1, 4]);
+
+    let mut restored = SelectionStore::new(6);
+    restored.restore_visibility_and_soft_delete(&[], &saved_del);
+    assert_eq!(restored.visible_count(), 4);
+    assert!(restored.is_soft_deleted(AtomId(1)));
+    assert!(restored.is_soft_deleted(AtomId(4)));
+}

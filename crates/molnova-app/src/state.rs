@@ -87,6 +87,10 @@ pub struct AppState {
     pub last_attempted_path: Option<PathBuf>,
     pub pending_large_file_prompt: Option<crate::recent::LargeFileCachePrompt>,
     pub pending_overwrite_path: Option<PathBuf>,
+    /// 工程级非破坏性软删除原子集合（导出时应用，不修改源文件或重排 AtomId）
+    pub soft_deleted_atoms: std::collections::BTreeSet<AtomId>,
+    /// 待用户二次确认的软删除原子列表（默认必须经过一次确认）
+    pub pending_delete_confirmation: Option<Vec<AtomId>>,
 }
 
 impl Default for AppState {
@@ -128,7 +132,37 @@ impl AppState {
             last_attempted_path: None,
             pending_large_file_prompt: None,
             pending_overwrite_path: None,
+            soft_deleted_atoms: std::collections::BTreeSet::new(),
+            pending_delete_confirmation: None,
         }
+    }
+
+    /// 计算当前有效可见原子数（总原子数减去隐藏与软删除并集，绝不重排 AtomId）
+    pub fn visible_atom_count(&self) -> usize {
+        let total = self.atom_count() as usize;
+        if total == 0 {
+            return 0;
+        }
+        let mut invisible = 0usize;
+        for id in self
+            .selection_panel
+            .hidden_atoms
+            .union(&self.soft_deleted_atoms)
+        {
+            if id.as_usize() < total {
+                invisible += 1;
+            }
+        }
+        total.saturating_sub(invisible)
+    }
+
+    /// 导出时过滤掉软删除原子，返回保留的稳定 AtomId（源文件与内存 Molecule 保持不变）
+    pub fn export_surviving_atom_ids(&self) -> Vec<AtomId> {
+        let total = self.atom_count() as usize;
+        (0..total)
+            .map(|i| AtomId(i as u32))
+            .filter(|id| !self.soft_deleted_atoms.contains(id))
+            .collect()
     }
 
     /// 清除当前错误提示框并将 Error 状态恢复至有效场景状态或 NoFile
@@ -204,6 +238,9 @@ impl AppState {
         self.active_scene = None;
         self.selected_atom = None;
         self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+        self.soft_deleted_atoms.clear();
+        self.pending_delete_confirmation = None;
         self.measurement_panel.pending_atoms.clear();
         self.measurement_panel.records.clear();
         self.measurement_panel.last_error = None;
@@ -324,6 +361,149 @@ impl AppState {
                 }
                 ("ClearSelection", had_any, "cleared selection".to_string())
             }
+            Command::HideSelected => {
+                if self.selection.is_empty() {
+                    (
+                        "HideSelected",
+                        false,
+                        "no atoms selected to hide".to_string(),
+                    )
+                } else {
+                    let before_hidden = self.selection_panel.hidden_atoms.clone();
+                    let before_soft_deleted = self.soft_deleted_atoms.clone();
+                    for id in self.selection.iter() {
+                        self.selection_panel.hidden_atoms.insert(id);
+                    }
+                    let after_hidden = self.selection_panel.hidden_atoms.clone();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::VisibilityChanged {
+                            before_hidden,
+                            after_hidden,
+                            before_soft_deleted: before_soft_deleted.clone(),
+                            after_soft_deleted: before_soft_deleted,
+                        });
+                    (
+                        "HideSelected",
+                        true,
+                        format!(
+                            "hid {} selected atoms (non-destructive)",
+                            self.selection.len()
+                        ),
+                    )
+                }
+            }
+            Command::UnhideAll => {
+                let had_hidden = !self.selection_panel.hidden_atoms.is_empty();
+                if had_hidden {
+                    let before_hidden = self.selection_panel.hidden_atoms.clone();
+                    let before_soft_deleted = self.soft_deleted_atoms.clone();
+                    self.selection_panel.hidden_atoms.clear();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::VisibilityChanged {
+                            before_hidden,
+                            after_hidden: std::collections::BTreeSet::new(),
+                            before_soft_deleted: before_soft_deleted.clone(),
+                            after_soft_deleted: before_soft_deleted,
+                        });
+                }
+                (
+                    "UnhideAll",
+                    had_hidden,
+                    "unhid all hidden atoms".to_string(),
+                )
+            }
+            Command::IsolateSelected => {
+                let total = self.atom_count() as usize;
+                if total == 0 || self.selection.is_empty() {
+                    (
+                        "IsolateSelected",
+                        false,
+                        "no scene or empty selection for isolate".to_string(),
+                    )
+                } else {
+                    let before_hidden = self.selection_panel.hidden_atoms.clone();
+                    let before_soft_deleted = self.soft_deleted_atoms.clone();
+                    self.selection_panel.hidden_atoms.clear();
+                    for i in 0..total {
+                        let id = AtomId(i as u32);
+                        if !self.selection.is_selected(id) {
+                            self.selection_panel.hidden_atoms.insert(id);
+                        }
+                    }
+                    let after_hidden = self.selection_panel.hidden_atoms.clone();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::VisibilityChanged {
+                            before_hidden,
+                            after_hidden,
+                            before_soft_deleted: before_soft_deleted.clone(),
+                            after_soft_deleted: before_soft_deleted,
+                        });
+                    (
+                        "IsolateSelected",
+                        true,
+                        format!("isolated {} atoms (non-destructive)", self.selection.len()),
+                    )
+                }
+            }
+            Command::RequestSoftDelete => {
+                let targets: Vec<AtomId> = self.selection.iter().collect();
+                if targets.is_empty() {
+                    (
+                        "RequestSoftDelete",
+                        false,
+                        "no atoms selected for soft delete".to_string(),
+                    )
+                } else {
+                    let n = targets.len();
+                    self.pending_delete_confirmation = Some(targets);
+                    (
+                        "RequestSoftDelete",
+                        false,
+                        format!("awaiting user confirmation to soft-delete {n} atoms"),
+                    )
+                }
+            }
+            Command::ConfirmSoftDelete => {
+                if let Some(targets) = self.pending_delete_confirmation.take() {
+                    let before_hidden = self.selection_panel.hidden_atoms.clone();
+                    let before_soft_deleted = self.soft_deleted_atoms.clone();
+                    let n = targets.len();
+                    for id in targets {
+                        self.soft_deleted_atoms.insert(id);
+                    }
+                    let after_soft_deleted = self.soft_deleted_atoms.clone();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::VisibilityChanged {
+                            before_hidden: before_hidden.clone(),
+                            after_hidden: before_hidden,
+                            before_soft_deleted,
+                            after_soft_deleted,
+                        });
+                    (
+                        "ConfirmSoftDelete",
+                        true,
+                        format!("soft-deleted {n} atoms (undoable, AtomId preserved)"),
+                    )
+                } else {
+                    (
+                        "ConfirmSoftDelete",
+                        false,
+                        "no pending delete confirmation".to_string(),
+                    )
+                }
+            }
+            Command::CancelPendingDelete => {
+                let had = self.pending_delete_confirmation.take().is_some();
+                (
+                    "CancelPendingDelete",
+                    had,
+                    "cancelled pending soft delete".to_string(),
+                )
+            }
             Command::ToggleSsao(enabled) => {
                 let before = self.ssao_enabled;
                 if before != enabled {
@@ -394,6 +574,15 @@ impl AppState {
                 }
                 self.pending_upload = true;
             }
+            UndoableAction::VisibilityChanged {
+                before_hidden,
+                before_soft_deleted,
+                ..
+            } => {
+                self.selection_panel.hidden_atoms = before_hidden.clone();
+                self.soft_deleted_atoms = before_soft_deleted.clone();
+                self.pending_upload = true;
+            }
             UndoableAction::CameraChanged { before, .. } => {
                 self.camera = before.clone();
             }
@@ -420,6 +609,15 @@ impl AppState {
                 if self.selection.is_empty() {
                     self.selected_atom = None;
                 }
+                self.pending_upload = true;
+            }
+            UndoableAction::VisibilityChanged {
+                after_hidden,
+                after_soft_deleted,
+                ..
+            } => {
+                self.selection_panel.hidden_atoms = after_hidden.clone();
+                self.soft_deleted_atoms = after_soft_deleted.clone();
                 self.pending_upload = true;
             }
             UndoableAction::CameraChanged { after, .. } => {
@@ -774,6 +972,9 @@ impl AppState {
     pub fn clear_selection(&mut self) {
         self.selected_atom = None;
         self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+        self.soft_deleted_atoms.clear();
+        self.pending_delete_confirmation = None;
     }
 
     /// 获取当前已加载分子的源元数据诊断信息

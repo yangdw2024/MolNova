@@ -74,15 +74,16 @@ impl SelectionSet {
 /// 密集场景单帧高亮/UI 列表默认最大预算（避免为每个选中原子分配独立 UI 对象）
 pub const DEFAULT_HIGHLIGHT_UI_BUDGET: usize = 4_096;
 
-/// 紧凑位图 (`Vec<u64>`) 选择与可见性存储（P3-07 规范契约）
+/// 紧凑位图 (`Vec<u64>`) 选择、可见性与软删除存储（P3-07 / P3-09 规范契约）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionStore {
     atom_count: usize,
     selected_bits: Vec<u64>,
     hidden_bits: Vec<u64>,
+    soft_deleted_bits: Vec<u64>,
     named_sets: BTreeMap<String, Vec<AtomId>>,
-    undo_stack: Vec<(Vec<u64>, Vec<u64>)>,
-    redo_stack: Vec<(Vec<u64>, Vec<u64>)>,
+    undo_stack: Vec<(Vec<u64>, Vec<u64>, Vec<u64>)>,
+    redo_stack: Vec<(Vec<u64>, Vec<u64>, Vec<u64>)>,
 }
 
 impl SelectionStore {
@@ -95,6 +96,7 @@ impl SelectionStore {
             atom_count,
             selected_bits: vec![0u64; words],
             hidden_bits: vec![0u64; words],
+            soft_deleted_bits: vec![0u64; words],
             named_sets: BTreeMap::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -109,8 +111,11 @@ impl SelectionStore {
         if self.undo_stack.len() >= Self::MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
         }
-        self.undo_stack
-            .push((self.selected_bits.clone(), self.hidden_bits.clone()));
+        self.undo_stack.push((
+            self.selected_bits.clone(),
+            self.hidden_bits.clone(),
+            self.soft_deleted_bits.clone(),
+        ));
         self.redo_stack.clear();
     }
 
@@ -179,7 +184,83 @@ impl SelectionStore {
     }
 
     pub fn visible_count(&self) -> usize {
-        self.atom_count.saturating_sub(self.hidden_count())
+        let mut hidden_or_deleted = 0usize;
+        for (h, d) in self.hidden_bits.iter().zip(self.soft_deleted_bits.iter()) {
+            hidden_or_deleted += (h | d).count_ones() as usize;
+        }
+        self.atom_count.saturating_sub(hidden_or_deleted)
+    }
+
+    /// 查询原子是否处于软删除标记（非破坏性，AtomId 不重排）
+    pub fn is_soft_deleted(&self, id: AtomId) -> bool {
+        let idx = id.as_usize();
+        if idx >= self.atom_count {
+            return false;
+        }
+        ((self.soft_deleted_bits[idx / 64] >> (idx % 64)) & 1) == 1
+    }
+
+    pub fn soft_deleted_count(&self) -> usize {
+        self.soft_deleted_bits
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum()
+    }
+
+    /// 软删除当前选中原子（工程级标记，绝不修改源文件或重排 AtomId，且可撤销）
+    pub fn soft_delete_selected(&mut self) -> usize {
+        self.push_undo();
+        let before = self.soft_deleted_count();
+        for (d, s) in self
+            .soft_deleted_bits
+            .iter_mut()
+            .zip(self.selected_bits.iter())
+        {
+            *d |= *s;
+        }
+        Self::mask_tail_bits(&mut self.soft_deleted_bits, self.atom_count);
+        self.soft_deleted_count().saturating_sub(before)
+    }
+
+    /// 导出时仅输出未被软删除的原子稳定 AtomId（仅在导出阶段应用软删除）
+    pub fn export_surviving_atom_ids(&self) -> Vec<AtomId> {
+        let mut out = Vec::with_capacity(self.atom_count.saturating_sub(self.soft_deleted_count()));
+        for idx in 0..self.atom_count {
+            let id = AtomId(idx as u32);
+            if !self.is_soft_deleted(id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// 获取全部软删除的原子 ID 列表（供 `.mproj` 工程持久化）
+    pub fn soft_deleted_ids(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.soft_deleted_count());
+        for idx in 0..self.atom_count {
+            if self.is_soft_deleted(AtomId(idx as u32)) {
+                out.push(idx as u32);
+            }
+        }
+        out
+    }
+
+    /// 从工程文件恢复隐藏与软删除状态（绝不改变 AtomId）
+    pub fn restore_visibility_and_soft_delete(&mut self, hidden: &[u32], soft_deleted: &[u32]) {
+        self.hidden_bits.fill(0);
+        self.soft_deleted_bits.fill(0);
+        for &raw in hidden {
+            let idx = raw as usize;
+            if idx < self.atom_count {
+                self.hidden_bits[idx / 64] |= 1u64 << (idx % 64);
+            }
+        }
+        for &raw in soft_deleted {
+            let idx = raw as usize;
+            if idx < self.atom_count {
+                self.soft_deleted_bits[idx / 64] |= 1u64 << (idx % 64);
+            }
+        }
     }
 
     /// 全选所有原子（记入撤销栈）
@@ -273,27 +354,35 @@ impl SelectionStore {
         self.hidden_bits.fill(0);
     }
 
-    /// 撤销最近一步选择/隐藏/隔离操作
+    /// 撤销最近一步选择/隐藏/隔离/软删除操作
     pub fn undo(&mut self) -> bool {
-        let Some((prev_sel, prev_hid)) = self.undo_stack.pop() else {
+        let Some((prev_sel, prev_hid, prev_del)) = self.undo_stack.pop() else {
             return false;
         };
-        self.redo_stack
-            .push((self.selected_bits.clone(), self.hidden_bits.clone()));
+        self.redo_stack.push((
+            self.selected_bits.clone(),
+            self.hidden_bits.clone(),
+            self.soft_deleted_bits.clone(),
+        ));
         self.selected_bits = prev_sel;
         self.hidden_bits = prev_hid;
+        self.soft_deleted_bits = prev_del;
         true
     }
 
-    /// 重做最近一步撤销的选择/隐藏/隔离操作
+    /// 重做最近一步撤销的选择/隐藏/隔离/软删除操作
     pub fn redo(&mut self) -> bool {
-        let Some((next_sel, next_hid)) = self.redo_stack.pop() else {
+        let Some((next_sel, next_hid, next_del)) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack
-            .push((self.selected_bits.clone(), self.hidden_bits.clone()));
+        self.undo_stack.push((
+            self.selected_bits.clone(),
+            self.hidden_bits.clone(),
+            self.soft_deleted_bits.clone(),
+        ));
         self.selected_bits = next_sel;
         self.hidden_bits = next_hid;
+        self.soft_deleted_bits = next_del;
         true
     }
 
