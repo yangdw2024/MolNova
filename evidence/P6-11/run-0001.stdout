@@ -1,0 +1,6 @@
+
+running 1 test
+test panels::console::verify_p6_11_tests::verify_p6_11_macro_whitelist_deterministic_replay_sandbox_and_console_ui ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.68s
+
