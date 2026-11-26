@@ -1,5 +1,6 @@
 //! Panels — 桌面 UI 面板模块
 
+pub mod console;
 pub mod diagnostics;
 pub mod file_menu;
 pub mod inspector;
@@ -13,6 +14,7 @@ pub mod timeline;
 pub mod view;
 pub mod volume;
 
+pub use console::MacroConsolePanel;
 pub use diagnostics::DeviceDiagnosticsPanel;
 pub use file_menu::render_file_menu;
 pub use inspector::InspectorPanel;

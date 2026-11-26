@@ -17,6 +17,7 @@ pub mod dcd;
 pub mod dx;
 pub mod error;
 pub mod lammps;
+pub mod macros;
 pub mod mol2;
 pub mod mol_sdf;
 pub mod mrc;
@@ -38,6 +39,11 @@ pub use dcd::{DcdTrajectory, IndexedDcdReader, read_dcd, write_dcd, write_dcd_wi
 pub use dx::{parse_dx, parse_dx_streaming_to_disk, write_dx};
 pub use error::CompatError;
 pub use lammps::{LammpsTrajectory, LammpsTypeMap, read_lammpstrj};
+pub use macros::{
+    MACRO_SCHEMA_VERSION, MacroCommand, MacroError, MacroExecutionPolicy, MacroLimits, MacroScript,
+    MacroStepLog, MacroTranscript, execute_macro_script, parse_macro_script,
+    pending_side_effect_summaries, validate_sandbox_path,
+};
 pub use mol_sdf::{
     SdfRecordPolicy, parse_mol, parse_mol_sdf, parse_mol_sdf_to_sink, parse_sdf_with_policy,
 };
