@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p4_03_negative_bounds_and_selection_migration_on_cache_rebuild ... ok
+test verify_p4_03_variable_tiles_over_65536_resident_and_paged_binary_search ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.03s
+

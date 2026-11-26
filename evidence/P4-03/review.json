@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-03",
+  "test_selector": "verify_p4_03",
+  "code_commit": "1a7251005ac4c1ee72956ce70e826051912ac9c9",
+  "checks": [
+    {
+      "name": "verify_p4_03 stable AtomId, >65536 variable-length tiles resident/paged binary search, and selection migration",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
