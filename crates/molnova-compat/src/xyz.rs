@@ -1,151 +1,209 @@
-//! XYZ Cartesian Coordinate File Parser (F7-01)
+//! XYZ Cartesian Coordinate File Parser (F7-01 / P6-02)
 //!
 //! 满足严谨科学规范与防御性安全边界：
-//! - 正确解析标准 XYZ 格式（第 1 行原子数 N，第 2 行注释，后续 N 行为 元素名 X Y Z）
-//! - 防御超长字符、格式混淆、非法指数及 NaN/Inf 坐标攻击
-//! - 数据截断或原子数不匹配时明确抛出 TruncatedData 错误，严禁静默补零
+//! - 正确解析标准与多帧 XYZ 格式（第 1 行原子数 N，第 2 行注释，后续 N 行为 元素名 X Y Z）
+//! - 明确多帧读取策略 (`XyzFramePolicy::FirstFrameOnly` 默认读第一帧，`AllFrames` 读全帧)
+//! - 支持通过 `AtomBatchSink` 馈入规范 `Molecule`
+//! - 负坐标、无效元素符号、非有限值及截断数据均返回精确行号，严禁静默补零或吞掉未知元素
 
 use crate::error::CompatError;
+use crate::registry::feed_molecule_to_sink;
 use molnova_core::atom::{AtomBuffer, ElementIndex};
 use molnova_core::element::ELEMENTS;
 use molnova_core::molecule::Molecule;
 use molnova_core::sha256::Sha256;
+use molnova_io::streaming::{AtomBatchSink, ParseSummary};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
-/// 解析 XYZ 格式文本为 Molecule（F7-01 契约公开函数）
+/// 多帧 XYZ 解析策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum XyzFramePolicy {
+    /// 默认策略：仅读取第一帧
+    #[default]
+    FirstFrameOnly,
+    /// 读取文件内全部连续帧
+    AllFrames,
+}
+
+/// 解析 XYZ 格式文本为单帧 Molecule（F7-01 / P6-02 契约：多帧默认第一帧）
 pub fn parse_xyz(content: &str) -> Result<Molecule, CompatError> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
+    let mut frames = parse_xyz_frames(content, XyzFramePolicy::FirstFrameOnly)?;
+    frames.drain(..1).next().ok_or(CompatError::EmptyContent)
+}
+
+/// 按明确策略解析单帧或多帧 XYZ 文本
+pub fn parse_xyz_frames(
+    content: &str,
+    policy: XyzFramePolicy,
+) -> Result<Vec<Molecule>, CompatError> {
+    if content.trim().is_empty() {
         return Err(CompatError::EmptyContent);
     }
 
-    let mut lines = trimmed.lines().enumerate();
-
-    // 1. 读取原子总数
-    let (line_0_idx, first_line) = lines.next().ok_or(CompatError::EmptyContent)?;
-    let count_token = first_line.trim();
-    if count_token.len() > 16 {
-        return Err(CompatError::SecurityLimitExceeded(
-            "Atom count string excessively long in XYZ header".to_string(),
-        ));
-    }
-    let expected_atoms = count_token
-        .parse::<usize>()
-        .map_err(|e| CompatError::InvalidFormat {
-            format: "XYZ",
-            line: line_0_idx + 1,
-            message: format!(
-                "Expected integer atom count on line 1, found '{}': {}",
-                count_token, e
-            ),
-        })?;
-
-    if expected_atoms == 0 {
-        return Err(CompatError::InvalidFormat {
-            format: "XYZ",
-            line: line_0_idx + 1,
-            message: "Atom count must be greater than 0".to_string(),
-        });
-    }
-
-    if expected_atoms > 10_000_000 {
-        return Err(CompatError::SecurityLimitExceeded(format!(
-            "Atom count {} exceeds safety limit (10,000,000)",
-            expected_atoms
-        )));
-    }
-
-    // 2. 读取注释/标题行
-    let comment_line = lines
-        .next()
-        .map(|(_, l)| l.trim().to_string())
-        .unwrap_or_default();
-
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());
+    let file_sha = hasher.finalize_hex();
 
-    let mut mol = Molecule {
-        name: if comment_line.is_empty() {
-            "XYZ_Molecule".to_string()
-        } else {
-            comment_line
-        },
-        source: Some("XYZ".to_string()),
-        source_sha256: Some(hasher.finalize_hex()),
-        ..Default::default()
-    };
+    let all_lines: Vec<&str> = content.lines().collect();
+    let mut cursor = 0usize;
+    let mut frames = Vec::new();
 
-    let chain_idx = mol.chains.intern("A");
-    let res_idx = mol.residues.intern(chain_idx, 1, ' ', "MOL");
-    let mut atom_buf = AtomBuffer::new(expected_atoms);
-
-    let mut parsed_atoms = 0;
-
-    for (line_idx, line) in lines {
-        let trimmed_line = line.trim();
-        if trimmed_line.is_empty() {
-            continue;
+    while cursor < all_lines.len() {
+        // 跳过帧间空行
+        while cursor < all_lines.len() && all_lines[cursor].trim().is_empty() {
+            cursor += 1;
         }
-
-        if parsed_atoms >= expected_atoms {
-            // 已达指定帧大小，若是多帧只读取首帧
+        if cursor >= all_lines.len() {
             break;
         }
 
-        if trimmed_line.len() > 1024 {
+        let header_line_no = cursor + 1;
+        let count_token = all_lines[cursor].trim().trim_start_matches('\u{feff}');
+        if count_token.len() > 16 {
             return Err(CompatError::SecurityLimitExceeded(format!(
-                "Line {} exceeds maximum length 1024",
-                line_idx + 1
+                "Atom count string excessively long on line {header_line_no}"
             )));
         }
+        let expected_atoms =
+            count_token
+                .parse::<usize>()
+                .map_err(|e| CompatError::InvalidFormat {
+                    format: "XYZ",
+                    line: header_line_no,
+                    message: format!(
+                        "Expected integer atom count on line {header_line_no}, found '{count_token}': {e}"
+                    ),
+                })?;
 
-        let tokens: Vec<&str> = trimmed_line.split_whitespace().collect();
-        if tokens.len() < 4 {
+        if expected_atoms == 0 {
             return Err(CompatError::InvalidFormat {
                 format: "XYZ",
-                line: line_idx + 1,
-                message: format!(
-                    "Expected at least 4 tokens (<Element> <X> <Y> <Z>), found {}: '{}'",
-                    tokens.len(),
-                    trimmed_line
-                ),
+                line: header_line_no,
+                message: "Atom count must be greater than 0".to_string(),
+            });
+        }
+        if expected_atoms > 10_000_000 {
+            return Err(CompatError::SecurityLimitExceeded(format!(
+                "Atom count {expected_atoms} exceeds safety limit (10,000,000)"
+            )));
+        }
+        cursor += 1;
+
+        if cursor >= all_lines.len() {
+            return Err(CompatError::TruncatedData {
+                format: "XYZ",
+                expected: format!("comment line and {expected_atoms} atom rows"),
+                found: "EOF after atom count".to_string(),
+            });
+        }
+        let comment_line = all_lines[cursor].trim().to_string();
+        cursor += 1;
+
+        let mut mol = Molecule {
+            name: if comment_line.is_empty() {
+                format!("XYZ_Frame_{}", frames.len() + 1)
+            } else {
+                comment_line
+            },
+            source: Some("XYZ".to_string()),
+            source_sha256: Some(file_sha.clone()),
+            ..Default::default()
+        };
+
+        let chain_idx = mol.chains.intern("A");
+        let res_idx = mol.residues.intern(chain_idx, 1, ' ', "MOL");
+        let mut atom_buf = AtomBuffer::new(expected_atoms);
+        let mut parsed_atoms = 0usize;
+
+        while cursor < all_lines.len() && parsed_atoms < expected_atoms {
+            let line_no = cursor + 1;
+            let trimmed_line = all_lines[cursor].trim();
+            cursor += 1;
+
+            if trimmed_line.is_empty() {
+                continue;
+            }
+            if trimmed_line.len() > 1024 {
+                return Err(CompatError::SecurityLimitExceeded(format!(
+                    "Line {line_no} exceeds maximum length 1024"
+                )));
+            }
+
+            let tokens: Vec<&str> = trimmed_line.split_whitespace().collect();
+            if tokens.len() < 4 {
+                return Err(CompatError::InvalidFormat {
+                    format: "XYZ",
+                    line: line_no,
+                    message: format!(
+                        "Expected at least 4 tokens (<Element> <X> <Y> <Z>), found {}: '{}'",
+                        tokens.len(),
+                        trimmed_line
+                    ),
+                });
+            }
+
+            let sym = tokens[0];
+            let elem_idx = parse_element_strict(sym, line_no)?;
+            let x = parse_safe_f64(tokens[1], line_no, "X")?;
+            let y = parse_safe_f64(tokens[2], line_no, "Y")?;
+            let z = parse_safe_f64(tokens[3], line_no, "Z")?;
+
+            let name_idx = mol.atom_names.intern(sym);
+            atom_buf.positions.extend_from_slice(&[x, y, z]);
+            atom_buf.elements.push(elem_idx);
+            atom_buf.name_indices.push(name_idx);
+            atom_buf.residue_indices.push(res_idx);
+            atom_buf.chain_indices.push(chain_idx);
+            parsed_atoms += 1;
+        }
+
+        if parsed_atoms < expected_atoms {
+            return Err(CompatError::TruncatedData {
+                format: "XYZ",
+                expected: format!("{expected_atoms} atom coordinate rows"),
+                found: format!("{parsed_atoms} rows before EOF"),
             });
         }
 
-        let sym = tokens[0];
-        let elem_idx = match_element_symbol(sym);
+        mol.atoms = atom_buf;
+        frames.push(mol);
 
-        let x = parse_safe_f64(tokens[1], line_idx + 1, "X")?;
-        let y = parse_safe_f64(tokens[2], line_idx + 1, "Y")?;
-        let z = parse_safe_f64(tokens[3], line_idx + 1, "Z")?;
-
-        let name_idx = mol.atom_names.intern(sym);
-
-        atom_buf.positions.extend_from_slice(&[x, y, z]);
-        atom_buf.elements.push(elem_idx);
-        atom_buf.name_indices.push(name_idx);
-        atom_buf.residue_indices.push(res_idx);
-        atom_buf.chain_indices.push(chain_idx);
-
-        parsed_atoms += 1;
+        if policy == XyzFramePolicy::FirstFrameOnly {
+            break;
+        }
     }
 
-    if parsed_atoms < expected_atoms {
-        return Err(CompatError::TruncatedData {
+    if frames.is_empty() {
+        return Err(CompatError::EmptyContent);
+    }
+
+    Ok(frames)
+}
+
+/// 将 XYZ 文本通过 `AtomBatchSink` 流式导入规范 `Molecule`（P6-02 契约）
+pub fn parse_xyz_to_sink(
+    content: &str,
+    path_hint: &Path,
+    sink: &mut dyn AtomBatchSink,
+) -> Result<ParseSummary, CompatError> {
+    let mol = parse_xyz(content)?;
+    let sha = mol.source_sha256.clone().unwrap_or_default();
+    let cancel = AtomicBool::new(false);
+    let mut noop = |_n: u64| {};
+    feed_molecule_to_sink(&mol, path_hint, sha, sink, &cancel, &mut noop).map_err(|e| {
+        CompatError::InvalidFormat {
             format: "XYZ",
-            expected: format!("{} atom coordinate rows", expected_atoms),
-            found: format!("{} rows before EOF", parsed_atoms),
-        });
-    }
-
-    mol.atoms = atom_buf;
-    Ok(mol)
+            line: 0,
+            message: e.to_string(),
+        }
+    })
 }
 
 fn parse_safe_f64(token: &str, line: usize, coord_name: &str) -> Result<f64, CompatError> {
     if token.len() > 64 {
         return Err(CompatError::SecurityLimitExceeded(format!(
-            "Number token '{}' on line {} too long",
-            token, line
+            "Number token '{token}' on line {line} too long"
         )));
     }
     let val = token
@@ -153,32 +211,43 @@ fn parse_safe_f64(token: &str, line: usize, coord_name: &str) -> Result<f64, Com
         .map_err(|e| CompatError::InvalidFormat {
             format: "XYZ",
             line,
-            message: format!(
-                "Failed to parse {} coordinate '{}': {}",
-                coord_name, token, e
-            ),
+            message: format!("Failed to parse {coord_name} coordinate '{token}': {e}"),
         })?;
 
     if !val.is_finite() {
         return Err(CompatError::InvalidFormat {
             format: "XYZ",
             line,
-            message: format!(
-                "Non-finite {} coordinate '{}' (NaN or Inf)",
-                coord_name, token
-            ),
+            message: format!("Non-finite {coord_name} coordinate '{token}' (NaN or Inf)"),
         });
     }
 
     Ok(val)
 }
 
-fn match_element_symbol(sym: &str) -> ElementIndex {
-    let clean = sym.trim().to_ascii_uppercase();
+fn parse_element_strict(sym: &str, line: usize) -> Result<ElementIndex, CompatError> {
+    let clean = sym.trim();
+    if clean.is_empty() {
+        return Err(CompatError::InvalidFormat {
+            format: "XYZ",
+            line,
+            message: "Empty element symbol".to_string(),
+        });
+    }
+    // 支持标准元素符号与原子序数（1..=118），未知符号必须带行号报错
+    if let Ok(z) = clean.parse::<u8>()
+        && (1..=118).contains(&z)
+    {
+        return Ok(ElementIndex(z));
+    }
     for (i, elem) in ELEMENTS.iter().enumerate() {
-        if elem.symbol.eq_ignore_ascii_case(&clean) {
-            return ElementIndex(i as u8);
+        if i > 0 && elem.symbol.eq_ignore_ascii_case(clean) {
+            return Ok(ElementIndex(i as u8));
         }
     }
-    ElementIndex(0)
+    Err(CompatError::InvalidFormat {
+        format: "XYZ",
+        line,
+        message: format!("Invalid element symbol '{clean}'"),
+    })
 }

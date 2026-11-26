@@ -31,7 +31,9 @@ pub use dcd::{DcdTrajectory, read_dcd, write_dcd};
 pub use dx::{parse_dx, write_dx};
 pub use error::CompatError;
 pub use lammps::{LammpsTrajectory, read_lammpstrj};
-pub use mol_sdf::{parse_mol, parse_mol_sdf};
+pub use mol_sdf::{
+    SdfRecordPolicy, parse_mol, parse_mol_sdf, parse_mol_sdf_to_sink, parse_sdf_with_policy,
+};
 pub use mol2::parse_mol2;
 pub use mrc::{parse_mrc, write_mrc};
 pub use registry::{
@@ -43,7 +45,7 @@ pub use selection_dsl::{
 };
 pub use trr::{TrrTrajectory, read_trr, write_trr_frame};
 pub use xdatcar::{XdatcarTrajectory, read_xdatcar};
-pub use xyz::parse_xyz;
+pub use xyz::{XyzFramePolicy, parse_xyz, parse_xyz_frames, parse_xyz_to_sink};
 
 /// Unified volumetric grid reader for CUBE, OpenDX, and CCP4/MRC
 pub fn read_grid(
