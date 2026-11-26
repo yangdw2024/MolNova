@@ -310,6 +310,297 @@ impl GpuTileCache {
     }
 }
 
+/// P4-08 契约组件：动态焦点异步预取与磁盘限速流控协调器
+///
+/// 结合 `PrefetchQueue`（`CurrentRoi > Selected > Visible > NextCamera`）与 `CpuTileCache`：
+/// - 相机快速缩放时自动去重、取消过期预取并封顶排队长度
+/// - 点击未加载原子时以 `CurrentRoi` 抢占队列，先加载精确 tile 再回显精确坐标
+/// - 慢盘/限速场景下优先呈现代理并在状态栏输出 `"精细数据加载中"`，绝不阻塞 UI
+#[derive(Debug)]
+pub struct DynamicFocusStreamer {
+    pub queue: molnova_core::storage::prefetch::PrefetchQueue,
+    pub precise_cache: molnova_core::storage::cache::CpuTileCache,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamTickReport {
+    pub dispatched_tile_ids: Vec<u64>,
+    pub remaining_pending: usize,
+    pub status: molnova_core::storage::prefetch::PrefetchStatus,
+    pub ui_notice: Option<&'static str>,
+}
+
+impl DynamicFocusStreamer {
+    pub fn new(max_pending: usize, max_bytes_per_tick: usize, precise_cache_bytes: usize) -> Self {
+        Self {
+            queue: molnova_core::storage::prefetch::PrefetchQueue::new(
+                max_pending,
+                max_bytes_per_tick,
+            ),
+            precise_cache: molnova_core::storage::cache::CpuTileCache::new(precise_cache_bytes),
+        }
+    }
+
+    /// 相机缩放/平移一帧：推进帧号、取消过期请求、有界入队当前可见块与预测近邻块
+    pub fn on_camera_motion(
+        &mut self,
+        visible_tiles: &[(u64, f32, usize)],
+        neighbor_tiles: &[(u64, f32, usize)],
+    ) {
+        use molnova_core::storage::prefetch::{PrefetchPriority, PrefetchRequest};
+
+        self.queue.advance_camera_epoch(1);
+        for &(tile_id, dist_sq, bytes) in visible_tiles {
+            self.queue.enqueue(PrefetchRequest {
+                tile_id,
+                priority: PrefetchPriority::Visible,
+                distance_sq: dist_sq,
+                epoch: self.queue.current_epoch,
+                estimated_bytes: bytes,
+            });
+        }
+        for &(tile_id, dist_sq, bytes) in neighbor_tiles {
+            self.queue.enqueue(PrefetchRequest {
+                tile_id,
+                priority: PrefetchPriority::NextCamera,
+                distance_sq: dist_sq,
+                epoch: self.queue.current_epoch,
+                estimated_bytes: bytes,
+            });
+        }
+    }
+
+    /// 点击未加载原子：将所属精确 tile 提升至 `CurrentRoi` 抢占队首，先加载精确 tile 再回显精确原子数据
+    pub fn focus_click_precise_atom(
+        &mut self,
+        reader: &mut molnova_core::storage::reader::MnovReader,
+        atom_id: molnova_core::atom::AtomId,
+    ) -> Result<molnova_core::storage::reader::PreciseAtom, String> {
+        let loc = reader
+            .directory()
+            .locate(atom_id)
+            .ok_or_else(|| format!("AtomId({}) out of range", atom_id.0))?;
+        let rec = reader
+            .directory()
+            .get_tile(loc.tile_id)
+            .ok_or_else(|| format!("TileId({}) missing", loc.tile_id.0))?;
+
+        self.queue
+            .request_focus_tile(rec.tile_id.0 as u64, rec.byte_len as usize);
+
+        // 立即调度队首高优先级批次，确保 CurrentRoi 精确 tile 优先于普通背景预取被加载
+        let batch = self.queue.drain_throttled_batch();
+        let focus_loaded = batch.iter().any(|r| r.tile_id == rec.tile_id.0 as u64);
+        if !focus_loaded {
+            return Err("focus tile failed to preempt prefetch queue".to_string());
+        }
+
+        let tile_key = rec.tile_id.0 as u64;
+        self.precise_cache.load(tile_key, |_| {
+            let decoded = reader.read_tile(loc.tile_id).map_err(|e| e.to_string())?;
+            let mut raw = Vec::with_capacity(decoded.positions.len() * 25);
+            for (pos, &el) in decoded.positions.iter().zip(decoded.elements.iter()) {
+                raw.extend_from_slice(&pos[0].to_le_bytes());
+                raw.extend_from_slice(&pos[1].to_le_bytes());
+                raw.extend_from_slice(&pos[2].to_le_bytes());
+                raw.push(el);
+            }
+            Ok(raw)
+        })?;
+        let _ = self.precise_cache.pin_tile(tile_key);
+
+        reader.read_precise(atom_id).map_err(|e| e.to_string())
+    }
+
+    /// 执行一帧受磁盘吞吐限速的预取调度，返回 UI 状态提示（绝不阻塞交互）
+    pub fn tick_throttled<F>(&mut self, mut loader: F) -> Result<StreamTickReport, String>
+    where
+        F: FnMut(u64) -> Result<Vec<u8>, String>,
+    {
+        use molnova_core::storage::prefetch::PrefetchStatus;
+
+        let batch = self.queue.drain_throttled_batch();
+        let mut dispatched = Vec::with_capacity(batch.len());
+        for req in batch {
+            self.precise_cache.load(req.tile_id, &mut loader)?;
+            dispatched.push(req.tile_id);
+        }
+
+        let status = self.queue.status();
+        let ui_notice = match status {
+            PrefetchStatus::LoadingFineData => Some(status.label_zh()),
+            PrefetchStatus::Ready => None,
+        };
+        Ok(StreamTickReport {
+            dispatched_tile_ids: dispatched,
+            remaining_pending: self.queue.len(),
+            status,
+            ui_notice,
+        })
+    }
+}
+
+#[cfg(test)]
+mod p4_08_tests {
+    use super::*;
+    use molnova_core::atom::AtomId;
+    use molnova_core::storage::prefetch::{PrefetchPriority, PrefetchRequest, PrefetchStatus};
+    use molnova_core::storage::reader::MnovReader;
+    use molnova_core::storage::writer::{MnovWriter, MnovWriterOptions};
+
+    #[test]
+    fn verify_p4_08_rapid_50_zooms_bounded_dedup_and_click_unloaded_atom_loads_precise_first() {
+        // 1. 模拟快速缩放 50 次（每次注入 80 visible + 80 neighbor = 8000 请求），排队严格受限且去重取消生效
+        let max_pending = 64usize;
+        let mut streamer = DynamicFocusStreamer::new(max_pending, 256 * 1024, 8 * 1024 * 1024);
+
+        for zoom_step in 0..50u64 {
+            let base = zoom_step * 20;
+            let visible: Vec<(u64, f32, usize)> = (0..80)
+                .map(|i| (base + i, (i as f32) * 1.5, 32 * 1024))
+                .collect();
+            let neighbors: Vec<(u64, f32, usize)> = (40..120)
+                .map(|i| (base + i, 500.0 + (i as f32), 32 * 1024))
+                .collect();
+            streamer.on_camera_motion(&visible, &neighbors);
+
+            assert!(
+                streamer.queue.len() <= max_pending,
+                "zoom step {zoom_step}: queue length {} exceeded bound {max_pending}",
+                streamer.queue.len()
+            );
+        }
+        assert!(
+            streamer.queue.deduplicated_count > 0,
+            "overlapping visible/neighbor tiles must be deduplicated"
+        );
+        assert!(
+            streamer.queue.cancelled_stale_count > 0,
+            "stale camera requests from earlier zoom steps must be cancelled"
+        );
+        assert_eq!(streamer.queue.status(), PrefetchStatus::LoadingFineData);
+
+        // 2. 点击未加载的精确原子：从真实流式 .mnov 缓存抢占队首加载其精确 tile 并回显精确坐标
+        let tmp_mnov = std::env::temp_dir().join("molnova_verify_p4_08_focus.mnov");
+        let _ = std::fs::remove_file(&tmp_mnov);
+        {
+            let mut w = MnovWriter::create(
+                &tmp_mnov,
+                MnovWriterOptions {
+                    max_batch_atoms: 100,
+                    max_file_bytes: None,
+                    source_sha256: None,
+                },
+            )
+            .unwrap();
+            for tile in 0..10u32 {
+                let mut pos = Vec::with_capacity(100);
+                let mut el = Vec::with_capacity(100);
+                for local in 0..100u32 {
+                    let gid = tile * 100 + local;
+                    pos.push([gid as f64 * 0.5, -1.25 * (tile as f64), local as f64]);
+                    el.push(((gid % 8) + 1) as u8);
+                }
+                w.write_batch(&pos, &el).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let mut reader = MnovReader::open(&tmp_mnov).unwrap();
+        // 预先在队列中塞满低优先级背景预取请求
+        let mut focus_streamer = DynamicFocusStreamer::new(32, 64 * 1024, 4 * 1024 * 1024);
+        for bg_tile in 0..32u64 {
+            focus_streamer.queue.enqueue(PrefetchRequest {
+                tile_id: 1000 + bg_tile,
+                priority: PrefetchPriority::NextCamera,
+                distance_sq: 100.0 + bg_tile as f32,
+                epoch: 0,
+                estimated_bytes: 32 * 1024,
+            });
+        }
+        // 目标原子 842 属于 tile 8，尚未加载进 precise_cache
+        assert!(!focus_streamer.precise_cache.contains(8));
+        let precise = focus_streamer
+            .focus_click_precise_atom(&mut reader, AtomId(842))
+            .expect("clicking unloaded atom must load precise tile first and echo exact data");
+        assert_eq!(precise.atom_id, AtomId(842));
+        assert_eq!(precise.position, [842.0 * 0.5, -1.25 * 8.0, 42.0]);
+        assert_eq!(precise.element, ((842 % 8) + 1) as u8);
+        assert!(
+            focus_streamer.precise_cache.contains(8) && focus_streamer.precise_cache.is_pinned(8),
+            "focused tile 8 must now be resident and pinned in precise ROI cache"
+        );
+
+        let _ = std::fs::remove_file(&tmp_mnov);
+    }
+
+    #[test]
+    fn verify_p4_08_disk_throttle_slow_ssd_banner_and_negative_guards() {
+        // 1. 磁盘限速：每 tick 最多加载 64KiB，队列中 4 个 64KiB 块须分 4 tick 逐步消化，期间提示“精细数据加载中”
+        let mut streamer = DynamicFocusStreamer::new(16, 64 * 1024, 4 * 1024 * 1024);
+        for tid in 0..4u64 {
+            streamer.queue.enqueue(PrefetchRequest {
+                tile_id: tid,
+                priority: PrefetchPriority::Visible,
+                distance_sq: tid as f32,
+                epoch: 0,
+                estimated_bytes: 64 * 1024,
+            });
+        }
+
+        let r1 = streamer
+            .tick_throttled(|_| Ok(vec![1u8; 64 * 1024]))
+            .unwrap();
+        assert_eq!(r1.dispatched_tile_ids, vec![0]);
+        assert_eq!(r1.remaining_pending, 3);
+        assert_eq!(r1.status, PrefetchStatus::LoadingFineData);
+        assert_eq!(r1.ui_notice, Some("精细数据加载中"));
+
+        // 2. 边界：同 tile 重复入队较低优先级绝不降级已有 CurrentRoi 优先级
+        streamer.queue.request_focus_tile(3, 64 * 1024);
+        streamer.queue.enqueue(PrefetchRequest {
+            tile_id: 3,
+            priority: PrefetchPriority::NextCamera,
+            distance_sq: 9999.0,
+            epoch: 0,
+            estimated_bytes: 64 * 1024,
+        });
+        // 下一 tick 必须优先调度被提升到 CurrentRoi 的 tile 3
+        let r2 = streamer
+            .tick_throttled(|_| Ok(vec![2u8; 64 * 1024]))
+            .unwrap();
+        assert_eq!(r2.dispatched_tile_ids, vec![3]);
+
+        // 排空剩余 2 块后恢复 Ready
+        let _ = streamer
+            .tick_throttled(|_| Ok(vec![3u8; 64 * 1024]))
+            .unwrap();
+        let r4 = streamer
+            .tick_throttled(|_| Ok(vec![4u8; 64 * 1024]))
+            .unwrap();
+        assert_eq!(r4.remaining_pending, 0);
+        assert_eq!(r4.status, PrefetchStatus::Ready);
+        assert_eq!(r4.ui_notice, None);
+
+        // 3. 反例：0 容量/0 限速安全钳位，以及点击越界 AtomId 优雅返回 Err
+        let mut clamped = DynamicFocusStreamer::new(0, 0, 0);
+        assert_eq!(clamped.queue.max_pending, 1);
+        assert_eq!(clamped.queue.max_bytes_per_tick, 1);
+        let empty_path = std::env::temp_dir().join("molnova_verify_p4_08_empty.mnov");
+        MnovWriter::create(&empty_path, MnovWriterOptions::default())
+            .unwrap()
+            .finalize()
+            .unwrap();
+        let mut empty_reader = MnovReader::open(&empty_path).unwrap();
+        assert!(
+            clamped
+                .focus_click_precise_atom(&mut empty_reader, AtomId(0))
+                .is_err()
+        );
+        let _ = std::fs::remove_file(&empty_path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
