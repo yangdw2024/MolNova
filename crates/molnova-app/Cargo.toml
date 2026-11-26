@@ -224,6 +224,10 @@ path = "../../tests/workspace/verify_p2_09.rs"
 name = "verify_p2_10"
 path = "../../tests/workspace/verify_p2_10.rs"
 
+[[test]]
+name = "verify_p3"
+path = "../../tests/workspace/verify_p3.rs"
+
 
 
 

@@ -5,6 +5,9 @@
 //! - `AppState::on_load_result`
 //! - `AppState::cancel_load`
 
+use crate::commands::{
+    ActivityLogEntry, AppStateKind, Command, CommandDispatcher, CommandOutcome, UndoableAction,
+};
 use crate::load_job::{LoadJob, LoadJobPoll};
 use crate::panels::inspector::InspectorPanel;
 use crate::panels::measurement::MeasurementPanel;
@@ -76,6 +79,8 @@ pub struct AppState {
     pub secondary_structure: Option<molnova_science::SecondaryStructureReport>,
     pub ssao_enabled: bool,
     pub osc_panel: crate::panels::OscPanel,
+    pub commands: CommandDispatcher,
+    pub load_generation: u64,
 }
 
 impl Default for AppState {
@@ -110,7 +115,271 @@ impl AppState {
             secondary_structure: None,
             ssao_enabled: false,
             osc_panel: crate::panels::OscPanel::new(),
+            commands: CommandDispatcher::new(),
+            load_generation: 0,
         }
+    }
+
+    /// 返回当前强类型应用生命周期状态（NoFile / Loading / Ready / Error）
+    pub fn lifecycle_state(&self) -> AppStateKind {
+        AppStateKind::from(&self.load_status)
+    }
+
+    /// 获取活动日志只读视图
+    pub fn activity_log(&self) -> &[ActivityLogEntry] {
+        &self.commands.activity_log
+    }
+
+    /// 将命令入队，供主循环或测试统一批处理
+    pub fn enqueue_command(&mut self, cmd: Command) {
+        self.commands.enqueue(cmd);
+    }
+
+    /// 清空并按序执行队列中全部待处理命令
+    pub fn drain_commands(&mut self) -> Vec<CommandOutcome> {
+        let mut outcomes = Vec::new();
+        while let Some(cmd) = self.commands.pop_pending() {
+            outcomes.push(self.dispatch(cmd));
+        }
+        outcomes
+    }
+
+    /// 关闭当前场景并彻底清理一切残余状态，安全返回 NoFile
+    pub fn close_scene(&mut self) {
+        if let Some(job) = self.active_job.take() {
+            job.cancel();
+        }
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.active_scene = None;
+        self.selected_atom = None;
+        self.selection.clear();
+        self.measurement_panel.pending_atoms.clear();
+        self.measurement_panel.records.clear();
+        self.measurement_panel.last_error = None;
+        self.trajectory = None;
+        self.secondary_structure = None;
+        self.error_dialog = None;
+        self.load_status = LoadStatus::Empty;
+        self.pending_upload = true;
+    }
+
+    /// 统一命令分发入口（所有菜单/工具栏/快捷键/视图状态变更经此驱动并记入活动日志）
+    pub fn dispatch(&mut self, cmd: Command) -> CommandOutcome {
+        let state_before = self.lifecycle_state();
+        let (command_name, applied, detail) = match cmd {
+            Command::OpenFile(path) => {
+                // 在测量模式打开新文件时先重置正在点选的未完成测量缓冲，防止旧原子 ID 串扰
+                self.measurement_panel.pending_atoms.clear();
+                self.measurement_panel.last_error = None;
+                let desc = format!("open {}", path.display());
+                self.open_file(&path);
+                ("OpenFile", true, desc)
+            }
+            Command::CancelLoad => {
+                let was_loading = matches!(self.load_status, LoadStatus::Loading { .. });
+                self.cancel_load();
+                (
+                    "CancelLoad",
+                    was_loading,
+                    if was_loading {
+                        "cancelled active load job".to_string()
+                    } else {
+                        "no active load job".to_string()
+                    },
+                )
+            }
+            Command::CloseScene => {
+                let had_scene = self.active_scene.is_some() || self.active_job.is_some();
+                self.close_scene();
+                (
+                    "CloseScene",
+                    had_scene,
+                    "closed scene to NoFile".to_string(),
+                )
+            }
+            Command::ResetView => {
+                let before = self.camera.clone();
+                let after = Camera::new();
+                self.camera = after.clone();
+                self.commands
+                    .push_undoable(UndoableAction::CameraChanged { before, after });
+                ("ResetView", true, "reset camera to default".to_string())
+            }
+            Command::FitBounds => {
+                if let Some(mol) = &self.active_scene
+                    && let Some((min_b, max_b)) = mol.bounding_box()
+                {
+                    let before = self.camera.clone();
+                    self.camera.fit_bounds(
+                        [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32],
+                        [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32],
+                    );
+                    let after = self.camera.clone();
+                    self.commands
+                        .push_undoable(UndoableAction::CameraChanged { before, after });
+                    (
+                        "FitBounds",
+                        true,
+                        "fitted camera to molecule bounds".to_string(),
+                    )
+                } else {
+                    (
+                        "FitBounds",
+                        false,
+                        "no molecule loaded for FitBounds".to_string(),
+                    )
+                }
+            }
+            Command::SetDisplayMode(mode) => {
+                let before = self.display_mode;
+                if before != mode {
+                    self.display_mode = mode;
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::DisplayModeChanged {
+                            before,
+                            after: mode,
+                        });
+                    ("SetDisplayMode", true, format!("{before:?} -> {mode:?}"))
+                } else {
+                    ("SetDisplayMode", false, format!("already {mode:?}"))
+                }
+            }
+            Command::SelectAtom(atom_id) => {
+                let before = self.selection.clone();
+                if self.select_atom(atom_id).is_some() {
+                    let after = self.selection.clone();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::SelectionChanged { before, after });
+                    ("SelectAtom", true, format!("selected atom {atom_id}"))
+                } else {
+                    (
+                        "SelectAtom",
+                        false,
+                        format!("invalid atom {atom_id} or no scene"),
+                    )
+                }
+            }
+            Command::ClearSelection => {
+                let had_any = !self.selection.is_empty() || self.selected_atom.is_some();
+                if had_any {
+                    let before = self.selection.clone();
+                    self.clear_selection();
+                    let after = self.selection.clone();
+                    self.pending_upload = true;
+                    self.commands
+                        .push_undoable(UndoableAction::SelectionChanged { before, after });
+                }
+                ("ClearSelection", had_any, "cleared selection".to_string())
+            }
+            Command::ToggleSsao(enabled) => {
+                let before = self.ssao_enabled;
+                if before != enabled {
+                    self.ssao_enabled = enabled;
+                    self.commands.push_undoable(UndoableAction::SsaoToggled {
+                        before,
+                        after: enabled,
+                    });
+                    ("ToggleSsao", true, format!("ssao={enabled}"))
+                } else {
+                    ("ToggleSsao", false, format!("ssao unchanged ({enabled})"))
+                }
+            }
+            Command::Undo => {
+                let ok = self.undo_action();
+                (
+                    "Undo",
+                    ok,
+                    if ok {
+                        "undid last action"
+                    } else {
+                        "undo stack empty"
+                    }
+                    .to_string(),
+                )
+            }
+            Command::Redo => {
+                let ok = self.redo_action();
+                (
+                    "Redo",
+                    ok,
+                    if ok {
+                        "redid last action"
+                    } else {
+                        "redo stack empty"
+                    }
+                    .to_string(),
+                )
+            }
+        };
+
+        let state_after = self.lifecycle_state();
+        self.commands
+            .record_activity(command_name, state_before, state_after, detail.clone());
+        CommandOutcome {
+            command_name,
+            applied,
+            state_before,
+            state_after,
+            detail,
+        }
+    }
+
+    /// 撤销最近一条可撤销动作
+    pub fn undo_action(&mut self) -> bool {
+        let Some(action) = self.commands.undo_stack.pop() else {
+            return false;
+        };
+        match &action {
+            UndoableAction::DisplayModeChanged { before, .. } => {
+                self.display_mode = *before;
+                self.pending_upload = true;
+            }
+            UndoableAction::SelectionChanged { before, .. } => {
+                self.selection = before.clone();
+                if self.selection.is_empty() {
+                    self.selected_atom = None;
+                }
+                self.pending_upload = true;
+            }
+            UndoableAction::CameraChanged { before, .. } => {
+                self.camera = before.clone();
+            }
+            UndoableAction::SsaoToggled { before, .. } => {
+                self.ssao_enabled = *before;
+            }
+        }
+        self.commands.redo_stack.push(action);
+        true
+    }
+
+    /// 重做最近一条被撤销的动作
+    pub fn redo_action(&mut self) -> bool {
+        let Some(action) = self.commands.redo_stack.pop() else {
+            return false;
+        };
+        match &action {
+            UndoableAction::DisplayModeChanged { after, .. } => {
+                self.display_mode = *after;
+                self.pending_upload = true;
+            }
+            UndoableAction::SelectionChanged { after, .. } => {
+                self.selection = after.clone();
+                if self.selection.is_empty() {
+                    self.selected_atom = None;
+                }
+                self.pending_upload = true;
+            }
+            UndoableAction::CameraChanged { after, .. } => {
+                self.camera = after.clone();
+            }
+            UndoableAction::SsaoToggled { after, .. } => {
+                self.ssao_enabled = *after;
+            }
+        }
+        self.commands.undo_stack.push(action);
+        true
     }
 
     /// 附加轨迹数据
@@ -201,6 +470,10 @@ impl AppState {
         if let Some(old) = self.active_job.take() {
             old.cancel();
         }
+        // 在测量模式打开新文件时清空未完成的测量采样点
+        self.measurement_panel.pending_atoms.clear();
+        self.measurement_panel.last_error = None;
+        self.load_generation = self.load_generation.wrapping_add(1);
 
         self.load_status = LoadStatus::Loading {
             loaded_atoms: 0,
@@ -210,16 +483,44 @@ impl AppState {
         self.active_job = Some(LoadJob::start(path_buf));
     }
 
-    /// 取消当前后台加载任务，保留上一个有效场景
+    /// 取消当前后台加载任务，递增代次以阻止取消/完成竞态；若无有效场景则彻底回到 NoFile 无残留
     pub fn cancel_load(&mut self) {
         if let Some(job) = self.active_job.take() {
             job.cancel();
         }
-        self.load_status = if self.active_scene.is_some() {
-            LoadStatus::Ready
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.error_dialog = None;
+        if self.active_scene.is_some() {
+            self.load_status = LoadStatus::Ready;
         } else {
-            LoadStatus::Empty
-        };
+            self.selected_atom = None;
+            self.selection.clear();
+            self.measurement_panel.pending_atoms.clear();
+            self.trajectory = None;
+            self.secondary_structure = None;
+            self.load_status = LoadStatus::Empty;
+        }
+    }
+
+    /// 带代次校验的加载结果提交（防止取消后旧后台线程晚到完成造成的竞态污染）
+    pub fn on_load_result_for_generation(
+        &mut self,
+        generation: u64,
+        result: Result<Molecule, String>,
+    ) -> bool {
+        if generation != self.load_generation {
+            self.commands.record_activity(
+                "StaleLoadIgnored",
+                self.lifecycle_state(),
+                self.lifecycle_state(),
+                format!(
+                    "ignored stale load generation {generation} != {}",
+                    self.load_generation
+                ),
+            );
+            return false;
+        }
+        self.on_load_result(result)
     }
 
     /// 处理后台加载返回的结果（用于状态机闭环与单元测试模拟）
@@ -231,6 +532,11 @@ impl AppState {
                     let ss = molnova_science::secondary_structure::assign_secondary_structure(&mol);
                     self.secondary_structure = Some(ss);
                     self.active_scene = Some(Arc::new(mol));
+                    // 切换新分子时清除旧分子的选择与进行中的测量采样点
+                    self.selected_atom = None;
+                    self.selection.clear();
+                    self.measurement_panel.pending_atoms.clear();
+                    self.measurement_panel.last_error = None;
                     self.load_status = LoadStatus::Ready;
                     self.pending_upload = true;
                     self.error_dialog = None;

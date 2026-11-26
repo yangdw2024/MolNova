@@ -6,6 +6,7 @@
 //! 3. 输入事件优先由 egui 消费，隔离 UI 交互与 3D 相机旋转
 
 pub mod app;
+pub mod commands;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
@@ -17,6 +18,9 @@ pub mod project;
 pub mod state;
 
 pub use app::MolNovaApp;
+pub use commands::{
+    ActivityLogEntry, AppStateKind, Command, CommandDispatcher, CommandOutcome, UndoableAction,
+};
 pub use diagnostics::{AppError, DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
 pub use input::{DragMode, InputState, ViewportAction};

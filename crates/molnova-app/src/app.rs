@@ -1,5 +1,6 @@
 //! App — 应用状态与后台加载状态机
 
+pub use crate::commands::{AppStateKind, Command, CommandOutcome, UndoableAction};
 pub use crate::state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 use std::path::PathBuf;
 
@@ -17,12 +18,13 @@ impl AppState {
         egui::Panel::top("top_menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 crate::panels::render_file_menu(ui, self);
-                ui.menu_button("View", |ui| {
-                    if ui.button("Reset View").clicked() {
-                        self.camera = molnova_render::camera::Camera::new();
-                    }
-                });
                 ui.menu_button("Edit", |ui| {
+                    if ui.button("Undo").clicked() {
+                        self.dispatch(Command::Undo);
+                    }
+                    if ui.button("Redo").clicked() {
+                        self.dispatch(Command::Redo);
+                    }
                     if ui.button("Undo Selection").clicked()
                         && self.selection_panel.undo(&mut self.selection)
                     {
@@ -30,23 +32,30 @@ impl AppState {
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    if ui.button("Fit Bounds (F)").clicked()
-                        && let Some(mol) = &self.active_scene
-                        && let Some((min_b, max_b)) = mol.bounding_box()
-                    {
-                        self.camera.fit_bounds(
-                            [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32],
-                            [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32],
-                        );
+                    if ui.button("Reset View").clicked() {
+                        self.dispatch(Command::ResetView);
+                    }
+                    if ui.button("Fit Bounds (F)").clicked() {
+                        self.dispatch(Command::FitBounds);
+                    }
+                    if ui.button("Close Scene").clicked() {
+                        self.dispatch(Command::CloseScene);
                     }
                 });
                 ui.menu_button("Representation", |ui| {
-                    let _ = ui.button("Ball & Stick / VDW / Line / Points");
+                    if ui.button("Ball & Stick").clicked() {
+                        self.dispatch(Command::SetDisplayMode(DisplayMode::BallAndStick));
+                    }
+                    if ui.button("Van der Waals").clicked() {
+                        self.dispatch(Command::SetDisplayMode(DisplayMode::Vdw));
+                    }
+                    if ui.button("Wireframe / Line").clicked() {
+                        self.dispatch(Command::SetDisplayMode(DisplayMode::Wireframe));
+                    }
                 });
                 ui.menu_button("Selection", |ui| {
                     if ui.button("Clear Selection").clicked() {
-                        self.clear_selection();
-                        self.pending_upload = true;
+                        self.dispatch(Command::ClearSelection);
                     }
                 });
                 ui.menu_button("Measure", |ui| {
@@ -85,6 +94,33 @@ impl AppState {
                 ui.menu_button("Help", |ui| {
                     let _ = ui.button("About MolNova");
                 });
+            });
+        });
+
+        // 顶部快捷工具栏（统一经 Command 分发）
+        egui::Panel::top("top_toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Reset").clicked() {
+                    self.dispatch(Command::ResetView);
+                }
+                if ui.button("Fit").clicked() {
+                    self.dispatch(Command::FitBounds);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(self.commands.can_undo(), egui::Button::new("Undo"))
+                    .clicked()
+                {
+                    self.dispatch(Command::Undo);
+                }
+                if ui
+                    .add_enabled(self.commands.can_redo(), egui::Button::new("Redo"))
+                    .clicked()
+                {
+                    self.dispatch(Command::Redo);
+                }
+                ui.separator();
+                ui.label(format!("State: {:?}", self.lifecycle_state()));
             });
         });
 
