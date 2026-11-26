@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p3_03_overwrite_confirm_atomic_save_and_large_file_cache_prompt ... ok
+test verify_p3_03_missing_recent_clearable_error_and_retry ... ok
+test verify_p3_03_unicode_chinese_space_path_open_and_restart_restore ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.04s
+

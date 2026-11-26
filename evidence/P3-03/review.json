@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-03",
+  "test_selector": "verify_p3_03",
+  "code_commit": "1c72fe097da7f47f0c4c4578b8c853ff77260452",
+  "checks": [
+    {
+      "name": "verify_p3_03 Unicode/space recent restore, clearable missing error, atomic save, and 100M cache prompt",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
