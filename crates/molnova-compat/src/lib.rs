@@ -34,7 +34,10 @@ pub use lammps::{LammpsTrajectory, read_lammpstrj};
 pub use mol_sdf::{parse_mol, parse_mol_sdf};
 pub use mol2::parse_mol2;
 pub use mrc::{parse_mrc, write_mrc};
-pub use registry::{FormatCapability, FormatRegistry, SupportedFormat};
+pub use registry::{
+    FormatCapability, FormatDescriptor, FormatId, FormatRegistry, FormatSupportStatus, ImportError,
+    SupportedFormat, feed_molecule_to_sink, import_to_atom_batch_sink,
+};
 pub use selection_dsl::{
     Axis, CompOp, SelectionAst, SelectionError, evaluate_selection, parse_selection_expr,
 };

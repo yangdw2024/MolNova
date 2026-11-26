@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 molnova-core = { path = "../molnova-core" }
+molnova-io = { path = "../molnova-io" }
 molnova-science = { path = "../molnova-science" }
 thiserror.workspace = true
 serde.workspace = true

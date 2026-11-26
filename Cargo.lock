@@ -1392,6 +1392,7 @@ dependencies = [
  "egui",
  "molnova-app",
  "molnova-core",
+ "molnova-io",
  "molnova-render",
  "molnova-science",
  "serde",

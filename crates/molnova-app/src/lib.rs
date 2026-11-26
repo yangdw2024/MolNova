@@ -10,6 +10,7 @@ pub mod commands;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
+pub mod file_menu;
 pub mod i18n;
 pub mod input;
 pub mod load_job;
