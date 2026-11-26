@@ -478,3 +478,193 @@ fn verify_p3_03_overwrite_confirm_atomic_save_and_large_file_cache_prompt() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+// ============================================================================
+// P3-04 · 相机输入映射与工具优先级
+// ============================================================================
+
+#[test]
+fn verify_p3_04_mouse_orbit_pan_zoom_space_hand_and_shift_right_pan() {
+    use molnova_app::events::InputRouter;
+    use molnova_app::input::{DragMode, ToolMode, normalize_scroll_delta};
+    use molnova_render::camera::Camera;
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{MouseButton, MouseScrollDelta};
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut router = InputRouter::new();
+    let mut cam = Camera::new();
+
+    // 1. 左拖 orbit
+    let eye0 = cam.eye;
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, true, Some((100.0, 100.0)));
+    let _ = router.handle_pointer_move((100.0, 100.0), false, &mut cam);
+    let mode_orbit = router.handle_pointer_move((140.0, 120.0), false, &mut cam);
+    assert_eq!(mode_orbit, DragMode::Orbit);
+    assert_ne!(cam.eye, eye0);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, false, Some((140.0, 120.0)));
+
+    // 2. 中拖 pan
+    let target0 = cam.target;
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Middle, true, Some((200.0, 200.0)));
+    let _ = router.handle_pointer_move((200.0, 200.0), false, &mut cam);
+    let mode_pan = router.handle_pointer_move((230.0, 210.0), false, &mut cam);
+    assert_eq!(mode_pan, DragMode::Pan);
+    assert_ne!(cam.target, target0);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Middle, false, Some((230.0, 210.0)));
+
+    // 3. 右拖 zoom，以及可配置的 Shift+右拖 pan（无中键替代）
+    let dist_before_zoom = (cam.eye - cam.target).norm();
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Right, true, Some((300.0, 300.0)));
+    let _ = router.handle_pointer_move((300.0, 300.0), false, &mut cam);
+    let mode_zoom = router.handle_pointer_move((300.0, 340.0), false, &mut cam);
+    assert_eq!(mode_zoom, DragMode::Zoom);
+    assert_ne!((cam.eye - cam.target).norm(), dist_before_zoom);
+
+    router.state.shift_pressed = true;
+    assert_eq!(router.state.current_drag_mode(), DragMode::Pan);
+    router.state.shift_right_pan_enabled = false;
+    assert_eq!(router.state.current_drag_mode(), DragMode::Zoom);
+    router.state.shift_pressed = false;
+    router.state.shift_right_pan_enabled = true;
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Right, false, Some((300.0, 340.0)));
+
+    // 4. Space 临时手型平移，松开恢复原工具模式
+    router.state.set_tool_mode(ToolMode::Pick);
+    router.handle_key_press(&Key::Named(NamedKey::Space), true, false, &mut cam);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, true, Some((50.0, 50.0)));
+    assert_eq!(router.state.current_drag_mode(), DragMode::Pan);
+    router.handle_key_press(&Key::Named(NamedKey::Space), false, false, &mut cam);
+    assert_eq!(router.state.tool_mode, ToolMode::Pick);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, false, Some((50.0, 50.0)));
+
+    // 5. 高 DPI 坐标与触控板/滚轮统一缩放
+    router.state.set_dpi_scale(2.0);
+    assert_eq!(
+        router.state.normalize_physical_pos((200.0, 400.0)),
+        (100.0, 200.0)
+    );
+    let line_d = normalize_scroll_delta(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0);
+    let touch_d = normalize_scroll_delta(
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 48.0)),
+        2.0,
+    );
+    assert!((line_d - touch_d).abs() < 1e-5);
+}
+
+#[test]
+fn verify_p3_04_rapid_r_p_toggle_no_false_box_select_and_focus_isolation() {
+    use molnova_app::events::InputRouter;
+    use molnova_app::input::{DragMode, ToolMode, ViewportAction};
+    use molnova_render::camera::Camera;
+    use winit::event::MouseButton;
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut router = InputRouter::new();
+    let mut cam = Camera::new();
+
+    // 1. 匹配旧版 R / T / S / P / = / F11 快捷键
+    assert_eq!(
+        router.handle_key_press(&Key::Character("r".into()), true, false, &mut cam),
+        ViewportAction::ToolRotate
+    );
+    assert_eq!(router.state.tool_mode, ToolMode::Rotate);
+    assert_eq!(
+        router.handle_key_press(&Key::Character("t".into()), true, false, &mut cam),
+        ViewportAction::ToolTranslate
+    );
+    assert_eq!(router.state.tool_mode, ToolMode::Translate);
+    assert_eq!(
+        router.handle_key_press(&Key::Character("s".into()), true, false, &mut cam),
+        ViewportAction::ToolScale
+    );
+    assert_eq!(router.state.tool_mode, ToolMode::Scale);
+    assert_eq!(
+        router.handle_key_press(&Key::Character("p".into()), true, false, &mut cam),
+        ViewportAction::ToolPick
+    );
+    assert_eq!(router.state.tool_mode, ToolMode::Pick);
+    assert_eq!(
+        router.handle_key_press(&Key::Character("=".into()), true, false, &mut cam),
+        ViewportAction::ResetView
+    );
+    assert_eq!(
+        router.handle_key_press(&Key::Named(NamedKey::F11), true, false, &mut cam),
+        ViewportAction::ToggleFullscreen
+    );
+    assert!(router.fullscreen_requested);
+
+    // 2. 核心验收：反复切换 R/P 不误触框选，且 Pick 模式优先点选
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, true, Some((100.0, 100.0)));
+    for _ in 0..30 {
+        router.handle_key_press(&Key::Character("r".into()), true, false, &mut cam);
+        router.handle_key_press(&Key::Character("p".into()), true, false, &mut cam);
+        let _ = router.handle_pointer_move((180.0, 180.0), false, &mut cam);
+        assert!(
+            !router.state.box_select_active,
+            "Rapid R/P toggle must NEVER falsely activate box selection"
+        );
+        assert!(router.state.box_select_rect.is_none());
+    }
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, false, Some((180.0, 180.0)));
+
+    // Pick 模式下轻点（移动 < 4px）优先识别为单点拾取而非框选
+    router.state.set_tool_mode(ToolMode::Pick);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, true, Some((250.0, 250.0)));
+    let _ = router.handle_pointer_move((251.0, 251.0), false, &mut cam);
+    assert!(!router.state.box_select_active);
+    let click = router
+        .state
+        .on_mouse_button_at(MouseButton::Left, false, Some((251.0, 251.0)));
+    assert!(click.is_some(), "Pick mode must prioritize click selection");
+
+    // 3. 反例/安全隔离：文字输入聚焦时不执行任何视图快捷键；鼠标在 egui 面板上时不触发场景交互
+    let cam_before = cam.clone();
+    for key in [
+        Key::Character("r".into()),
+        Key::Character("t".into()),
+        Key::Character("s".into()),
+        Key::Character("p".into()),
+        Key::Character("=".into()),
+        Key::Character("f".into()),
+        Key::Named(NamedKey::F11),
+    ] {
+        let act = router.handle_key_press(&key, true, true, &mut cam);
+        assert_eq!(
+            act,
+            ViewportAction::None,
+            "Shortcut {key:?} must be ignored while text input is focused"
+        );
+    }
+    assert_eq!(cam.eye, cam_before.eye);
+
+    router.state.set_tool_mode(ToolMode::Rotate);
+    router
+        .state
+        .on_mouse_button_at(MouseButton::Left, true, Some((10.0, 10.0)));
+    let panel_drag = router.handle_pointer_move((90.0, 90.0), true, &mut cam);
+    assert_eq!(panel_drag, DragMode::None);
+    assert_eq!(cam.eye, cam_before.eye);
+}

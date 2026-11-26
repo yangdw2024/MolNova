@@ -26,7 +26,7 @@ pub use commands::{
 pub use diagnostics::{AppError, DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
 pub use i18n::{CjkFontReport, I18n, I18nCatalog, Locale, install_cjk_fallback_fonts, tr};
-pub use input::{DragMode, InputState, ViewportAction};
+pub use input::{DragMode, InputState, ToolMode, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
 pub use recent::{
     LargeFileCachePrompt, RecentFileEntry, RecentFilesStore, SaveOutcome, atomic_save_bytes,
