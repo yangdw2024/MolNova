@@ -6,10 +6,30 @@ use crate::error::{CoreError, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtomId(pub u32);
 
+/// 32 位 Tile 标识符（支持超过 65,536 个 tile，绝不做脆弱的 `(tile_id << 16)` 位拼接）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TileId(pub u32);
+
+/// 原子在可变长 Tile 中的逻辑定位（`AtomId = tile.first_atom_id + local_index`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AtomLocation {
+    pub tile_id: TileId,
+    pub local_index: u32,
+}
+
 impl AtomId {
     /// 由 0-based 索引安全构造 `AtomId`，溢出 `u32::MAX` 返回 `Err`
     pub fn from_index(idx: usize) -> Result<Self> {
         let id = u32::try_from(idx).map_err(|_| CoreError::IndexOutOfBounds(idx as u64))?;
+        Ok(Self(id))
+    }
+
+    /// 按 P4-03 契约 `AtomId = tile.first_atom_id + local_index` 安全构造（带溢出检查）
+    pub fn from_tile_local(first_atom_id: u64, local_index: u32) -> Result<Self> {
+        let global = first_atom_id
+            .checked_add(local_index as u64)
+            .ok_or(CoreError::IndexOutOfBounds(u64::MAX))?;
+        let id = u32::try_from(global).map_err(|_| CoreError::IndexOutOfBounds(global))?;
         Ok(Self(id))
     }
 
