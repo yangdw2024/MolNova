@@ -20,6 +20,7 @@ pub mod lammps;
 pub mod mol2;
 pub mod mol_sdf;
 pub mod mrc;
+pub mod phi;
 pub mod pqr;
 pub mod psf;
 pub mod registry;
@@ -27,6 +28,7 @@ pub mod selection_dsl;
 pub mod trr;
 pub mod vasp;
 pub mod xdatcar;
+pub mod xsf;
 pub mod xyz;
 
 pub use cube::{
@@ -40,7 +42,8 @@ pub use mol_sdf::{
     SdfRecordPolicy, parse_mol, parse_mol_sdf, parse_mol_sdf_to_sink, parse_sdf_with_policy,
 };
 pub use mol2::{Mol2BondOrder, Mol2Data, parse_mol2, parse_mol2_detailed};
-pub use mrc::{parse_mrc, write_mrc};
+pub use mrc::{MrcData, parse_mrc, parse_mrc_detailed, write_mrc, write_mrc_with_options};
+pub use phi::{PhiData, PhiVariant, parse_phi, write_delphi_phi};
 pub use pqr::{PqrData, parse_pqr};
 pub use psf::{
     PsfAtomRecord, PsfTopology, apply_psf_topology_to_structure, load_psf_standalone,
@@ -61,6 +64,7 @@ pub use vasp::{
     unit_cell_from_lattice_angstrom,
 };
 pub use xdatcar::{XdatcarTrajectory, read_xdatcar};
+pub use xsf::{XsfData, parse_xsf};
 pub use xyz::{XyzFramePolicy, parse_xyz, parse_xyz_frames, parse_xyz_to_sink};
 
 /// Unified volumetric grid reader for CUBE, OpenDX, and CCP4/MRC

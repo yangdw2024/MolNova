@@ -44,6 +44,8 @@ pub enum SupportedFormat {
     Cube,
     Dx,
     Mrc,
+    Phi,
+    Xsf,
     Unknown,
 }
 
@@ -69,6 +71,8 @@ impl SupportedFormat {
             Self::Cube => "CUBE (Gaussian Volumetric Cube)",
             Self::Dx => "OpenDX (Electrostatic Scalar Field)",
             Self::Mrc => "MRC/CCP4 (Cryo-EM Density Map)",
+            Self::Phi => "PHI (DelPhi/GRASP Electrostatic Potential)",
+            Self::Xsf => "XSF/AXSF (XCrySDen Structure & 3D Datagrid)",
             Self::Unknown => "Unknown Format",
         }
     }
@@ -145,6 +149,8 @@ impl FormatRegistry {
             (SupportedFormat::Cube, &["cube"][..]),
             (SupportedFormat::Dx, &["dx"][..]),
             (SupportedFormat::Mrc, &["mrc", "ccp4", "map"][..]),
+            (SupportedFormat::Phi, &["phi"][..]),
+            (SupportedFormat::Xsf, &["xsf", "axsf"][..]),
         ];
         all.into_iter()
             .map(|(id, extensions)| FormatDescriptor {
@@ -386,6 +392,8 @@ impl FormatRegistry {
                 "cube" => SupportedFormat::Cube,
                 "dx" => SupportedFormat::Dx,
                 "mrc" | "ccp4" | "map" => SupportedFormat::Mrc,
+                "phi" => SupportedFormat::Phi,
+                "xsf" | "axsf" => SupportedFormat::Xsf,
                 _ => SupportedFormat::Unknown,
             }
         } else {
@@ -469,12 +477,19 @@ impl FormatRegistry {
                 can_read_charges: true,
                 can_read_multiple_frames: false,
             },
-            SupportedFormat::Dx | SupportedFormat::Mrc => FormatCapability {
+            SupportedFormat::Dx | SupportedFormat::Mrc | SupportedFormat::Phi => FormatCapability {
                 can_read_atoms: false,
                 can_read_bonds: false,
                 can_read_cell: true,
                 can_read_charges: false,
                 can_read_multiple_frames: false,
+            },
+            SupportedFormat::Xsf => FormatCapability {
+                can_read_atoms: true,
+                can_read_bonds: false,
+                can_read_cell: true,
+                can_read_charges: false,
+                can_read_multiple_frames: true,
             },
             SupportedFormat::Unknown => FormatCapability {
                 can_read_atoms: false,
