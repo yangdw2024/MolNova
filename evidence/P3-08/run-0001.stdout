@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p3_08_measure_f64_oracle_validation_errors_csv_and_project_restore ... ok
+test verify_p3_08_overlay_wgsl_gpu_validation_and_camera_tracking ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.98s
+

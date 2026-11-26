@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-08",
+  "test_selector": "verify_p3_08",
+  "code_commit": "89f2e0a513dccb002c14763a77923dcaed4c8beb",
+  "checks": [
+    {
+      "name": "verify_p3_08 overlay.wgsl GPU validation, f64 oracle accuracy, error guards, and camera tracking",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
