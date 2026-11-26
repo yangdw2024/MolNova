@@ -1,14 +1,17 @@
-//! Secondary Structure Assignment (F6-02)
+//! Secondary Structure Assignment (F6-02 / P5-06)
 //!
-//! 蛋白二级结构智能识别与标注：
-//! 1. 严格基于主链原子 (CA, C, N, O) 拓扑与骨架距离/伪二面角几何启发式分配
-//! 2. 支持 Alpha-Helix (H), Beta-Sheet (E), Coil/Loop (C)
-//! 3. 链断裂检测：CA-CA 间距 > 5.0 Å 自动断开，防止跨断点插值与穿模
-//! 4. 边界处理：非蛋白分子（如 OSC 有机给受体、溶剂、小分子）严格识别为非蛋白，不虚构二级结构
+//! 蛋白二级结构识别与标注：
+//! 1. 优先读取 PDB `HELIX` / `SHEET` 注释记录作为明确元数据 (`PdbHeaderRecord`, confidence = 1.0)
+//! 2. 缺失 PDB 注释时复用 phi/psi 二面角、骨架氢键与 CA 几何启发式分配 (`PhiPsiHbondHeuristic`)
+//!    注意：本模块不是精确 DSSP，严禁将启发式或 PDB 头部注释冒充为 DSSP (`is_dssp = false`)
+//! 3. 缺失主链原子 (N / CA / C 任一缺失) 的氨基酸残基显式标为 `Unknown`，绝不强行归为 Helix
+//! 4. 链断裂检测：CA-CA 间距 > 5.0 Å 或缺失 CA 自动断开，防止跨断点插值与穿模
+//! 5. 非蛋白分子（如 OSC 有机给受体、溶剂、小分子）严格识别为非蛋白 (`has_protein = false`)
 
 use molnova_core::molecule::Molecule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// 二级结构类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,6 +22,8 @@ pub enum SecondaryStructureType {
     Sheet,
     /// 无规则卷曲 / 环状连接区 (Coil / Loop / Turn)
     Coil,
+    /// 主链 N/CA/C 不完整或几何信息不足，无法判定二级结构
+    Unknown,
     /// 非蛋白或未分配
     None,
 }
@@ -29,6 +34,7 @@ impl SecondaryStructureType {
             Self::Helix => "Helix",
             Self::Sheet => "Sheet",
             Self::Coil => "Coil",
+            Self::Unknown => "Unknown",
             Self::None => "None",
         }
     }
@@ -38,9 +44,95 @@ impl SecondaryStructureType {
             Self::Helix => 'H',
             Self::Sheet => 'E',
             Self::Coil => 'C',
+            Self::Unknown => '?',
             Self::None => '-',
         }
     }
+}
+
+/// 二级结构分配方法来源（明确区分 PDB 记录与启发式，绝不冒充 DSSP）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SecondaryStructureMethod {
+    /// 来自 PDB 文件 `HELIX` / `SHEET` 显式注释记录
+    PdbHeaderRecord,
+    /// 基于主链 phi/psi、氢键能量与 CA 几何的启发式判定（非 DSSP）
+    PhiPsiHbondHeuristic,
+    /// 缺失主链 N/CA/C 原子，无法判定
+    IncompleteBackbone,
+    /// 非蛋白或空结构
+    None,
+}
+
+impl SecondaryStructureMethod {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PdbHeaderRecord => "pdb_helix_sheet_record",
+            Self::PhiPsiHbondHeuristic => "phi_psi_hbond_heuristic",
+            Self::IncompleteBackbone => "incomplete_backbone_unknown",
+            Self::None => "none",
+        }
+    }
+}
+
+/// 从 PDB `HELIX` / `SHEET` 头部解析得到的显式二级结构区间注释
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdbSecondaryStructureAnnotation {
+    pub chain_id: String,
+    pub start_seq: i32,
+    pub end_seq: i32,
+    pub sec_type: SecondaryStructureType,
+}
+
+/// 从 PDB 文本中解析 `HELIX` 与 `SHEET` 记录
+pub fn parse_pdb_ss_annotations(pdb_text: &str) -> Vec<PdbSecondaryStructureAnnotation> {
+    let mut out = Vec::new();
+    for line in pdb_text.lines() {
+        let bytes = line.as_bytes();
+        if line.starts_with("HELIX ") && bytes.len() >= 37 {
+            let chain_id = (bytes[19] as char).to_string().trim().to_string();
+            let start_s = std::str::from_utf8(&bytes[21..25]).unwrap_or("").trim();
+            let end_s = std::str::from_utf8(&bytes[33..37]).unwrap_or("").trim();
+            if let (Ok(start_seq), Ok(end_seq)) = (start_s.parse::<i32>(), end_s.parse::<i32>()) {
+                let (lo, hi) = if start_seq <= end_seq {
+                    (start_seq, end_seq)
+                } else {
+                    (end_seq, start_seq)
+                };
+                out.push(PdbSecondaryStructureAnnotation {
+                    chain_id,
+                    start_seq: lo,
+                    end_seq: hi,
+                    sec_type: SecondaryStructureType::Helix,
+                });
+            }
+        } else if line.starts_with("SHEET ") && bytes.len() >= 37 {
+            let chain_id = (bytes[21] as char).to_string().trim().to_string();
+            let start_s = std::str::from_utf8(&bytes[22..26]).unwrap_or("").trim();
+            let end_s = std::str::from_utf8(&bytes[33..37]).unwrap_or("").trim();
+            if let (Ok(start_seq), Ok(end_seq)) = (start_s.parse::<i32>(), end_s.parse::<i32>()) {
+                let (lo, hi) = if start_seq <= end_seq {
+                    (start_seq, end_seq)
+                } else {
+                    (end_seq, start_seq)
+                };
+                out.push(PdbSecondaryStructureAnnotation {
+                    chain_id,
+                    start_seq: lo,
+                    end_seq: hi,
+                    sec_type: SecondaryStructureType::Sheet,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 从 PDB 文件读取 `HELIX` / `SHEET` 注释记录
+pub fn parse_pdb_ss_annotations_from_file(
+    path: &Path,
+) -> std::io::Result<Vec<PdbSecondaryStructureAnnotation>> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(parse_pdb_ss_annotations(&text))
 }
 
 /// 单个残基的二级结构与主链骨架信息
@@ -52,11 +144,17 @@ pub struct ResidueStructure {
     pub res_seq: i32,
     pub res_name: String,
     pub sec_type: SecondaryStructureType,
+    /// 置信度 [0.0, 1.0]：PDB 记录 = 1.0，启发式 = 0.55..0.95，Unknown = 0.0
+    pub confidence: f32,
+    /// 分配方法来源（明确标记是否为启发式，绝不冒充 DSSP）
+    pub method: SecondaryStructureMethod,
+    /// 是否同时具备完整主链 N, CA, C 原子
+    pub has_complete_backbone: bool,
     pub ca_pos: [f64; 3],
     pub c_pos: Option<[f64; 3]>,
     pub o_pos: Option<[f64; 3]>,
     pub n_pos: Option<[f64; 3]>,
-    /// 是否与下一残基存在断裂（CA-CA 距离 > 5.0 Å）
+    /// 是否与下一残基存在断裂（CA-CA 距离 > 5.0 Å 或缺失 CA）
     pub break_to_next: bool,
 }
 
@@ -77,6 +175,10 @@ pub struct SecondaryStructureReport {
     pub helix_count: usize,
     pub sheet_count: usize,
     pub coil_count: usize,
+    pub unknown_count: usize,
+    pub average_confidence: f32,
+    /// 显式声明本结果是否为精确 DSSP（始终为 false，禁止误标）
+    pub is_dssp: bool,
     pub method: String,
 }
 
@@ -99,8 +201,8 @@ fn distance(p1: [f64; 3], p2: [f64; 3]) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// 计算 4 点伪二面角 (单位：度，范围 [-180, 180])
-fn pseudotorsion(p1: [f64; 3], p2: [f64; 3], p3: [f64; 3], p4: [f64; 3]) -> f64 {
+/// 计算 4 点二面角 / 伪二面角 (单位：度，范围 [-180, 180])
+fn dihedral_deg(p1: [f64; 3], p2: [f64; 3], p3: [f64; 3], p4: [f64; 3]) -> f64 {
     let b1 = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
     let b2 = [p3[0] - p2[0], p3[1] - p2[1], p3[2] - p2[2]];
     let b3 = [p4[0] - p3[0], p4[1] - p3[1], p4[2] - p3[2]];
@@ -154,7 +256,7 @@ pub fn calculate_hbond_energy(
     let h_pos = match h_acceptor_opt {
         Some(h) => h,
         None => {
-            // 假设 H 距离 N 约 1.01 Å，沿 C->O 反向或近似方向
+            // 假设 H 距离 N 约 1.01 Å，沿 O->N 方向近似
             let dx = n_acceptor[0] - o_donor[0];
             let dy = n_acceptor[1] - o_donor[1];
             let dz = n_acceptor[2] - o_donor[2];
@@ -177,8 +279,36 @@ pub fn calculate_hbond_energy(
     27.888 * (1.0 / r_on + 1.0 / r_ch - 1.0 / r_oh - 1.0 / r_cn)
 }
 
-/// 分配分子的二级结构
+/// 分配分子的二级结构（不含外部 PDB 头部记录，使用 phi/psi + H-bond 启发式）
 pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
+    assign_secondary_structure_with_annotations(mol, &[])
+}
+
+/// 结合原始 PDB 文本中的 `HELIX` / `SHEET` 注释分配二级结构（优先使用 PDB 注释）
+pub fn assign_secondary_structure_with_pdb_text(
+    mol: &Molecule,
+    pdb_text: &str,
+) -> SecondaryStructureReport {
+    let annotations = parse_pdb_ss_annotations(pdb_text);
+    assign_secondary_structure_with_annotations(mol, &annotations)
+}
+
+/// 直接从 PDB 文件加载分子与 `HELIX` / `SHEET` 注释并分配二级结构
+pub fn assign_secondary_structure_from_pdb(
+    path: &Path,
+) -> Result<SecondaryStructureReport, String> {
+    let pdb_text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read PDB '{}': {}", path.display(), e))?;
+    let mol = molnova_io::pdb::parse_pdb_model(path, 0)
+        .map_err(|e| format!("Failed to parse PDB '{}': {}", path.display(), e))?;
+    Ok(assign_secondary_structure_with_pdb_text(&mol, &pdb_text))
+}
+
+/// 结合显式 PDB `HELIX`/`SHEET` 注释区间分配分子的二级结构
+pub fn assign_secondary_structure_with_annotations(
+    mol: &Molecule,
+    annotations: &[PdbSecondaryStructureAnnotation],
+) -> SecondaryStructureReport {
     let atom_count = mol.atoms.len();
     if atom_count == 0 {
         return SecondaryStructureReport {
@@ -188,11 +318,14 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
             helix_count: 0,
             sheet_count: 0,
             coil_count: 0,
-            method: "none".to_string(),
+            unknown_count: 0,
+            average_confidence: 0.0,
+            is_dssp: false,
+            method: SecondaryStructureMethod::None.as_str().to_string(),
         };
     }
 
-    // 1. 扫描所有原子，按 (chain_idx, residue_index) 聚合
+    // 1. 扫描所有原子，按 (chain_idx, residue_index) 聚合全部氨基酸残基（不丢弃缺失 CA/N/C 的残基）
     struct RawResidue {
         chain_idx: i8,
         res_idx: i32,
@@ -252,13 +385,7 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
         }
     }
 
-    // 过滤出必须包含有效 CA 的蛋白质残基
-    let mut valid_residues: Vec<RawResidue> = residue_map
-        .into_values()
-        .filter(|r| r.ca_pos.is_some())
-        .collect();
-
-    if valid_residues.is_empty() {
+    if residue_map.is_empty() {
         return SecondaryStructureReport {
             has_protein: false,
             chains: Vec::new(),
@@ -266,66 +393,127 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
             helix_count: 0,
             sheet_count: 0,
             coil_count: 0,
-            method: "none".to_string(),
+            unknown_count: 0,
+            average_confidence: 0.0,
+            is_dssp: false,
+            method: SecondaryStructureMethod::None.as_str().to_string(),
         };
     }
 
-    // 2. 按链分组并按 res_seq 排序
+    // 2. 按链分组并按 res_seq 排序（按 chain_idx 排序保证确定性输出）
     let mut chain_map: HashMap<i8, Vec<RawResidue>> = HashMap::new();
-    for r in valid_residues.drain(..) {
+    for r in residue_map.into_values() {
         chain_map.entry(r.chain_idx).or_default().push(r);
     }
+    let mut chain_entries: Vec<(i8, Vec<RawResidue>)> = chain_map.into_iter().collect();
+    chain_entries.sort_by_key(|(c_idx, _)| *c_idx);
 
     let mut result_chains = Vec::new();
-    let mut total_helix = 0;
-    let mut total_sheet = 0;
-    let mut total_coil = 0;
+    let mut total_helix = 0usize;
+    let mut total_sheet = 0usize;
+    let mut total_coil = 0usize;
+    let mut total_unknown = 0usize;
+    let mut used_pdb_header = false;
+    let mut used_heuristic = false;
+    let mut sum_confidence = 0.0f32;
 
-    for (c_idx, mut residues) in chain_map {
-        residues.sort_by_key(|r| r.res_seq);
+    for (c_idx, mut residues) in chain_entries {
+        residues.sort_by_key(|r| (r.res_seq, r.res_idx));
         let chain_id = mol.chains.get(c_idx).unwrap_or("").trim().to_string();
         let chain_name = if chain_id.is_empty() {
             format!("Chain_{}", c_idx)
         } else {
-            chain_id
+            chain_id.clone()
         };
 
         let n = residues.len();
-        let mut sec_types = vec![SecondaryStructureType::Coil; n];
+        let complete_backbone: Vec<bool> = residues
+            .iter()
+            .map(|r| r.n_pos.is_some() && r.ca_pos.is_some() && r.c_pos.is_some())
+            .collect();
+
+        let mut sec_types = vec![SecondaryStructureType::Unknown; n];
+        let mut confidences = vec![0.0f32; n];
+        let mut methods = vec![SecondaryStructureMethod::IncompleteBackbone; n];
         let mut breaks = vec![false; n];
 
-        // 标记链断点 (CA-CA > 5.0 Å)
+        // 完整主链默认初始为 Coil (启发式)，缺失 N/CA/C 的残基严格保持 Unknown
+        for i in 0..n {
+            if complete_backbone[i] {
+                sec_types[i] = SecondaryStructureType::Coil;
+                confidences[i] = 0.60;
+                methods[i] = SecondaryStructureMethod::PhiPsiHbondHeuristic;
+            }
+        }
+
+        // 标记链断点 (CA-CA > 5.0 Å 或任一端点缺失 CA)
         for i in 0..n.saturating_sub(1) {
-            let p1 = residues[i].ca_pos.unwrap();
-            let p2 = residues[i + 1].ca_pos.unwrap();
-            if distance(p1, p2) > 5.0 {
-                breaks[i] = true;
+            match (residues[i].ca_pos, residues[i + 1].ca_pos) {
+                (Some(p1), Some(p2)) if distance(p1, p2) <= 5.0 => {}
+                _ => breaks[i] = true,
             }
         }
         if n > 0 {
             breaks[n - 1] = true;
         }
 
-        // 分段检测连续段落
+        // 3. 在连续且主链完整的段落上运行 phi/psi + H-bond + CA 几何启发式
         let mut seg_start = 0;
         while seg_start < n {
+            if !complete_backbone[seg_start] {
+                seg_start += 1;
+                continue;
+            }
             let mut seg_end = seg_start;
-            while seg_end < n && !breaks[seg_end] {
+            while seg_end < n && complete_backbone[seg_end] && !breaks[seg_end] {
                 seg_end += 1;
             }
-            if seg_end < n {
-                seg_end += 1; // 包含当前断点残基
+            if seg_end < n && complete_backbone[seg_end] {
+                seg_end += 1; // 包含当前断点残基（其自身主链完整）
             }
 
             let seg_len = seg_end - seg_start;
             if seg_len >= 3 {
-                // 初步几何评估：逐残基计算骨架特征
                 let mut is_helix_candidate = vec![false; seg_len];
                 let mut is_sheet_candidate = vec![false; seg_len];
+                let mut heuristic_boost = vec![0.0f32; seg_len];
 
                 for local_i in 0..seg_len {
                     let global_i = seg_start + local_i;
                     let ca_i = residues[global_i].ca_pos.unwrap();
+
+                    // 计算主链 phi / psi 二面角（当相邻残基完整时）
+                    let phi = if local_i >= 1 {
+                        let prev_c = residues[global_i - 1].c_pos.unwrap();
+                        let n_i = residues[global_i].n_pos.unwrap();
+                        let c_i = residues[global_i].c_pos.unwrap();
+                        Some(dihedral_deg(prev_c, n_i, ca_i, c_i))
+                    } else {
+                        None
+                    };
+                    let psi = if local_i + 1 < seg_len {
+                        let n_i = residues[global_i].n_pos.unwrap();
+                        let c_i = residues[global_i].c_pos.unwrap();
+                        let next_n = residues[global_i + 1].n_pos.unwrap();
+                        Some(dihedral_deg(n_i, ca_i, c_i, next_n))
+                    } else {
+                        None
+                    };
+
+                    // 检测 i -> i+4 骨架氢键能量 (< -0.5 kcal/mol 提示螺旋氢键)
+                    let helix_hbond = if local_i + 4 < seg_len {
+                        if let (Some(c_i), Some(o_i), Some(n_4)) = (
+                            residues[global_i].c_pos,
+                            residues[global_i].o_pos,
+                            residues[global_i + 4].n_pos,
+                        ) {
+                            calculate_hbond_energy(c_i, o_i, n_4, None) < -0.5
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
 
                     // 1. 螺旋特征评估
                     let has_fwd_d3 = local_i + 3 < seg_len
@@ -349,18 +537,28 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                         let p2 = ca_i;
                         let p3 = residues[global_i + 1].ca_pos.unwrap();
                         let p4 = residues[global_i + 2].ca_pos.unwrap();
-                        Some(pseudotorsion(p1, p2, p3, p4))
+                        Some(dihedral_deg(p1, p2, p3, p4))
                     } else {
                         None
                     };
 
                     let has_helix_tau = match tau {
                         Some(t) => (35.0..=75.0).contains(&t.abs()),
-                        None => true, // 端点残基退化判断
+                        None => true,
+                    };
+
+                    let rama_helix = match (phi, psi) {
+                        (Some(ph), Some(ps)) => {
+                            (-110.0..=-25.0).contains(&ph) && (-85.0..=-5.0).contains(&ps)
+                        }
+                        _ => false,
                     };
 
                     if has_helix_dist && has_helix_tau {
                         is_helix_candidate[local_i] = true;
+                        heuristic_boost[local_i] = 0.74
+                            + if helix_hbond { 0.10 } else { 0.0 }
+                            + if rama_helix { 0.08 } else { 0.0 };
                     }
 
                     // 2. Beta 股伸展构象评估
@@ -384,8 +582,16 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                             None => true,
                         };
 
+                        let rama_sheet = match (phi, psi) {
+                            (Some(ph), Some(ps)) => {
+                                (-180.0..=-70.0).contains(&ph) && (70.0..=180.0).contains(&ps)
+                            }
+                            _ => false,
+                        };
+
                         if has_ext_13 && has_ext_2 && has_sheet_tau {
                             is_sheet_candidate[local_i] = true;
+                            heuristic_boost[local_i] = 0.72 + if rama_sheet { 0.12 } else { 0.0 };
                         }
                     }
                 }
@@ -401,6 +607,9 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                         if run_end - run_start >= 3 {
                             for k in run_start..run_end {
                                 sec_types[seg_start + k] = SecondaryStructureType::Helix;
+                                confidences[seg_start + k] = heuristic_boost[k].clamp(0.65, 0.92);
+                                methods[seg_start + k] =
+                                    SecondaryStructureMethod::PhiPsiHbondHeuristic;
                             }
                         }
                         run_start = run_end;
@@ -413,6 +622,10 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                             for k in run_start..run_end {
                                 if sec_types[seg_start + k] != SecondaryStructureType::Helix {
                                     sec_types[seg_start + k] = SecondaryStructureType::Sheet;
+                                    confidences[seg_start + k] =
+                                        heuristic_boost[k].clamp(0.65, 0.90);
+                                    methods[seg_start + k] =
+                                        SecondaryStructureMethod::PhiPsiHbondHeuristic;
                                 }
                             }
                         }
@@ -426,6 +639,38 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
             seg_start = seg_end;
         }
 
+        // 4. 优先应用 PDB HELIX / SHEET 显式注释（仅对主链完整残基生效，缺失 N/CA/C 仍保持 Unknown）
+        // 当某条链存在显式 PDB HELIX/SHEET 注释时，以 PDB 注释为准，未列入注释的完整残基归为 Coil，避免启发式在端帽越界污染。
+        let chain_annotations: Vec<&PdbSecondaryStructureAnnotation> = annotations
+            .iter()
+            .filter(|ann| {
+                ann.chain_id.is_empty()
+                    || ann.chain_id.eq_ignore_ascii_case(&chain_id)
+                    || ann.chain_id.eq_ignore_ascii_case(&chain_name)
+            })
+            .collect();
+
+        if !chain_annotations.is_empty() {
+            for i in 0..n {
+                if !complete_backbone[i] {
+                    continue;
+                }
+                let seq = residues[i].res_seq;
+                if let Some(ann) = chain_annotations
+                    .iter()
+                    .find(|ann| (ann.start_seq..=ann.end_seq).contains(&seq))
+                {
+                    sec_types[i] = ann.sec_type;
+                    confidences[i] = 1.0;
+                    methods[i] = SecondaryStructureMethod::PdbHeaderRecord;
+                } else {
+                    sec_types[i] = SecondaryStructureType::Coil;
+                    confidences[i] = 0.70;
+                    methods[i] = SecondaryStructureMethod::PhiPsiHbondHeuristic;
+                }
+            }
+        }
+
         let mut final_residues = Vec::with_capacity(n);
         for i in 0..n {
             let st = sec_types[i];
@@ -433,8 +678,16 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                 SecondaryStructureType::Helix => total_helix += 1,
                 SecondaryStructureType::Sheet => total_sheet += 1,
                 SecondaryStructureType::Coil => total_coil += 1,
+                SecondaryStructureType::Unknown => total_unknown += 1,
                 SecondaryStructureType::None => {}
             }
+            match methods[i] {
+                SecondaryStructureMethod::PdbHeaderRecord => used_pdb_header = true,
+                SecondaryStructureMethod::PhiPsiHbondHeuristic => used_heuristic = true,
+                _ => {}
+            }
+            sum_confidence += confidences[i];
+
             final_residues.push(ResidueStructure {
                 residue_index: residues[i].res_idx,
                 chain_index: c_idx,
@@ -442,7 +695,10 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
                 res_seq: residues[i].res_seq,
                 res_name: residues[i].res_name.clone(),
                 sec_type: st,
-                ca_pos: residues[i].ca_pos.unwrap(),
+                confidence: confidences[i],
+                method: methods[i],
+                has_complete_backbone: complete_backbone[i],
+                ca_pos: residues[i].ca_pos.unwrap_or([0.0, 0.0, 0.0]),
                 c_pos: residues[i].c_pos,
                 o_pos: residues[i].o_pos,
                 n_pos: residues[i].n_pos,
@@ -457,7 +713,24 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
         });
     }
 
-    let total = total_helix + total_sheet + total_coil;
+    let total = total_helix + total_sheet + total_coil + total_unknown;
+    let avg_conf = if total > 0 {
+        sum_confidence / (total as f32)
+    } else {
+        0.0
+    };
+    let method_str = match (used_pdb_header, used_heuristic) {
+        (true, true) => "pdb_helix_sheet_record+phi_psi_hbond_heuristic",
+        (true, false) => "pdb_helix_sheet_record",
+        (false, true) => "phi_psi_hbond_heuristic",
+        (false, false) => {
+            if total_unknown > 0 {
+                "incomplete_backbone_unknown"
+            } else {
+                "none"
+            }
+        }
+    };
 
     SecondaryStructureReport {
         has_protein: total > 0,
@@ -466,6 +739,379 @@ pub fn assign_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
         helix_count: total_helix,
         sheet_count: total_sheet,
         coil_count: total_coil,
-        method: "geometric_and_hbond_heuristic".to_string(),
+        unknown_count: total_unknown,
+        average_confidence: avg_conf,
+        is_dssp: false,
+        method: method_str.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod verify_p5_06_tests {
+    use super::*;
+    use molnova_core::atom::{AtomBuffer, ElementIndex};
+    use molnova_core::molecule::Molecule;
+    use molnova_render::camera::Camera;
+    use molnova_render::cartoon::{
+        CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType, build_cartoon_mesh,
+        draw_cartoon,
+    };
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::DepthTarget;
+    use molnova_render::screenshot::save_texture_rgba8_png;
+    use std::path::PathBuf;
+    use wgpu::util::DeviceExt;
+
+    fn fixture_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("protein")
+            .join(name)
+    }
+
+    #[test]
+    fn verify_p5_06_golden_pdb_header_and_heuristic_assignments() {
+        // 1. 正例 A：带 PDB HELIX/SHEET 注释的 golden 蛋白
+        let annotated_path = fixture_path("golden_alpha_helix_beta_sheet.pdb");
+        assert!(
+            annotated_path.exists(),
+            "Missing fixture: {}",
+            annotated_path.display()
+        );
+        let report_ann =
+            assign_secondary_structure_from_pdb(&annotated_path).expect("parse annotated fixture");
+
+        assert!(report_ann.has_protein);
+        assert!(
+            !report_ann.is_dssp,
+            "Must NEVER mislabel assignment as DSSP"
+        );
+        assert!(
+            !report_ann.method.to_ascii_lowercase().contains("dssp"),
+            "Method label must not claim DSSP: {}",
+            report_ann.method
+        );
+        assert!(report_ann.method.contains("pdb_helix_sheet_record"));
+        assert_eq!(report_ann.total_residues, 32);
+        assert_eq!(report_ann.unknown_count, 0);
+        assert_eq!(report_ann.helix_count, 12);
+        assert_eq!(report_ann.sheet_count, 14);
+        assert_eq!(report_ann.coil_count, 6);
+
+        let chain_a = &report_ann.chains[0];
+        for r in &chain_a.residues[0..12] {
+            assert_eq!(r.sec_type, SecondaryStructureType::Helix);
+            assert_eq!(r.method, SecondaryStructureMethod::PdbHeaderRecord);
+            assert!((r.confidence - 1.0).abs() < 1e-6);
+            assert!(r.has_complete_backbone);
+        }
+        for r in &chain_a.residues[15..22] {
+            assert_eq!(r.sec_type, SecondaryStructureType::Sheet);
+            assert_eq!(r.method, SecondaryStructureMethod::PdbHeaderRecord);
+            assert!((r.confidence - 1.0).abs() < 1e-6);
+        }
+        for r in &chain_a.residues[12..15] {
+            assert_eq!(r.sec_type, SecondaryStructureType::Coil);
+            assert_eq!(r.method, SecondaryStructureMethod::PhiPsiHbondHeuristic);
+            assert!(r.confidence > 0.0 && r.confidence < 1.0);
+        }
+
+        // 2. 正例 B：无 PDB HELIX/SHEET 记录的纯几何/氢键启发式判定
+        let geom_path = fixture_path("geometry_only_helix_sheet.pdb");
+        let report_geom =
+            assign_secondary_structure_from_pdb(&geom_path).expect("parse geometry-only fixture");
+
+        assert!(report_geom.has_protein);
+        assert!(!report_geom.is_dssp);
+        assert_eq!(report_geom.method, "phi_psi_hbond_heuristic");
+        assert_eq!(report_geom.unknown_count, 0);
+
+        let gchain = &report_geom.chains[0];
+        let g_helix = gchain.residues[0..12]
+            .iter()
+            .filter(|r| {
+                r.sec_type == SecondaryStructureType::Helix
+                    && r.method == SecondaryStructureMethod::PhiPsiHbondHeuristic
+                    && r.confidence >= 0.65
+                    && r.confidence < 1.0
+            })
+            .count();
+        let g_sheet1 = gchain.residues[15..22]
+            .iter()
+            .filter(|r| r.sec_type == SecondaryStructureType::Sheet)
+            .count();
+        let g_sheet2 = gchain.residues[25..32]
+            .iter()
+            .filter(|r| r.sec_type == SecondaryStructureType::Sheet)
+            .count();
+        assert!(
+            g_helix >= 10,
+            "Heuristic should assign >=10/12 helix residues, got {g_helix}"
+        );
+        assert!(
+            g_sheet1 >= 4 && g_sheet2 >= 4,
+            "Heuristic should assign core beta strands, got {g_sheet1} and {g_sheet2}"
+        );
+
+        // 3. 真实 GPU 960x540 截图渲染（验证可视化输出）
+        render_ss_scene_png(&report_ann);
+    }
+
+    #[test]
+    fn verify_p5_06_incomplete_backbone_unknown_and_non_protein_negative() {
+        // 1. 边界：缺失 N / C / CA 的氨基酸残基必须标为 Unknown，绝不强行归类为 Helix
+        let inc_path = fixture_path("incomplete_backbone_unknown.pdb");
+        let inc_mol = molnova_io::pdb::parse_pdb_model(&inc_path, 0)
+            .expect("parse incomplete backbone fixture");
+        // 即便传入覆盖全链的假 HELIX 注释，缺失 N/CA/C 的残基仍须标记为 Unknown
+        let fake_all_helix = vec![PdbSecondaryStructureAnnotation {
+            chain_id: "A".to_string(),
+            start_seq: 1,
+            end_seq: 8,
+            sec_type: SecondaryStructureType::Helix,
+        }];
+        let inc_report = assign_secondary_structure_with_annotations(&inc_mol, &fake_all_helix);
+
+        assert!(inc_report.has_protein);
+        assert!(!inc_report.is_dssp);
+        assert_eq!(inc_report.total_residues, 8);
+        assert_eq!(
+            inc_report.unknown_count, 3,
+            "Residues 4 (missing N), 5 (missing C), 6 (missing CA) must be Unknown"
+        );
+
+        let ch = &inc_report.chains[0];
+        for seq in [4, 5, 6] {
+            let res = ch
+                .residues
+                .iter()
+                .find(|r| r.res_seq == seq)
+                .expect("residue present");
+            assert_eq!(
+                res.sec_type,
+                SecondaryStructureType::Unknown,
+                "Residue {seq} missing backbone atom must be Unknown, NOT forced to Helix"
+            );
+            assert_eq!(res.method, SecondaryStructureMethod::IncompleteBackbone);
+            assert_eq!(res.confidence, 0.0);
+            assert!(!res.has_complete_backbone);
+        }
+        // 残基 6 缺失 CA 且与残基 7 间隔 > 8 Å，必须设置链断点
+        let res6 = ch.residues.iter().find(|r| r.res_seq == 6).unwrap();
+        assert!(res6.break_to_next, "Missing CA must trigger chain break");
+
+        // 无注释情况下，短线圈残基也不得被强行归为 Helix
+        let inc_heur = assign_secondary_structure(&inc_mol);
+        assert_eq!(inc_heur.helix_count, 0);
+        assert_eq!(inc_heur.unknown_count, 3);
+
+        // 2. 反例：非蛋白小分子（有机/溶剂）绝不虚构蛋白二级结构
+        let mut non_prot = Molecule::new();
+        let chain_idx = non_prot.chains.intern("A");
+        let res_idx = non_prot.residues.intern(chain_idx, 1, ' ', "Y6");
+        let mut buf = AtomBuffer::new(6);
+        let carbon = ElementIndex::from_symbol("C");
+        for i in 0..6 {
+            let name_idx = non_prot.atom_names.intern(&format!("C{}", i + 1));
+            buf.push(
+                molnova_core::atom::PositionAngstrom([i as f64 * 1.4, 0.0, 0.0]),
+                carbon,
+                name_idx,
+                res_idx,
+                chain_idx,
+            )
+            .expect("push carbon atom");
+        }
+        non_prot.atoms = buf;
+        let non_prot_rep = assign_secondary_structure(&non_prot);
+        assert!(!non_prot_rep.has_protein);
+        assert_eq!(non_prot_rep.total_residues, 0);
+        assert_eq!(non_prot_rep.helix_count, 0);
+        assert_eq!(non_prot_rep.unknown_count, 0);
+        assert!(!non_prot_rep.is_dssp);
+    }
+
+    fn render_ss_scene_png(report: &SecondaryStructureReport) {
+        let ctx = RenderContext::probe_headless().expect("GPU headless render context");
+        let width = 960u32;
+        let height = 540u32;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+
+        let mut segments = Vec::new();
+        let mut min_p = [f32::MAX; 3];
+        let mut max_p = [f32::MIN; 3];
+        for chain in &report.chains {
+            let mut pts = Vec::new();
+            let n = chain.residues.len();
+            for (i, res) in chain.residues.iter().enumerate() {
+                if !res.has_complete_backbone {
+                    if pts.len() >= 2 {
+                        segments.push(CartoonSegment {
+                            points: std::mem::take(&mut pts),
+                        });
+                    } else {
+                        pts.clear();
+                    }
+                    continue;
+                }
+                let p = [
+                    res.ca_pos[0] as f32,
+                    res.ca_pos[1] as f32,
+                    res.ca_pos[2] as f32,
+                ];
+                for axis in 0..3 {
+                    min_p[axis] = min_p[axis].min(p[axis]);
+                    max_p[axis] = max_p[axis].max(p[axis]);
+                }
+                let is_sheet_end = res.sec_type == SecondaryStructureType::Sheet
+                    && (i + 1 == n
+                        || chain.residues[i + 1].sec_type != SecondaryStructureType::Sheet
+                        || res.break_to_next);
+                let (structure, color) = match res.sec_type {
+                    SecondaryStructureType::Helix => {
+                        (CartoonStructureType::Helix, [0.92, 0.24, 0.48, 1.0])
+                    }
+                    SecondaryStructureType::Sheet => {
+                        (CartoonStructureType::Sheet, [0.96, 0.80, 0.16, 1.0])
+                    }
+                    _ => (CartoonStructureType::Coil, [0.22, 0.78, 0.72, 1.0]),
+                };
+                pts.push(CartoonPoint {
+                    pos: p,
+                    structure,
+                    is_sheet_end,
+                    color,
+                });
+                if res.break_to_next || i + 1 == n {
+                    if pts.len() >= 2 {
+                        segments.push(CartoonSegment {
+                            points: std::mem::take(&mut pts),
+                        });
+                    } else {
+                        pts.clear();
+                    }
+                }
+            }
+        }
+
+        let mut mesh = build_cartoon_mesh(&segments);
+        assert!(
+            !mesh.is_empty(),
+            "Cartoon mesh for golden protein must be non-empty"
+        );
+        mesh.upload(&ctx.device);
+
+        let mut camera = Camera::new();
+        camera.aspect = width as f32 / height as f32;
+        camera.fit_bounds(min_p, max_p);
+        camera.orbit(0.45, 0.28);
+
+        let pipeline = CartoonPipeline::new(&ctx.device, format, DepthTarget::FORMAT);
+        let uniforms = camera.build_uniforms();
+        let mut cam_bytes = Vec::with_capacity(std::mem::size_of_val(&uniforms));
+        for v in uniforms
+            .view_proj
+            .iter()
+            .chain(uniforms.view.iter())
+            .chain(uniforms.proj.iter())
+            .chain(uniforms.camera_pos.iter())
+            .chain(
+                [
+                    uniforms.near,
+                    uniforms.far,
+                    uniforms.radius_scale,
+                    uniforms._pad1[0],
+                    uniforms._pad1[1],
+                ]
+                .iter(),
+            )
+        {
+            cam_bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        let cam_buf = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("p5_06_cam_buf"),
+                contents: &cam_bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let cam_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("p5_06_cam_bg"),
+            layout: &pipeline.bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cam_buf.as_entire_binding(),
+            }],
+        });
+
+        let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("p5_06_color"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = DepthTarget::new(&ctx.device, width, height);
+
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("p5_06_encoder"),
+            });
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("p5_06_rpass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.08,
+                            g: 0.10,
+                            b: 0.15,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            draw_cartoon(&pipeline, &mut rpass, &mesh, &cam_bg);
+        }
+        ctx.queue.submit(Some(encoder.finish()));
+
+        let out_path = std::env::temp_dir().join("molnova_p5_06_scene.png");
+        save_texture_rgba8_png(
+            &ctx.device,
+            &ctx.queue,
+            &color_tex,
+            width,
+            height,
+            &out_path,
+        )
+        .expect("save P5-06 GPU screenshot");
+        assert!(out_path.exists());
     }
 }

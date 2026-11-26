@@ -24,8 +24,11 @@ pub use osc::{
     endgroup_analysis, phase_domain_stats, pi_stacking,
 };
 pub use secondary_structure::{
-    ProteinChainStructure, ResidueStructure, SecondaryStructureReport, SecondaryStructureType,
-    assign_secondary_structure,
+    PdbSecondaryStructureAnnotation, ProteinChainStructure, ResidueStructure,
+    SecondaryStructureMethod, SecondaryStructureReport, SecondaryStructureType,
+    assign_secondary_structure, assign_secondary_structure_from_pdb,
+    assign_secondary_structure_with_annotations, assign_secondary_structure_with_pdb_text,
+    parse_pdb_ss_annotations, parse_pdb_ss_annotations_from_file,
 };
 pub use trajectory::{Trajectory, TrajectoryCache, TrajectoryError, TrajectoryFrame};
 pub use xtc::{XtcReader, write_xtc_uncompressed_frame};
