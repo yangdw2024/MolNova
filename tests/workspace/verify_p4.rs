@@ -591,3 +591,197 @@ fn verify_p4_04_disk_full_abnormal_drop_and_crc_corruption_preserve_old_cache() 
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+// ============================================================================
+// P4-06 · 空间八叉树和保守视锥剔除
+// ============================================================================
+
+fn p4_06_wgpu_view_proj(
+    eye: nalgebra::Point3<f32>,
+    target: nalgebra::Point3<f32>,
+    up: nalgebra::Vector3<f32>,
+    fov_y: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> [f32; 16] {
+    let view = nalgebra::Matrix4::look_at_rh(&eye, &target, &up);
+    let mut proj = nalgebra::Matrix4::new_perspective(aspect, fov_y, near, far);
+    // 转换为 WebGPU [0, 1] 深度范围
+    let opengl_to_wgpu = nalgebra::Matrix4::new(
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 0.5, 0.5, //
+        0.0, 0.0, 0.0, 1.0,
+    );
+    proj = opengl_to_wgpu * proj;
+    let vp = proj * view;
+    let mut out = [0.0f32; 16];
+    out.copy_from_slice(vp.as_slice());
+    out
+}
+
+#[test]
+fn verify_p4_06_500_random_scenes_zero_false_negatives_and_deterministic_order() {
+    use molnova_core::spatial::{Frustum, Octree};
+    use std::collections::HashSet;
+
+    let mut rng = 0x4060_2026_1234_5678u64;
+    let mut next_f64 = || -> f64 {
+        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        ((rng >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+
+    // 500 个随机分子与相机视锥场景，逐一与逐原子 brute-force 比较：漏剔除数必须严格为 0
+    for scene_idx in 0..500usize {
+        let atom_count = 64 + (scene_idx % 96);
+        let mut mol = Molecule::new();
+        let spread = 100.0 + (scene_idx % 5) as f64 * 40.0;
+        for i in 0..atom_count {
+            let x = (next_f64() - 0.5) * spread;
+            let y = (next_f64() - 0.5) * spread;
+            let z = (next_f64() - 0.5) * spread;
+            mol.atoms
+                .push(
+                    PositionAngstrom([x, y, z]),
+                    ElementIndex(((i % 10) + 1) as u8),
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap();
+        }
+
+        let octree = Octree::build(&mol, 8, 6);
+
+        // 随机相机位置（包括外部观察与进入 bbox 内部）、FOV、near/far
+        let inside_bbox = scene_idx % 10 == 0;
+        let dist = if inside_bbox {
+            (next_f64() * 20.0) as f32
+        } else {
+            (60.0 + next_f64() * 200.0) as f32
+        };
+        let theta = (next_f64() * std::f64::consts::TAU) as f32;
+        let phi = ((next_f64() - 0.5) * 2.4) as f32;
+        let eye = nalgebra::Point3::new(
+            dist * phi.cos() * theta.cos(),
+            dist * phi.sin(),
+            dist * phi.cos() * theta.sin(),
+        );
+        let target = nalgebra::Point3::new(
+            ((next_f64() - 0.5) * 40.0) as f32,
+            ((next_f64() - 0.5) * 40.0) as f32,
+            ((next_f64() - 0.5) * 40.0) as f32,
+        );
+        let up = nalgebra::Vector3::new(0.0, 1.0, 0.0);
+        let fov_y = (30.0f32 + (next_f64() * 60.0) as f32).to_radians();
+        let aspect = 1.0f32 + (next_f64() * 1.2) as f32;
+        let near = 0.5f32 + (next_f64() * 5.0) as f32;
+        let far = near + 40.0f32 + (next_f64() * 400.0) as f32;
+
+        let vp = p4_06_wgpu_view_proj(eye, target, up, fov_y, aspect, near, far);
+        let frustum = Frustum::from_view_proj(&vp);
+
+        let vis_a = octree.query(&frustum);
+        let vis_b = octree.query(&frustum);
+        let ids_a = vis_a.collect_atom_ids();
+        let ids_b = vis_b.collect_atom_ids();
+
+        // 同视角/同数据下返回完全稳定的顺序
+        assert_eq!(
+            ids_a, ids_b,
+            "scene {scene_idx}: query order must be deterministic"
+        );
+        let node_ids_a: Vec<u32> = vis_a.nodes.iter().map(|n| n.node_id).collect();
+        let node_ids_b: Vec<u32> = vis_b.nodes.iter().map(|n| n.node_id).collect();
+        assert_eq!(node_ids_a, node_ids_b);
+
+        // 与逐原子 brute-force 核对：零漏掉（false negatives == 0）
+        let returned_set: HashSet<u32> = ids_a.into_iter().collect();
+        for i in 0..atom_count {
+            let p = i * 3;
+            let pos = [
+                mol.atoms.positions[p],
+                mol.atoms.positions[p + 1],
+                mol.atoms.positions[p + 2],
+            ];
+            if frustum.contains_sphere_f64(pos, 0.0) {
+                assert!(
+                    returned_set.contains(&(i as u32)),
+                    "scene {scene_idx}: atom {i} visible by brute-force was falsely culled!"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn verify_p4_06_boundaries_straddling_near_far_inside_bbox_zero_extent_and_invalid() {
+    use molnova_core::spatial::{Frustum, FrustumContainment, Octree};
+
+    let vp = p4_06_wgpu_view_proj(
+        nalgebra::Point3::new(0.0, 0.0, 50.0),
+        nalgebra::Point3::new(0.0, 0.0, 0.0),
+        nalgebra::Vector3::new(0.0, 1.0, 0.0),
+        60.0f32.to_radians(),
+        16.0 / 9.0,
+        10.0,
+        100.0,
+    );
+    let frustum = Frustum::from_view_proj(&vp);
+    assert!(frustum.is_valid());
+
+    // 1. 跨平面超大节点（覆盖近平面 z=40、远平面 z=-50 与左右边界）绝不误剔
+    let straddle = frustum.classify_aabb_f64([-500.0, -500.0, -200.0], [500.0, 500.0, 200.0]);
+    assert_eq!(straddle, FrustumContainment::Intersecting);
+
+    // 2. 相机位于 bbox 内部（eye=(0,0,50) 在 [-10,-10,20]..[10,10,80] 内）必须判为可见
+    assert_ne!(
+        frustum.classify_aabb_f64([-10.0, -10.0, 20.0], [10.0, 10.0, 80.0]),
+        FrustumContainment::Outside
+    );
+
+    // 3. 近平面前（z=45 > eye.z - near = 40）与远平面后（z=-80 < eye.z - far = -50）完全不可见必须剔除
+    assert_eq!(
+        frustum.classify_aabb_f64([-1.0, -1.0, 44.0], [1.0, 1.0, 48.0]),
+        FrustumContainment::Outside
+    );
+    assert_eq!(
+        frustum.classify_aabb_f64([-1.0, -1.0, -90.0], [1.0, 1.0, -60.0]),
+        FrustumContainment::Outside
+    );
+
+    // 4. 零跨度 extents=0（单点与大量重合点，padding=0.0）：视锥内保留，视锥外剔除
+    let mut single_mol = Molecule::new();
+    for _ in 0..32 {
+        single_mol
+            .atoms
+            .push(PositionAngstrom([0.0, 0.0, 0.0]), ElementIndex(6), 0, 0, 0)
+            .unwrap();
+    }
+    let zero_ext_tree = Octree::build_with_padding(&single_mol, 4, 6, 0.0);
+    let root = zero_ext_tree.root.as_ref().unwrap();
+    assert_eq!(root.bbox.extents(), [0.0, 0.0, 0.0]);
+    assert_eq!(root.lod_proxy.atom_count, 32);
+    assert!(!root.tile_ranges.is_empty());
+    let vis_zero = zero_ext_tree.query(&frustum);
+    assert_eq!(vis_zero.total_candidate_atoms, 32);
+
+    // 零跨度点在视锥后方（z=120）必须被剔除
+    assert_eq!(
+        frustum.classify_aabb_f64([0.0, 0.0, 120.0], [0.0, 0.0, 120.0]),
+        FrustumContainment::Outside
+    );
+
+    // 5. 反例：空八叉树返回空；非法/倒置/NaN AABB 判为 Outside
+    let empty_tree = Octree::build(&Molecule::new(), 8, 4);
+    assert!(empty_tree.query(&frustum).nodes.is_empty());
+    assert_eq!(
+        frustum.classify_aabb_f64([10.0, 0.0, 0.0], [5.0, 1.0, 1.0]),
+        FrustumContainment::Outside
+    );
+    assert_eq!(
+        frustum.classify_aabb_f64([f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        FrustumContainment::Outside
+    );
+}
