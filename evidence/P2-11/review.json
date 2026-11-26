@@ -1,0 +1,22 @@
+{
+  "task_id": "P2-11",
+  "test_selector": "verify_p2_11",
+  "code_commit": "7c5bc651f7b1e3e0b64b9d85b40a1ebd0adbf2fb",
+  "checks": [
+    {
+      "name": "verify_p2_11 reproducible render benchmark and golden camera presets",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "mnbench render-bench 1280x720 real GPU screenshot and JSON report",
+      "passed": true,
+      "evidence": "render_bench.json"
+    }
+  ]
+}

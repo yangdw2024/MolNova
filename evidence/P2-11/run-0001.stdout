@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p2_11_cli_contract_and_negative_boundaries ... ok
+test verify_p2_11_static_benchmark_report_fields_and_reproducibility ... ok
+test verify_p2_11_three_fixed_poses_hidden_color_and_drift_vs_black_screen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+

@@ -1,0 +1,53 @@
+{
+  "fixture_path": "tests/fixtures/minimal.pdb",
+  "fixture_sha256": "104e83feeb58da9b40a608d9caf4dbbb2dcc299e0212952193feafe17bedbe9a",
+  "preset": "front_default",
+  "camera_pose": {
+    "name": "front_default",
+    "eye": [
+      0.0,
+      0.0,
+      12.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "up": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "fov_y_deg": 45.0,
+    "representation": "ballstick",
+    "color_scheme": "element",
+    "hidden_atom_indices": [],
+    "channel_tolerance": 12,
+    "max_diff_ratio": 0.03,
+    "min_non_bg_pixels": 16
+  },
+  "resolution": [
+    1280,
+    720
+  ],
+  "width": 1280,
+  "height": 720,
+  "p50_ms": 1.3565999999999998,
+  "p95_ms": 3.1256,
+  "fps": 662.9321488945606,
+  "sample_frames": 10,
+  "total_atom_count": 2,
+  "visible_atom_count": 2,
+  "hidden_atom_count": 0,
+  "representation": "BallStick",
+  "color_scheme": "Element",
+  "gpu_adapter": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu_backend": "Vulkan",
+  "gpu_tier": "DiscreteGpu",
+  "non_background_pixels": 11388,
+  "is_black_screen": false,
+  "screenshot_path": "E:\\YDW\\Trae_VMD\\work\\MolNova\\evidence\\P2-11\\scene.png",
+  "screenshot_sha256": "17bcd34d03bc926afc476d02f6fc6b068989175ed62013cd4e21a0838efd27b1",
+  "pixel_rgba_sha256": "8d27326626b80ac9ca30f7c81b7ab768d20b55accb486a7ce2c9c00fe723e7e2"
+}
