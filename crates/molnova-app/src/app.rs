@@ -14,113 +14,150 @@ impl AppState {
 
     /// 渲染主桌面 egui 界面（顶部菜单栏、左侧工具与属性面板、底部状态栏、模态框）
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
-        // 顶部菜单栏
+        // 顶部菜单栏（所有菜单与操作文案均通过 i18n key 驱动）
         egui::Panel::top("top_menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 crate::panels::render_file_menu(ui, self);
-                ui.menu_button("Edit", |ui| {
-                    if ui.button("Undo").clicked() {
+                ui.menu_button(self.tr("menu.edit", &[]), |ui| {
+                    if ui.button(self.tr("menu.edit.undo", &[])).clicked() {
                         self.dispatch(Command::Undo);
                     }
-                    if ui.button("Redo").clicked() {
+                    if ui.button(self.tr("menu.edit.redo", &[])).clicked() {
                         self.dispatch(Command::Redo);
                     }
-                    if ui.button("Undo Selection").clicked()
+                    if ui
+                        .button(self.tr("menu.edit.undo_selection", &[]))
+                        .clicked()
                         && self.selection_panel.undo(&mut self.selection)
                     {
                         self.pending_upload = true;
                     }
                 });
-                ui.menu_button("View", |ui| {
-                    if ui.button("Reset View").clicked() {
+                ui.menu_button(self.tr("menu.view", &[]), |ui| {
+                    if ui.button(self.tr("menu.view.reset", &[])).clicked() {
                         self.dispatch(Command::ResetView);
                     }
-                    if ui.button("Fit Bounds (F)").clicked() {
+                    if ui.button(self.tr("menu.view.fit", &[])).clicked() {
                         self.dispatch(Command::FitBounds);
                     }
-                    if ui.button("Close Scene").clicked() {
+                    if ui.button(self.tr("menu.view.close", &[])).clicked() {
                         self.dispatch(Command::CloseScene);
                     }
+                    ui.separator();
+                    ui.menu_button(self.tr("menu.view.language", &[]), |ui| {
+                        if ui
+                            .button(crate::i18n::Locale::ZhCn.display_name())
+                            .clicked()
+                        {
+                            self.set_locale(crate::i18n::Locale::ZhCn);
+                        }
+                        if ui
+                            .button(crate::i18n::Locale::EnUs.display_name())
+                            .clicked()
+                        {
+                            self.set_locale(crate::i18n::Locale::EnUs);
+                        }
+                    });
                 });
-                ui.menu_button("Representation", |ui| {
-                    if ui.button("Ball & Stick").clicked() {
+                ui.menu_button(self.tr("menu.representation", &[]), |ui| {
+                    if ui
+                        .button(self.tr("menu.representation.ball_stick", &[]))
+                        .clicked()
+                    {
                         self.dispatch(Command::SetDisplayMode(DisplayMode::BallAndStick));
                     }
-                    if ui.button("Van der Waals").clicked() {
+                    if ui.button(self.tr("menu.representation.vdw", &[])).clicked() {
                         self.dispatch(Command::SetDisplayMode(DisplayMode::Vdw));
                     }
-                    if ui.button("Wireframe / Line").clicked() {
+                    if ui
+                        .button(self.tr("menu.representation.line", &[]))
+                        .clicked()
+                    {
                         self.dispatch(Command::SetDisplayMode(DisplayMode::Wireframe));
                     }
                 });
-                ui.menu_button("Selection", |ui| {
-                    if ui.button("Clear Selection").clicked() {
+                ui.menu_button(self.tr("menu.selection", &[]), |ui| {
+                    if ui.button(self.tr("menu.selection.clear", &[])).clicked() {
                         self.dispatch(Command::ClearSelection);
                     }
                 });
-                ui.menu_button("Measure", |ui| {
-                    let _ = ui.button("Distance / Angle / Dihedral");
+                ui.menu_button(self.tr("menu.measure", &[]), |ui| {
+                    let _ = ui.button(self.tr("menu.measure.tools", &[]));
                 });
-                ui.menu_button("Trajectory", |ui| {
-                    if ui.button("Play / Pause").clicked() {
+                ui.menu_button(self.tr("menu.trajectory", &[]), |ui| {
+                    if ui
+                        .button(self.tr("menu.trajectory.play_pause", &[]))
+                        .clicked()
+                    {
                         self.handle_timeline_action(
                             crate::panels::timeline::TimelineAction::TogglePlay,
                         );
                     }
-                    if ui.button("Next Frame (>)").clicked() {
+                    if ui.button(self.tr("menu.trajectory.next", &[])).clicked() {
                         self.handle_timeline_action(
                             crate::panels::timeline::TimelineAction::StepForward,
                         );
                     }
-                    if ui.button("Prev Frame (<)").clicked() {
+                    if ui.button(self.tr("menu.trajectory.prev", &[])).clicked() {
                         self.handle_timeline_action(
                             crate::panels::timeline::TimelineAction::StepBackward,
                         );
                     }
-                    if ui.button("First Frame (|<)").clicked() {
+                    if ui.button(self.tr("menu.trajectory.first", &[])).clicked() {
                         self.handle_timeline_action(
                             crate::panels::timeline::TimelineAction::FirstFrame,
                         );
                     }
-                    if ui.button("Last Frame (>|)").clicked() {
+                    if ui.button(self.tr("menu.trajectory.last", &[])).clicked() {
                         self.handle_timeline_action(
                             crate::panels::timeline::TimelineAction::LastFrame,
                         );
                     }
                 });
-                ui.menu_button("Analysis", |ui| {
-                    let _ = ui.button("Source Metadata");
+                ui.menu_button(self.tr("menu.analysis", &[]), |ui| {
+                    let _ = ui.button(self.tr("menu.analysis.metadata", &[]));
                 });
-                ui.menu_button("Help", |ui| {
-                    let _ = ui.button("About MolNova");
+                ui.menu_button(self.tr("menu.help", &[]), |ui| {
+                    let _ = ui.button(self.tr("menu.help.about", &[]));
                 });
             });
         });
 
-        // 顶部快捷工具栏（统一经 Command 分发）
+        // 顶部快捷工具栏（统一经 Command 分发 + 语言切换按钮）
         egui::Panel::top("top_toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Reset").clicked() {
+                if ui.button(self.tr("toolbar.reset", &[])).clicked() {
                     self.dispatch(Command::ResetView);
                 }
-                if ui.button("Fit").clicked() {
+                if ui.button(self.tr("toolbar.fit", &[])).clicked() {
                     self.dispatch(Command::FitBounds);
                 }
                 ui.separator();
                 if ui
-                    .add_enabled(self.commands.can_undo(), egui::Button::new("Undo"))
+                    .add_enabled(
+                        self.commands.can_undo(),
+                        egui::Button::new(self.tr("toolbar.undo", &[])),
+                    )
                     .clicked()
                 {
                     self.dispatch(Command::Undo);
                 }
                 if ui
-                    .add_enabled(self.commands.can_redo(), egui::Button::new("Redo"))
+                    .add_enabled(
+                        self.commands.can_redo(),
+                        egui::Button::new(self.tr("toolbar.redo", &[])),
+                    )
                     .clicked()
                 {
                     self.dispatch(Command::Redo);
                 }
                 ui.separator();
-                ui.label(format!("State: {:?}", self.lifecycle_state()));
+                if ui.button(self.i18n.locale.display_name()).clicked() {
+                    self.i18n.toggle_locale();
+                }
+                ui.separator();
+                let st = format!("{:?}", self.lifecycle_state());
+                ui.label(self.tr("toolbar.state", &[("state", &st)]));
             });
         });
 
@@ -152,7 +189,14 @@ impl AppState {
                         ui.label(format!("Status: Ready | Atoms: {count}"));
                     }
                     LoadStatus::Error(err) => {
-                        ui.colored_label(egui::Color32::RED, format!("Error: {err}"));
+                        let full = self.tr("status.error", &[("message", err)]);
+                        let wrapped = crate::i18n::wrap_error_preserving_path(&full, 72).join("\n");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(wrapped).color(egui::Color32::RED),
+                            )
+                            .wrap(),
+                        );
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

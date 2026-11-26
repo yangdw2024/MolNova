@@ -10,6 +10,7 @@ pub mod commands;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
+pub mod i18n;
 pub mod input;
 pub mod load_job;
 pub mod panels;
@@ -23,6 +24,7 @@ pub use commands::{
 };
 pub use diagnostics::{AppError, DiagnosticEntry, Diagnostics, Level};
 pub use events::InputRouter;
+pub use i18n::{CjkFontReport, I18n, I18nCatalog, Locale, install_cjk_fallback_fonts, tr};
 pub use input::{DragMode, InputState, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
 pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};

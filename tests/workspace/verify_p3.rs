@@ -176,3 +176,148 @@ fn verify_p3_01_typed_command_dispatch_undo_redo_and_activity_log() {
             .any(|e| e.command == "SetDisplayMode" && e.state_after == AppStateKind::Ready)
     );
 }
+
+// ============================================================================
+// P3-02 · 中文默认与中英文切换的字体
+// ============================================================================
+
+#[test]
+fn verify_p3_02_default_zh_and_bilingual_key_parity() {
+    use molnova_app::i18n::{Locale, catalog, contains_bundled_font_files, tr};
+    use std::collections::BTreeSet;
+
+    // 1. 默认语言必须为简体中文 zh-CN
+    let app = AppState::new();
+    assert_eq!(app.i18n.locale, Locale::ZhCn);
+    assert_eq!(app.tr("menu.file", &[]), "文件");
+    assert_eq!(tr(Locale::EnUs, "menu.file", &[]), "File");
+
+    // 2. zh-CN.json 与 en-US.json 必须具有完全一致的 key 集合，零缺失
+    let zh_cat = catalog(Locale::ZhCn);
+    let en_cat = catalog(Locale::EnUs);
+    let zh_keys: BTreeSet<&str> = zh_cat.keys().collect();
+    let en_keys: BTreeSet<&str> = en_cat.keys().collect();
+    assert_eq!(zh_keys, en_keys, "zh-CN and en-US keys must match 1:1");
+    assert!(zh_cat.len() >= 30, "Catalog must cover all core UI labels");
+
+    // 3. 参数化插值与缺失 key 安全回退（反例）
+    let err_zh = tr(
+        Locale::ZhCn,
+        "error.file_not_found",
+        &[("path", "E:\\分子数据\\测试 蛋白.pdb")],
+    );
+    assert!(err_zh.contains("未找到文件"));
+    assert!(err_zh.contains("E:\\分子数据\\测试 蛋白.pdb"));
+    assert_eq!(
+        tr(Locale::ZhCn, "nonexistent.key.xyz", &[]),
+        "nonexistent.key.xyz"
+    );
+
+    // 4. 英文默认菜单/工具栏按钮标签简短不溢出
+    for key in [
+        "menu.file",
+        "menu.edit",
+        "menu.view",
+        "menu.representation",
+        "menu.selection",
+        "menu.measure",
+        "menu.trajectory",
+        "menu.analysis",
+        "menu.help",
+        "toolbar.reset",
+        "toolbar.fit",
+        "toolbar.undo",
+        "toolbar.redo",
+    ] {
+        let label = tr(Locale::EnUs, key, &[]);
+        assert!(
+            label.len() <= 14,
+            "English menu/toolbar button '{key}' ('{label}') must stay concise to avoid overflow"
+        );
+    }
+
+    // 5. 边界约束：仓库 assets/ 不捆绑未经许可的系统字体文件
+    let assets_dir = repo_root().join("assets");
+    assert!(
+        !contains_bundled_font_files(&assets_dir),
+        "Deployment assets must NOT bundle unlicensed system font files"
+    );
+}
+
+#[test]
+fn verify_p3_02_cjk_system_font_fallback_and_layout_switch() {
+    use molnova_app::i18n::{Locale, install_cjk_fallback_fonts, install_cjk_fallback_fonts_from};
+
+    let ctx = egui::Context::default();
+
+    // 1. 正例：在 Windows 上自动加载系统 CJK 回退字体，避免中文显示方框
+    let report = install_cjk_fallback_fonts(&ctx);
+    assert!(!report.bundled_unlicensed_font);
+    #[cfg(target_os = "windows")]
+    {
+        assert!(
+            report.installed,
+            "Windows host should find a system CJK fallback font (e.g. msyh/simhei)"
+        );
+        assert!(report.byte_len > 100_000);
+        assert!(report.source_path.is_some());
+    }
+
+    // 2. 反例边界：无候选字体时优雅降级不 panic
+    let empty_ctx = egui::Context::default();
+    let missing_report = install_cjk_fallback_fonts_from(
+        &empty_ctx,
+        &[PathBuf::from("Z:\\nonexistent_font_dir\\missing.ttc")],
+    );
+    assert!(!missing_report.installed);
+    assert_eq!(missing_report.byte_len, 0);
+
+    // 3. 中/英切换后在 1024x720 视口下主面板布局渲染正常无 panic
+    let mut app = AppState::new();
+    app.resize(1024, 720);
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1024.0, 720.0),
+        )),
+        ..Default::default()
+    };
+
+    for locale in [Locale::ZhCn, Locale::EnUs, Locale::ZhCn] {
+        app.set_locale(locale);
+        let mut out = ctx.run_ui(raw_input.clone(), |ui| {
+            app.render_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.i18n.locale, locale);
+    }
+}
+
+#[test]
+fn verify_p3_02_long_error_wraps_without_truncating_file_path() {
+    use molnova_app::i18n::{Locale, tr, wrap_error_preserving_path};
+
+    let long_path = "E:\\科研数据\\2026_MolNova_超长目录名称_含空格 与 中文\\sub_folder_alpha\\deep_nested_project\\structure_1ABC_final_checked.pdb";
+    let msg = tr(
+        Locale::ZhCn,
+        "error.load_failed",
+        &[
+            ("path", long_path),
+            ("reason", "ATOM 记录第 42081 行坐标字段存在非有限数值 NaN"),
+        ],
+    );
+
+    let wrapped = wrap_error_preserving_path(&msg, 48);
+    assert!(
+        wrapped.len() >= 3,
+        "Long error message must wrap across multiple lines"
+    );
+    assert!(
+        wrapped.iter().all(|line| line.chars().count() <= 48),
+        "Every wrapped line must stay within width budget"
+    );
+    // 重新拼接所有换行片段后必须 100% 完整保留关键文件路径与错误原因，绝不截断
+    let rejoined: String = wrapped.concat();
+    assert_eq!(rejoined, msg);
+    assert!(rejoined.contains(long_path));
+}

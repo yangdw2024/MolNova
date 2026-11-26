@@ -1,17 +1,17 @@
 //! File Menu — 顶部文件菜单与打开/最近文件/取消加载交互
 
-use crate::state::{AppState, LoadStatus};
+use crate::state::AppState;
 
 /// 渲染顶部菜单栏中的 "File" 下拉菜单及模态对话框
 pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
-    ui.menu_button("File", |ui| {
-        if ui.button("Open... (Ctrl+O)").clicked() {
+    ui.menu_button(state.tr("menu.file", &[]), |ui| {
+        if ui.button(state.tr("menu.file.open", &[])).clicked() {
             state.open_dialog_open = true;
         }
 
-        ui.menu_button("Recent Files", |ui| {
+        ui.menu_button(state.tr("menu.file.recent", &[]), |ui| {
             if state.recent_files.is_empty() {
-                ui.label("No recent files");
+                ui.label(state.tr("menu.file.recent.empty", &[]));
             } else {
                 let recents = state.recent_files.clone();
                 for path in recents {
@@ -32,19 +32,17 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
 
         ui.separator();
 
-        if state.active_job.is_some() && ui.button("Cancel Loading").clicked() {
+        if state.active_job.is_some() && ui.button(state.tr("menu.file.cancel", &[])).clicked() {
             state.cancel_load();
         }
 
-        if state.active_scene.is_some() && ui.button("Close Molecule").clicked() {
-            state.active_scene = None;
-            state.load_status = LoadStatus::Empty;
-            state.pending_upload = true;
+        if state.active_scene.is_some() && ui.button(state.tr("menu.file.close", &[])).clicked() {
+            state.close_scene();
         }
 
         ui.separator();
 
-        if ui.button("Exit").clicked() {
+        if ui.button(state.tr("menu.file.exit", &[])).clicked() {
             ui.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     });

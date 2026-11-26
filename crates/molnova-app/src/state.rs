@@ -8,6 +8,7 @@
 use crate::commands::{
     ActivityLogEntry, AppStateKind, Command, CommandDispatcher, CommandOutcome, UndoableAction,
 };
+use crate::i18n::{I18n, Locale};
 use crate::load_job::{LoadJob, LoadJobPoll};
 use crate::panels::inspector::InspectorPanel;
 use crate::panels::measurement::MeasurementPanel;
@@ -81,6 +82,7 @@ pub struct AppState {
     pub osc_panel: crate::panels::OscPanel,
     pub commands: CommandDispatcher,
     pub load_generation: u64,
+    pub i18n: I18n,
 }
 
 impl Default for AppState {
@@ -117,7 +119,18 @@ impl AppState {
             osc_panel: crate::panels::OscPanel::new(),
             commands: CommandDispatcher::new(),
             load_generation: 0,
+            i18n: I18n::default(),
         }
+    }
+
+    /// 切换界面语言（默认简体中文 zh-CN，可切换至 en-US）
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.i18n.set_locale(locale);
+    }
+
+    /// 获取本地化字符串
+    pub fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.tr(key, args)
     }
 
     /// 返回当前强类型应用生命周期状态（NoFile / Loading / Ready / Error）
