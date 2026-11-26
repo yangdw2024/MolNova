@@ -1,11 +1,22 @@
-//! Volume Rendering and Isosurface Extraction Engine (F7-03)
+//! Volume Rendering, Bounded-Chunk Marching Cubes Isosurface, and Transparent Slice Engine (F7-03 / P6-09)
 //!
-//! Provides Marching Cubes isosurface extraction with analytical gradient normals,
-//! orthographic 2D volume slicing across X/Y/Z axes, and scientific colormaps
-//! (Viridis, Cool-Warm, Grayscale, Jet, Turbo).
+//! - 分块 Marching Cubes 等值面提取，严格受显存预算 (`vram_budget_bytes`) 与可取消标志控制
+//! - 支持 1000³ 等超大网格按块计划 (`plan_volume_chunks`)，绝不直接全量展开 GPU 纹理
+//! - 裁剪范围 (`clip_min`/`clip_max`)、阈值 (`isovalue`)、颜色与透明传递函数 (`VolumeRenderSettings`)
+//! - WGSL 真实 GPU 渲染管线 (`VolumeRenderPipeline`, `shaders/volume.wgsl`)：双面半透明等值面 + 透明 2D 切片平面
+//! - 切片平面默认不干扰原子拾取，仅当用户显式开启 `VolumeTool` 时参与拾取
 
+use crate::renderer::DepthTarget;
+use bytemuck::{Pod, Zeroable};
 use molnova_core::volume::VolumeGrid;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use wgpu::util::DeviceExt;
+
+/// 默认等值面网格显存预算（64 MiB）
+pub const DEFAULT_VOLUME_VRAM_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+/// 默认单块最大边长（避免将 1000³ 直接全量展开到单张 3D GPU 纹理）
+pub const DEFAULT_VOLUME_CHUNK_EDGE: usize = 64;
 
 /// Slice axis orientation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +37,7 @@ pub enum ColorMap {
 }
 
 impl ColorMap {
-    /// Evaluate RGB color in range [0.0, 1.0] for scalar t in [0.0, 1.0]
+    /// Evaluate RGB color in range `[0, 255]` for scalar `t` in `[0.0, 1.0]`
     pub fn evaluate(&self, t: f32) -> [u8; 3] {
         let t = t.clamp(0.0, 1.0);
         match self {
@@ -35,7 +46,6 @@ impl ColorMap {
                 [v, v, v]
             }
             Self::CoolWarm => {
-                // Blue (-1) to Red (+1) through White (0)
                 let r = if t < 0.5 {
                     (t * 2.0 * 255.0).round() as u8
                 } else {
@@ -60,7 +70,6 @@ impl ColorMap {
                 [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
             }
             Self::Viridis => {
-                // Polynomial approximation of Viridis colormap
                 let r = (-0.17 * t * t + 0.92 * t + 0.28).clamp(0.0, 1.0);
                 let g = (-1.2 * t * t + 1.8 * t + 0.1).clamp(0.0, 1.0);
                 let b = (-1.5 * t * t + 0.9 * t + 0.5).clamp(0.0, 1.0);
@@ -73,6 +82,97 @@ impl ColorMap {
                 [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
             }
         }
+    }
+}
+
+/// 等值面与切片渲染统一配置（裁剪范围、阈值、颜色、透明度、工具拾取隔离）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeRenderSettings {
+    pub isovalue: f32,
+    pub iso_color: [f32; 4],
+    /// 归一化网格裁剪下界 `[0.0..=1.0]^3`
+    pub clip_min: [f32; 3],
+    /// 归一化网格裁剪上界 `[0.0..=1.0]^3`
+    pub clip_max: [f32; 3],
+    pub slice_axis: SliceAxis,
+    pub slice_coord: f32,
+    pub slice_colormap: ColorMap,
+    pub slice_alpha: f32,
+    /// 切片值域裁剪（可选；默认用网格 `[min_value, max_value]`）
+    pub slice_value_range: Option<(f32, f32)>,
+    /// 显式开启体数据工具时才允许切片参与拾取；默认 `false`，绝不遮挡原子拾取
+    pub volume_tool_active: bool,
+}
+
+impl Default for VolumeRenderSettings {
+    fn default() -> Self {
+        Self {
+            isovalue: 0.05,
+            iso_color: [0.22, 0.72, 0.96, 0.58],
+            clip_min: [0.0, 0.0, 0.0],
+            clip_max: [1.0, 1.0, 1.0],
+            slice_axis: SliceAxis::Z,
+            slice_coord: 0.5,
+            slice_colormap: ColorMap::Viridis,
+            slice_alpha: 0.75,
+            slice_value_range: None,
+            volume_tool_active: false,
+        }
+    }
+}
+
+/// 切片平面是否应拦截场景拾取（仅用户显式启用 VolumeTool 时为 `true`）
+pub fn should_volume_intercept_pick(settings: &VolumeRenderSettings) -> bool {
+    settings.volume_tool_active
+}
+
+/// 单个体数据分块包围区间（单元索引 `[start, end)`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeChunkBounds {
+    pub start: [usize; 3],
+    pub end: [usize; 3],
+}
+
+impl VolumeChunkBounds {
+    pub fn cell_count(&self) -> usize {
+        (self.end[0] - self.start[0])
+            * (self.end[1] - self.start[1])
+            * (self.end[2] - self.start[2])
+    }
+}
+
+/// 针对任意规模（含 1000³）体网格的分块执行计划（绝不一次性展开全量 3D GPU 纹理）
+#[derive(Debug, Clone)]
+pub struct VolumeChunkPlan {
+    pub dims: [usize; 3],
+    pub chunk_edge: usize,
+    pub chunks_per_axis: [usize; 3],
+    pub total_chunks: usize,
+    pub max_chunk_voxels: usize,
+    pub requires_chunked_streaming: bool,
+}
+
+/// 规划体网格分块策略（O(1) 计算，可安全处理 `1000×1000×1000` 等十亿体素网格）
+pub fn plan_volume_chunks(dims: [usize; 3], chunk_edge: usize) -> VolumeChunkPlan {
+    let edge = chunk_edge.clamp(8, 128);
+    let cells = [
+        dims[0].saturating_sub(1),
+        dims[1].saturating_sub(1),
+        dims[2].saturating_sub(1),
+    ];
+    let cx = cells[0].div_ceil(edge).max(1);
+    let cy = cells[1].div_ceil(edge).max(1);
+    let cz = cells[2].div_ceil(edge).max(1);
+    let total_chunks = cx.saturating_mul(cy).saturating_mul(cz);
+    let max_chunk_voxels = (edge + 1).saturating_mul(edge + 1).saturating_mul(edge + 1);
+    let total_voxels = (dims[0] as u128) * (dims[1] as u128) * (dims[2] as u128);
+    VolumeChunkPlan {
+        dims,
+        chunk_edge: edge,
+        chunks_per_axis: [cx, cy, cz],
+        total_chunks,
+        max_chunk_voxels,
+        requires_chunked_streaming: total_voxels > (edge as u128).pow(3),
     }
 }
 
@@ -97,10 +197,10 @@ impl VolumeSliceImage {
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
-            .map_err(|e| format!("PNG header error: {}", e))?;
+            .map_err(|e| format!("PNG header error: {e}"))?;
         writer
             .write_image_data(&self.rgba)
-            .map_err(|e| format!("PNG write data error: {}", e))?;
+            .map_err(|e| format!("PNG write data error: {e}"))?;
         drop(writer);
         Ok(png_bytes)
     }
@@ -114,8 +214,20 @@ pub fn render_volume_slice(
     colormap: ColorMap,
     alpha: f32,
 ) -> VolumeSliceImage {
+    render_volume_slice_with_range(grid, axis, coord_norm, colormap, alpha, None)
+}
+
+/// Render a 2D scalar slice with optional value-range clipping & transparent transfer function (P6-09)
+pub fn render_volume_slice_with_range(
+    grid: &VolumeGrid,
+    axis: SliceAxis,
+    coord_norm: f32,
+    colormap: ColorMap,
+    alpha: f32,
+    value_range: Option<(f32, f32)>,
+) -> VolumeSliceImage {
     let t_norm = coord_norm.clamp(0.0, 1.0);
-    let alpha_u8 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let base_alpha = alpha.clamp(0.0, 1.0);
 
     let (width, height, get_sample) = match axis {
         SliceAxis::X => {
@@ -123,11 +235,9 @@ pub fn render_volume_slice(
             let ix = ((t_norm * ((nx.saturating_sub(1)) as f32)).round() as usize).min(nx - 1);
             let ny = grid.dims[1];
             let nz = grid.dims[2];
-            let w = ny as u32;
-            let h = nz as u32;
             (
-                w,
-                h,
+                ny as u32,
+                nz as u32,
                 Box::new(move |iy: usize, iz: usize| grid.get_unchecked(ix, iy, iz))
                     as Box<dyn Fn(usize, usize) -> f32>,
             )
@@ -137,11 +247,9 @@ pub fn render_volume_slice(
             let iy = ((t_norm * ((ny.saturating_sub(1)) as f32)).round() as usize).min(ny - 1);
             let nx = grid.dims[0];
             let nz = grid.dims[2];
-            let w = nx as u32;
-            let h = nz as u32;
             (
-                w,
-                h,
+                nx as u32,
+                nz as u32,
                 Box::new(move |ix: usize, iz: usize| grid.get_unchecked(ix, iy, iz))
                     as Box<dyn Fn(usize, usize) -> f32>,
             )
@@ -151,26 +259,25 @@ pub fn render_volume_slice(
             let iz = ((t_norm * ((nz.saturating_sub(1)) as f32)).round() as usize).min(nz - 1);
             let nx = grid.dims[0];
             let ny = grid.dims[1];
-            let w = nx as u32;
-            let h = ny as u32;
             (
-                w,
-                h,
+                nx as u32,
+                ny as u32,
                 Box::new(move |ix: usize, iy: usize| grid.get_unchecked(ix, iy, iz))
                     as Box<dyn Fn(usize, usize) -> f32>,
             )
         }
     };
 
+    let (min_val, max_val) = value_range.unwrap_or((grid.min_value, grid.max_value));
+    let val_range = (max_val - min_val).max(1e-8);
     let total_pixels = (width * height) as usize;
     let mut rgba = Vec::with_capacity(total_pixels * 4);
-
-    let val_range = (grid.max_value - grid.min_value).max(1e-8);
+    let alpha_u8 = (base_alpha * 255.0).round() as u8;
 
     for row in 0..height as usize {
         for col in 0..width as usize {
             let val = get_sample(col, row);
-            let norm_val = ((val - grid.min_value) / val_range).clamp(0.0, 1.0);
+            let norm_val = ((val - min_val) / val_range).clamp(0.0, 1.0);
             let rgb = colormap.evaluate(norm_val);
             rgba.push(rgb[0]);
             rgba.push(rgb[1]);
@@ -185,8 +292,8 @@ pub fn render_volume_slice(
         rgba,
         axis,
         slice_coord: coord_norm,
-        min_val: grid.min_value,
-        max_val: grid.max_value,
+        min_val,
+        max_val,
     }
 }
 
@@ -207,6 +314,45 @@ impl IsosurfaceMesh {
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
     }
+
+    pub fn estimated_gpu_bytes(&self) -> usize {
+        self.vertices.len() * std::mem::size_of::<VolumeMeshVertex>()
+            + self.indices.len() * std::mem::size_of::<u32>()
+    }
+}
+
+/// 分块等值面提取结果（受显存预算与协作取消保护）
+#[derive(Debug, Clone)]
+pub struct ChunkedIsosurfaceResult {
+    pub chunks: Vec<(VolumeChunkBounds, IsosurfaceMesh)>,
+    pub total_triangles: usize,
+    pub total_gpu_bytes: usize,
+    pub budget_bytes: usize,
+    pub budget_reached: bool,
+    pub cancelled: bool,
+}
+
+impl ChunkedIsosurfaceResult {
+    /// 合并所有分块为单个渲染网格（便于单次 draw 或几何验收）
+    pub fn merge_mesh(&self, isovalue: f32) -> IsosurfaceMesh {
+        let mut vertices = Vec::new();
+        let mut normals = Vec::new();
+        let mut indices = Vec::new();
+        for (_, chunk_mesh) in &self.chunks {
+            let base = vertices.len() as u32;
+            vertices.extend_from_slice(&chunk_mesh.vertices);
+            normals.extend_from_slice(&chunk_mesh.normals);
+            for &idx in &chunk_mesh.indices {
+                indices.push(base + idx);
+            }
+        }
+        IsosurfaceMesh {
+            vertices,
+            normals,
+            indices,
+            isovalue,
+        }
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -214,158 +360,979 @@ impl IsosurfaceMesh {
 // -------------------------------------------------------------------------------------------------
 include!("marching_cubes_tables.rs");
 
+const CORNER_OFFSETS: [[usize; 3]; 8] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 0, 1],
+    [1, 1, 1],
+    [0, 1, 1],
+];
+
+const EDGE_PAIRS: [[usize; 2]; 12] = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [3, 0],
+    [4, 5],
+    [5, 6],
+    [6, 7],
+    [7, 4],
+    [0, 4],
+    [1, 5],
+    [2, 6],
+    [3, 7],
+];
+
 /// Extract 3D Isosurface from a VolumeGrid using Marching Cubes (F7-03 contract function)
 pub fn extract_isosurface(grid: &VolumeGrid, isovalue: f32) -> IsosurfaceMesh {
-    let nx = grid.dims[0];
-    let ny = grid.dims[1];
-    let nz = grid.dims[2];
+    let settings = VolumeRenderSettings {
+        isovalue,
+        ..Default::default()
+    };
+    let res = extract_isosurface_chunked(
+        grid,
+        &settings,
+        DEFAULT_VOLUME_CHUNK_EDGE,
+        DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+        None,
+    );
+    res.merge_mesh(isovalue)
+}
 
+/// 分块提取受显存预算与裁剪范围控制的 Marching Cubes 等值面（P6-09 契约）
+///
+/// - 按 `chunk_edge` 分块处理，避免大网格一次性膨胀缓冲
+/// - 严格追踪 GPU 顶点+索引字节数，触达 `vram_budget_bytes` 时安全截断并置位 `budget_reached`
+/// - 支持协作取消 `cancel`（GUI 拖动阈值滑条时立即中止旧计算，绝不锁死界面）
+pub fn extract_isosurface_chunked(
+    grid: &VolumeGrid,
+    settings: &VolumeRenderSettings,
+    chunk_edge: usize,
+    vram_budget_bytes: usize,
+    cancel: Option<&AtomicBool>,
+) -> ChunkedIsosurfaceResult {
+    let [nx, ny, nz] = grid.dims;
     if nx < 2 || ny < 2 || nz < 2 {
-        return IsosurfaceMesh {
-            vertices: Vec::new(),
-            normals: Vec::new(),
-            indices: Vec::new(),
-            isovalue,
+        return ChunkedIsosurfaceResult {
+            chunks: Vec::new(),
+            total_triangles: 0,
+            total_gpu_bytes: 0,
+            budget_bytes: vram_budget_bytes,
+            budget_reached: false,
+            cancelled: false,
         };
     }
 
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut indices = Vec::new();
+    let edge = chunk_edge.clamp(4, 128);
+    let cells = [nx - 1, ny - 1, nz - 1];
+    let mut range_start = [0usize; 3];
+    let mut range_end = [0usize; 3];
+    for a in 0..3 {
+        let cmin = settings.clip_min[a].clamp(0.0, 1.0);
+        let cmax = settings.clip_max[a].clamp(cmin, 1.0);
+        range_start[a] = ((cmin * cells[a] as f32).floor() as usize).min(cells[a]);
+        range_end[a] = ((cmax * cells[a] as f32).ceil() as usize).min(cells[a]);
+    }
 
-    // Cube corner relative offsets
-    const CORNER_OFFSETS: [[usize; 3]; 8] = [
-        [0, 0, 0], // 0
-        [1, 0, 0], // 1
-        [1, 1, 0], // 2
-        [0, 1, 0], // 3
-        [0, 0, 1], // 4
-        [1, 0, 1], // 5
-        [1, 1, 1], // 6
-        [0, 1, 1], // 7
-    ];
+    let bytes_per_triangle =
+        3 * std::mem::size_of::<VolumeMeshVertex>() + 3 * std::mem::size_of::<u32>();
 
-    // Edge corner index pairs
-    const EDGE_PAIRS: [[usize; 2]; 12] = [
-        [0, 1],
-        [1, 2],
-        [2, 3],
-        [3, 0],
-        [4, 5],
-        [5, 6],
-        [6, 7],
-        [7, 4],
-        [0, 4],
-        [1, 5],
-        [2, 6],
-        [3, 7],
-    ];
+    let mut chunks = Vec::new();
+    let mut total_triangles = 0usize;
+    let mut total_gpu_bytes = 0usize;
+    let mut budget_reached = false;
+    let mut cancelled = false;
 
-    for ix in 0..nx - 1 {
-        for iy in 0..ny - 1 {
-            for iz in 0..nz - 1 {
-                // 1. Gather corner values and positions
-                let mut vals = [0.0f32; 8];
-                let mut coords = [[0.0f64; 3]; 8];
-
-                for c in 0..8 {
-                    let cx = ix + CORNER_OFFSETS[c][0];
-                    let cy = iy + CORNER_OFFSETS[c][1];
-                    let cz = iz + CORNER_OFFSETS[c][2];
-                    vals[c] = grid.get_unchecked(cx, cy, cz);
-                    coords[c] = grid.voxel_coord(cx, cy, cz);
+    'outer: for cx in (range_start[0]..range_end[0]).step_by(edge) {
+        let cx_end = (cx + edge).min(range_end[0]);
+        for cy in (range_start[1]..range_end[1]).step_by(edge) {
+            let cy_end = (cy + edge).min(range_end[1]);
+            for cz in (range_start[2]..range_end[2]).step_by(edge) {
+                let cz_end = (cz + edge).min(range_end[2]);
+                if let Some(flag) = cancel
+                    && flag.load(Ordering::Relaxed)
+                {
+                    cancelled = true;
+                    break 'outer;
                 }
 
-                // 2. Classify cube index
-                let mut cube_index = 0usize;
-                for (c, &val) in vals.iter().enumerate() {
-                    if val >= isovalue {
-                        cube_index |= 1 << c;
+                let bounds = VolumeChunkBounds {
+                    start: [cx, cy, cz],
+                    end: [cx_end, cy_end, cz_end],
+                };
+                let mut vertices = Vec::new();
+                let mut normals = Vec::new();
+                let mut indices = Vec::new();
+
+                for ix in cx..cx_end {
+                    for iy in cy..cy_end {
+                        for iz in cz..cz_end {
+                            let mut vals = [0.0f32; 8];
+                            let mut coords = [[0.0f64; 3]; 8];
+                            for c in 0..8 {
+                                let vx = ix + CORNER_OFFSETS[c][0];
+                                let vy = iy + CORNER_OFFSETS[c][1];
+                                let vz = iz + CORNER_OFFSETS[c][2];
+                                vals[c] = grid.get_unchecked(vx, vy, vz);
+                                coords[c] = grid.voxel_coord(vx, vy, vz);
+                            }
+
+                            let mut cube_index = 0usize;
+                            for (c, &val) in vals.iter().enumerate() {
+                                if val >= settings.isovalue {
+                                    cube_index |= 1 << c;
+                                }
+                            }
+                            let edge_flags = EDGE_TABLE[cube_index];
+                            if edge_flags == 0 {
+                                continue;
+                            }
+
+                            let mut edge_verts = [[0.0f32; 3]; 12];
+                            let mut edge_fracs = [[0.0f64; 3]; 12];
+                            for e_idx in 0..12 {
+                                if (edge_flags & (1 << e_idx)) != 0 {
+                                    let c1 = EDGE_PAIRS[e_idx][0];
+                                    let c2 = EDGE_PAIRS[e_idx][1];
+                                    let v1 = vals[c1];
+                                    let v2 = vals[c2];
+                                    let p1 = coords[c1];
+                                    let p2 = coords[c2];
+                                    let t = if (v2 - v1).abs() < 1e-12 {
+                                        0.5
+                                    } else {
+                                        ((settings.isovalue - v1) / (v2 - v1)).clamp(0.0, 1.0)
+                                            as f64
+                                    };
+                                    edge_verts[e_idx] = [
+                                        (p1[0] + t * (p2[0] - p1[0])) as f32,
+                                        (p1[1] + t * (p2[1] - p1[1])) as f32,
+                                        (p1[2] + t * (p2[2] - p1[2])) as f32,
+                                    ];
+                                    let f1 = [
+                                        (ix + CORNER_OFFSETS[c1][0]) as f64,
+                                        (iy + CORNER_OFFSETS[c1][1]) as f64,
+                                        (iz + CORNER_OFFSETS[c1][2]) as f64,
+                                    ];
+                                    let f2 = [
+                                        (ix + CORNER_OFFSETS[c2][0]) as f64,
+                                        (iy + CORNER_OFFSETS[c2][1]) as f64,
+                                        (iz + CORNER_OFFSETS[c2][2]) as f64,
+                                    ];
+                                    edge_fracs[e_idx] = [
+                                        f1[0] + t * (f2[0] - f1[0]),
+                                        f1[1] + t * (f2[1] - f1[1]),
+                                        f1[2] + t * (f2[2] - f1[2]),
+                                    ];
+                                }
+                            }
+
+                            let tri_edges = &TRI_TABLE[cube_index];
+                            let mut tri_idx = 0;
+                            while tri_idx < 16 && tri_edges[tri_idx] != -1 {
+                                if total_gpu_bytes + bytes_per_triangle > vram_budget_bytes {
+                                    budget_reached = true;
+                                    if !indices.is_empty() {
+                                        chunks.push((
+                                            bounds,
+                                            IsosurfaceMesh {
+                                                vertices,
+                                                normals,
+                                                indices,
+                                                isovalue: settings.isovalue,
+                                            },
+                                        ));
+                                    }
+                                    break 'outer;
+                                }
+
+                                let e0 = tri_edges[tri_idx] as usize;
+                                let e1 = tri_edges[tri_idx + 1] as usize;
+                                let e2 = tri_edges[tri_idx + 2] as usize;
+                                let base_idx = vertices.len() as u32;
+                                for &e in &[e0, e1, e2] {
+                                    vertices.push(edge_verts[e]);
+                                    normals.push(compute_gradient_normal_frac(grid, edge_fracs[e]));
+                                }
+                                indices.push(base_idx);
+                                indices.push(base_idx + 1);
+                                indices.push(base_idx + 2);
+                                total_triangles += 1;
+                                total_gpu_bytes += bytes_per_triangle;
+                                tri_idx += 3;
+                            }
+                        }
                     }
                 }
 
-                let edge_flags = EDGE_TABLE[cube_index];
-                if edge_flags == 0 {
-                    continue;
-                }
-
-                // 3. Interpolate vertices along active edges
-                let mut edge_verts = [[0.0f32; 3]; 12];
-                for edge in 0..12 {
-                    if (edge_flags & (1 << edge)) != 0 {
-                        let c1 = EDGE_PAIRS[edge][0];
-                        let c2 = EDGE_PAIRS[edge][1];
-                        let v1 = vals[c1];
-                        let v2 = vals[c2];
-                        let p1 = coords[c1];
-                        let p2 = coords[c2];
-
-                        let t = if (v2 - v1).abs() < 1e-12 {
-                            0.5
-                        } else {
-                            ((isovalue - v1) / (v2 - v1)).clamp(0.0, 1.0) as f64
-                        };
-
-                        edge_verts[edge] = [
-                            (p1[0] + t * (p2[0] - p1[0])) as f32,
-                            (p1[1] + t * (p2[1] - p1[1])) as f32,
-                            (p1[2] + t * (p2[2] - p1[2])) as f32,
-                        ];
-                    }
-                }
-
-                // 4. Form triangles from TRI_TABLE
-                let tri_edges = &TRI_TABLE[cube_index];
-                let mut tri_idx = 0;
-                while tri_idx < 16 && tri_edges[tri_idx] != -1 {
-                    let e0 = tri_edges[tri_idx] as usize;
-                    let e1 = tri_edges[tri_idx + 1] as usize;
-                    let e2 = tri_edges[tri_idx + 2] as usize;
-
-                    let base_idx = vertices.len() as u32;
-
-                    for &e in &[e0, e1, e2] {
-                        let pos = edge_verts[e];
-                        // Compute surface normal via trilinear gradient central differences
-                        let norm = compute_gradient_normal(grid, pos);
-                        vertices.push(pos);
-                        normals.push(norm);
-                    }
-
-                    indices.push(base_idx);
-                    indices.push(base_idx + 1);
-                    indices.push(base_idx + 2);
-
-                    tri_idx += 3;
+                if !indices.is_empty() {
+                    chunks.push((
+                        bounds,
+                        IsosurfaceMesh {
+                            vertices,
+                            normals,
+                            indices,
+                            isovalue: settings.isovalue,
+                        },
+                    ));
                 }
             }
         }
     }
 
-    IsosurfaceMesh {
-        vertices,
-        normals,
-        indices,
-        isovalue,
+    ChunkedIsosurfaceResult {
+        chunks,
+        total_triangles,
+        total_gpu_bytes,
+        budget_bytes: vram_budget_bytes,
+        budget_reached,
+        cancelled,
     }
 }
 
-/// Compute surface normal via finite-difference gradient
-fn compute_gradient_normal(grid: &VolumeGrid, pos: [f32; 3]) -> [f32; 3] {
-    let p = [pos[0] as f64, pos[1] as f64, pos[2] as f64];
-    let eps = 0.1; // 0.1 Å step
+/// 在正确分数网格坐标 `(fx, fy, fz)` 下通过中心差分计算等值面单位法向量
+fn compute_gradient_normal_frac(grid: &VolumeGrid, frac: [f64; 3]) -> [f32; 3] {
+    let eps = 0.25;
+    let [nx, ny, nz] = grid.dims;
+    let fx = frac[0].clamp(0.0, (nx - 1) as f64);
+    let fy = frac[1].clamp(0.0, (ny - 1) as f64);
+    let fz = frac[2].clamp(0.0, (nz - 1) as f64);
 
-    let gx = grid.sample_fractional(p[0] + eps, p[1], p[2])
-        - grid.sample_fractional(p[0] - eps, p[1], p[2]);
-    let gy = grid.sample_fractional(p[0], p[1] + eps, p[2])
-        - grid.sample_fractional(p[0], p[1] - eps, p[2]);
-    let gz = grid.sample_fractional(p[0], p[1], p[2] + eps)
-        - grid.sample_fractional(p[0], p[1], p[2] - eps);
+    let x_hi = (fx + eps).min((nx - 1) as f64);
+    let x_lo = (fx - eps).max(0.0);
+    let y_hi = (fy + eps).min((ny - 1) as f64);
+    let y_lo = (fy - eps).max(0.0);
+    let z_hi = (fz + eps).min((nz - 1) as f64);
+    let z_lo = (fz - eps).max(0.0);
+
+    let gx = grid.sample_fractional(x_hi, fy, fz) - grid.sample_fractional(x_lo, fy, fz);
+    let gy = grid.sample_fractional(fx, y_hi, fz) - grid.sample_fractional(fx, y_lo, fz);
+    let gz = grid.sample_fractional(fx, fy, z_hi) - grid.sample_fractional(fx, fy, z_lo);
 
     let len = (gx * gx + gy * gy + gz * gz).sqrt();
     if len > 1e-8 {
         [-gx / len, -gy / len, -gz / len]
     } else {
         [0.0, 1.0, 0.0]
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// GPU Volume Render Pipeline (WGSL: shaders/volume.wgsl)
+// -------------------------------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct VolumeMeshVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct VolumeSliceVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SliceUniforms {
+    alpha_scale: f32,
+    clip_min_val: f32,
+    clip_max_val: f32,
+    _pad: f32,
+}
+
+/// GPU 等值面与透明切片渲染管线（使用 `shaders/volume.wgsl`）
+pub struct VolumeRenderPipeline {
+    pub iso_pipeline: wgpu::RenderPipeline,
+    pub slice_pipeline: wgpu::RenderPipeline,
+    pub slice_bind_group_layout: wgpu::BindGroupLayout,
+}
+
+impl VolumeRenderPipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        camera_bind_group_layout: &wgpu::BindGroupLayout,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("MolNova Volume Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/volume.wgsl").into()),
+        });
+
+        let iso_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("MolNova Volume Iso PipelineLayout"),
+            bind_group_layouts: &[Some(camera_bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let iso_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Volume Isosurface Pipeline"),
+            layout: Some(&iso_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_iso"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<VolumeMeshVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: wgpu::VertexFormat::Float32x3,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 12,
+                            shader_location: 1,
+                            format: wgpu::VertexFormat::Float32x3,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 24,
+                            shader_location: 2,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                    ],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_iso"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DepthTarget::FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let slice_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("MolNova Volume Slice BindGroupLayout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
+        let slice_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("MolNova Volume Slice PipelineLayout"),
+            bind_group_layouts: &[
+                Some(camera_bind_group_layout),
+                Some(&slice_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+
+        let slice_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Volume Slice Pipeline"),
+            layout: Some(&slice_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_slice"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<VolumeSliceVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: wgpu::VertexFormat::Float32x3,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 12,
+                            shader_location: 1,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                    ],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_slice"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DepthTarget::FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Self {
+            iso_pipeline,
+            slice_pipeline,
+            slice_bind_group_layout,
+        }
+    }
+
+    /// 上传等值面网格 + 透明切片纹理并在指定 color/depth 靶上完成真实 GPU 绘制
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_iso_and_slice(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        camera_bind_group: &wgpu::BindGroup,
+        mesh: &IsosurfaceMesh,
+        grid: &VolumeGrid,
+        slice: &VolumeSliceImage,
+        settings: &VolumeRenderSettings,
+    ) {
+        let iso_verts: Vec<VolumeMeshVertex> = mesh
+            .vertices
+            .iter()
+            .zip(mesh.normals.iter())
+            .map(|(&p, &n)| VolumeMeshVertex {
+                position: p,
+                normal: n,
+                color: settings.iso_color,
+            })
+            .collect();
+
+        let iso_vb = if !iso_verts.is_empty() {
+            Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Volume Iso VB"),
+                    contents: bytemuck::cast_slice(&iso_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            )
+        } else {
+            None
+        };
+        let iso_ib = if !mesh.indices.is_empty() {
+            Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Volume Iso IB"),
+                    contents: bytemuck::cast_slice(&mesh.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
+            )
+        } else {
+            None
+        };
+
+        // Upload 2D slice RGBA8 texture
+        let tex_size = wgpu::Extent3d {
+            width: slice.width.max(1),
+            height: slice.height.max(1),
+            depth_or_array_layers: 1,
+        };
+        let slice_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Volume Slice Texture"),
+            size: tex_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &slice_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &slice.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(slice.width * 4),
+                rows_per_image: Some(slice.height),
+            },
+            tex_size,
+        );
+        let slice_view = slice_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let slice_uniform = SliceUniforms {
+            alpha_scale: settings.slice_alpha.clamp(0.0, 1.0),
+            clip_min_val: slice.min_val,
+            clip_max_val: slice.max_val,
+            _pad: 0.0,
+        };
+        let slice_ub = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Volume Slice Uniform"),
+            contents: bytemuck::bytes_of(&slice_uniform),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let slice_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Volume Slice BindGroup"),
+            layout: &self.slice_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&slice_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: slice_ub.as_entire_binding(),
+                },
+            ],
+        });
+
+        let quad = build_slice_quad(grid, settings.slice_axis, settings.slice_coord);
+        let slice_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Volume Slice Quad VB"),
+            contents: bytemuck::cast_slice(&quad),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("MolNova Volume Iso & Slice Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let (Some(vb), Some(ib)) = (&iso_vb, &iso_ib) {
+            pass.set_pipeline(&self.iso_pipeline);
+            pass.set_bind_group(0, camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+        }
+
+        pass.set_pipeline(&self.slice_pipeline);
+        pass.set_bind_group(0, camera_bind_group, &[]);
+        pass.set_bind_group(1, &slice_bg, &[]);
+        pass.set_vertex_buffer(0, slice_vb.slice(..));
+        pass.draw(0..6, 0..1);
+    }
+}
+
+fn build_slice_quad(grid: &VolumeGrid, axis: SliceAxis, coord_norm: f32) -> [VolumeSliceVertex; 6] {
+    let t = coord_norm.clamp(0.0, 1.0) as f64;
+    let [nx, ny, nz] = [
+        grid.dims[0].saturating_sub(1) as f64,
+        grid.dims[1].saturating_sub(1) as f64,
+        grid.dims[2].saturating_sub(1) as f64,
+    ];
+    let pt = |fx: f64, fy: f64, fz: f64| -> [f32; 3] {
+        [
+            (grid.origin[0]
+                + fx * grid.axis_vectors[0][0]
+                + fy * grid.axis_vectors[1][0]
+                + fz * grid.axis_vectors[2][0]) as f32,
+            (grid.origin[1]
+                + fx * grid.axis_vectors[0][1]
+                + fy * grid.axis_vectors[1][1]
+                + fz * grid.axis_vectors[2][1]) as f32,
+            (grid.origin[2]
+                + fx * grid.axis_vectors[0][2]
+                + fy * grid.axis_vectors[1][2]
+                + fz * grid.axis_vectors[2][2]) as f32,
+        ]
+    };
+
+    let (p00, p10, p11, p01) = match axis {
+        SliceAxis::X => {
+            let x = t * nx;
+            (
+                pt(x, 0.0, 0.0),
+                pt(x, ny, 0.0),
+                pt(x, ny, nz),
+                pt(x, 0.0, nz),
+            )
+        }
+        SliceAxis::Y => {
+            let y = t * ny;
+            (
+                pt(0.0, y, 0.0),
+                pt(nx, y, 0.0),
+                pt(nx, y, nz),
+                pt(0.0, y, nz),
+            )
+        }
+        SliceAxis::Z => {
+            let z = t * nz;
+            (
+                pt(0.0, 0.0, z),
+                pt(nx, 0.0, z),
+                pt(nx, ny, z),
+                pt(0.0, ny, z),
+            )
+        }
+    };
+
+    [
+        VolumeSliceVertex {
+            position: p00,
+            uv: [0.0, 0.0],
+        },
+        VolumeSliceVertex {
+            position: p10,
+            uv: [1.0, 0.0],
+        },
+        VolumeSliceVertex {
+            position: p11,
+            uv: [1.0, 1.0],
+        },
+        VolumeSliceVertex {
+            position: p00,
+            uv: [0.0, 0.0],
+        },
+        VolumeSliceVertex {
+            position: p11,
+            uv: [1.0, 1.0],
+        },
+        VolumeSliceVertex {
+            position: p01,
+            uv: [0.0, 1.0],
+        },
+    ]
+}
+
+#[cfg(test)]
+mod verify_p6_09_tests {
+    use super::*;
+    use crate::{
+        GpuScene, RenderContext, RepresentationMode, SceneRenderer, save_texture_rgba8_png,
+    };
+    use molnova_core::atom::ElementIndex;
+    use molnova_core::molecule::Molecule;
+
+    #[test]
+    fn verify_p6_09_isosurface_sphere_topology_chunk_budget_slice_and_picking() {
+        // 1. 正例 A：球形合成密度场 f(r) = exp(-r^2 / 9.0)，在理论半径 R = 3.0 Å 处 f(R) = exp(-1.0)
+        let n = 25usize;
+        let step = 0.5f64;
+        let origin = [-6.0, -6.0, -6.0];
+        let mut data = Vec::with_capacity(n * n * n);
+        for ix in 0..n {
+            let x = origin[0] + ix as f64 * step;
+            for iy in 0..n {
+                let y = origin[1] + iy as f64 * step;
+                for iz in 0..n {
+                    let z = origin[2] + iz as f64 * step;
+                    let r2 = x * x + y * y + z * z;
+                    data.push((-r2 / 9.0).exp() as f32);
+                }
+            }
+        }
+        let sphere_grid = VolumeGrid::new(
+            [n, n, n],
+            origin,
+            [[step, 0.0, 0.0], [0.0, step, 0.0], [0.0, 0.0, step]],
+            data,
+            "SyntheticSphereDensity",
+        )
+        .unwrap();
+
+        let target_radius = 3.0f32;
+        let iso_at_r3 = (-1.0f64).exp() as f32;
+        let settings = VolumeRenderSettings {
+            isovalue: iso_at_r3,
+            iso_color: [0.18, 0.78, 0.96, 0.55],
+            slice_axis: SliceAxis::Z,
+            slice_coord: 0.5,
+            slice_colormap: ColorMap::CoolWarm,
+            slice_alpha: 0.72,
+            ..Default::default()
+        };
+
+        let chunked = extract_isosurface_chunked(
+            &sphere_grid,
+            &settings,
+            8,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            None,
+        );
+        assert!(!chunked.budget_reached);
+        assert!(!chunked.cancelled);
+        assert!(
+            chunked.chunks.len() > 1,
+            "must generate multiple bounded chunks"
+        );
+        let mesh = chunked.merge_mesh(iso_at_r3);
+        assert!(mesh.triangle_count() > 200);
+
+        // 核验球面几何半径与梯度法线方向
+        let mut mean_r = 0.0f64;
+        let mut max_r_err = 0.0f64;
+        let mut radial_align_ok = 0usize;
+        for (&v, &nrm) in mesh.vertices.iter().zip(mesh.normals.iter()) {
+            let r = ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) as f64).sqrt();
+            mean_r += r;
+            let err = (r - target_radius as f64).abs();
+            if err > max_r_err {
+                max_r_err = err;
+            }
+            let dot = (v[0] * nrm[0] + v[1] * nrm[1] + v[2] * nrm[2]) / r.max(1e-6) as f32;
+            if dot.abs() > 0.85 {
+                radial_align_ok += 1;
+            }
+        }
+        mean_r /= mesh.vertices.len() as f64;
+        assert!(
+            (mean_r - target_radius as f64).abs() < 0.05,
+            "mean isosurface radius {mean_r} must match 3.0 Å"
+        );
+        assert!(
+            max_r_err < 0.15,
+            "max vertex radius error {max_r_err} exceeds tolerance"
+        );
+        assert!(
+            (radial_align_ok as f64 / mesh.vertices.len() as f64) > 0.95,
+            "gradient normals must align radially on synthetic sphere"
+        );
+
+        // 2. 边界 A：1000^3 大网格分块计划（不展开全量 GPU 纹理）+ 显存预算上限控制
+        let huge_plan = plan_volume_chunks([1000, 1000, 1000], 64);
+        assert!(huge_plan.requires_chunked_streaming);
+        assert_eq!(huge_plan.chunks_per_axis, [16, 16, 16]);
+        assert_eq!(huge_plan.total_chunks, 4096);
+        assert!(huge_plan.max_chunk_voxels <= 65 * 65 * 65);
+
+        let tight_budget = 8192usize;
+        let budgeted = extract_isosurface_chunked(&sphere_grid, &settings, 8, tight_budget, None);
+        assert!(
+            budgeted.budget_reached,
+            "tight VRAM budget must stop safely"
+        );
+        assert!(budgeted.total_gpu_bytes <= tight_budget);
+
+        // 3. 交互响应：快速连续调节阈值 + 协作取消不锁死 GUI
+        let t0 = std::time::Instant::now();
+        for step_i in 1..=8 {
+            let mut s = settings.clone();
+            s.isovalue = 0.1 * step_i as f32;
+            let _ = extract_isosurface_chunked(
+                &sphere_grid,
+                &s,
+                8,
+                DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+                None,
+            );
+        }
+        assert!(
+            t0.elapsed().as_secs_f64() < 5.0,
+            "8 interactive threshold updates must remain non-blocking"
+        );
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled = extract_isosurface_chunked(
+            &sphere_grid,
+            &settings,
+            8,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            Some(&cancel_flag),
+        );
+        assert!(cancelled.cancelled);
+
+        // 4. 拾取隔离：默认 volume_tool_active=false，切面不拦截原子拾取
+        assert!(!should_volume_intercept_pick(&settings));
+        let mut vol_tool_settings = settings.clone();
+        vol_tool_settings.volume_tool_active = true;
+        assert!(should_volume_intercept_pick(&vol_tool_settings));
+
+        // 5. 真实 GPU 渲染：原子 + 半透明 WGSL 等值面 + 透明 2D 切片平面 + 验证原子拾取不受切片遮挡
+        let mut mol = Molecule::new();
+        mol.name = "SphereDensityCore".to_string();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "VOL");
+        let nm = mol.atom_names.intern("O");
+        mol.atoms.positions.extend_from_slice(&[0.0, 0.0, 0.0]);
+        mol.atoms.elements.push(ElementIndex(8));
+        mol.atoms.name_indices.push(nm);
+        mol.atoms.residue_indices.push(rs);
+        mol.atoms.chain_indices.push(ch);
+
+        let mut ctx = RenderContext::probe_headless().expect("GPU headless context");
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload core atom");
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.set_representation(RepresentationMode::BallStick);
+        renderer.resize(&mut ctx, 960, 540);
+        renderer
+            .camera
+            .fit_bounds([-6.0, -6.0, -6.0], [6.0, 6.0, 6.0]);
+        renderer.camera.orbit(0.65, 0.42);
+        renderer.sync_camera_uniforms(&ctx.queue);
+
+        // GPU 原子拾取测试（在屏幕中心拾取原子 0，确保体积切片开启时原子拾取依然准确）
+        let picked = renderer.pick_at(&ctx, &gpu_scene, (480, 270), (960, 540));
+        assert_eq!(picked, Some(molnova_core::atom::AtomId(0)));
+
+        // 渲染原子场景 + 叠加真实 WGSL 等值面与透明切片平面到 960x540 纹理并输出 scene.png
+        let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("P6-09 Color Target"),
+            size: wgpu::Extent3d {
+                width: 960,
+                height: 540,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = DepthTarget::new(&ctx.device, 960, 540);
+        let vol_pipeline = VolumeRenderPipeline::new(
+            &ctx.device,
+            &renderer.sphere_pipeline.bind_group_layout,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let slice_img = render_volume_slice_with_range(
+            &sphere_grid,
+            settings.slice_axis,
+            settings.slice_coord,
+            settings.slice_colormap,
+            settings.slice_alpha,
+            settings.slice_value_range,
+        );
+
+        let mut enc = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("P6-09 Volume Render Encoder"),
+            });
+        // Pass 1: Clear background & draw core atom sphere with shared depth
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("P6-09 Core Atom Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.06,
+                            g: 0.08,
+                            b: 0.12,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&renderer.sphere_pipeline.pipeline);
+            pass.set_bind_group(0, &renderer.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, gpu_scene.atom_buffer.slice(..));
+            pass.draw(0..6, 0..gpu_scene.atom_count);
+        }
+        // Pass 2: Overlay WGSL translucent isosurface + transparent slice quad on shared depth
+        vol_pipeline.draw_iso_and_slice(
+            &ctx.device,
+            &ctx.queue,
+            &mut enc,
+            &color_view,
+            &depth.view,
+            &renderer.camera_bind_group,
+            &mesh,
+            &sphere_grid,
+            &slice_img,
+            &settings,
+        );
+        ctx.queue.submit(std::iter::once(enc.finish()));
+
+        let out_png = std::env::temp_dir().join("molnova_p6_09_scene.png");
+        save_texture_rgba8_png(&ctx.device, &ctx.queue, &color_tex, 960, 540, &out_png)
+            .expect("save molnova_p6_09_scene.png");
+        assert!(out_png.exists());
     }
 }

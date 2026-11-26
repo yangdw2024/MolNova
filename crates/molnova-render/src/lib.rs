@@ -55,5 +55,9 @@ pub use stats::GpuFrameStats;
 pub use upload::GpuScene;
 pub use visibility::VisibilitySet;
 pub use volume::{
-    ColorMap, IsosurfaceMesh, SliceAxis, VolumeSliceImage, extract_isosurface, render_volume_slice,
+    ChunkedIsosurfaceResult, ColorMap, DEFAULT_VOLUME_CHUNK_EDGE, DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+    IsosurfaceMesh, SliceAxis, VolumeChunkBounds, VolumeChunkPlan, VolumeMeshVertex,
+    VolumeRenderPipeline, VolumeRenderSettings, VolumeSliceImage, VolumeSliceVertex,
+    extract_isosurface, extract_isosurface_chunked, plan_volume_chunks, render_volume_slice,
+    render_volume_slice_with_range, should_volume_intercept_pick,
 };
