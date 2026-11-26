@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-07",
+  "test_selector": "verify_p4_07",
+  "code_commit": "6fe97e86b49e4e843fc0b65d5ed1402a01cac421",
+  "checks": [
+    {
+      "name": "verify_p4_07 project_radius_px, 15% hysteresis no-flicker, 100M proxy budget, forced-fine selection/anchors, proxy click refinement",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

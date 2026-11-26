@@ -1,0 +1,7 @@
+
+running 2 tests
+test visibility::p4_07_tests::verify_p4_07_100m_panorama_budget_proxy_click_refinement_and_negative_guards ... ok
+test visibility::p4_07_tests::verify_p4_07_lod_thresholds_15pct_hysteresis_no_flicker_and_forced_fine ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
