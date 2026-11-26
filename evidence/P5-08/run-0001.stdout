@@ -1,0 +1,7 @@
+
+running 2 tests
+test post::ssao::verify_p5_08_tests::verify_p5_08_gpu_impostor_depth_ssao_picking_invariance_and_rotation ... ok
+test post::ssao::verify_p5_08_tests::verify_p5_08_tier_gate_sample_clamp_and_viewport_resize_rebuild ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.80s
+

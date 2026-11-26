@@ -1,0 +1,27 @@
+{
+  "task_id": "P5-08",
+  "test_selector": "verify_p5_08",
+  "code_commit": "3550ddb80f5dc37d562077117c584b3fe74e014f",
+  "checks": [
+    {
+      "name": "verify_p5_08 GPU tier gate (Discrete ON, Integrated/Software OFF, UI manual override), 1..=16 sample clamp, viewport resize and device rebuild",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "verify_p5_08 real GPU ray-sphere impostor depth SSAO contact darkening, zero background halo, camera rotation stability, and picking depth invariance",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 SSAO cluster render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
