@@ -387,3 +387,207 @@ fn verify_p4_03_negative_bounds_and_selection_migration_on_cache_rebuild() {
     assert!(!same.layout_changed);
     assert_eq!(same.sets, named_sets);
 }
+
+// ============================================================================
+// P4-04 · 流式缓存生成及原子提交
+// ============================================================================
+
+#[inline]
+fn p4_04_oracle_atom(atom_id: u64) -> ([f64; 3], u8) {
+    let mut x = atom_id.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let y = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let z = y ^ (y >> 31);
+    let px = ((x & 0xFFFF_FFFF) as f64) * 1e-4 - 200_000.0;
+    let py = ((y & 0xFFFF_FFFF) as f64) * 1e-4 - 200_000.0;
+    let pz = ((z & 0xFFFF_FFFF) as f64) * 1e-4 - 200_000.0;
+    let el = ((z % 18) + 1) as u8;
+    ([px, py, pz], el)
+}
+
+#[test]
+fn verify_p4_04_streaming_empty_1m_10m_roundtrip_and_random_1000_atoms() {
+    use molnova_core::atom::{AtomId, TileId};
+    use molnova_core::storage::reader::MnovReader;
+    use molnova_core::storage::writer::{MnovWriter, MnovWriterOptions, STREAM_TILE_ATOM_BYTES};
+
+    let base_dir = std::env::temp_dir().join("molnova_verify_p4_04_roundtrip");
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    // 1. 边界：0 原子空文件流式提交与读取
+    let empty_path = base_dir.join("empty.mnov");
+    let empty_summary = MnovWriter::create(&empty_path, MnovWriterOptions::default())
+        .unwrap()
+        .finalize()
+        .unwrap();
+    assert_eq!(empty_summary.total_atoms, 0);
+    assert_eq!(empty_summary.tile_count, 0);
+    let mut empty_reader = MnovReader::open(&empty_path).unwrap();
+    assert_eq!(empty_reader.total_atoms(), 0);
+    assert!(empty_reader.read_precise(AtomId(0)).is_err());
+
+    // 2. 正例：1M 与 10M 流式分块生成、限制内存峰值、随机 1000 atom 精确一致
+    for &(label, total_n) in &[("1m", 1_000_000u64), ("10m", 10_000_000u64)] {
+        let out_path = base_dir.join(format!("scene_{label}.mnov"));
+        let batch_cap = 65_536usize;
+        let mut writer = MnovWriter::create(
+            &out_path,
+            MnovWriterOptions {
+                max_batch_atoms: batch_cap,
+                max_file_bytes: None,
+                source_sha256: Some(format!("sha256_{label}_deterministic")),
+            },
+        )
+        .unwrap();
+
+        let mut batch_pos = Vec::with_capacity(batch_cap);
+        let mut batch_el = Vec::with_capacity(batch_cap);
+        let mut id = 0u64;
+        while id < total_n {
+            batch_pos.clear();
+            batch_el.clear();
+            let end = (id + batch_cap as u64).min(total_n);
+            for cur in id..end {
+                let (p, el) = p4_04_oracle_atom(cur);
+                batch_pos.push(p);
+                batch_el.push(el);
+            }
+            writer.write_batch(&batch_pos, &batch_el).unwrap();
+            id = end;
+        }
+        let summary = writer.finalize().unwrap();
+        assert_eq!(summary.total_atoms, total_n);
+        assert!(
+            summary.peak_batch_buffer_bytes <= batch_cap * STREAM_TILE_ATOM_BYTES,
+            "batch buffer peak {} exceeded cap",
+            summary.peak_batch_buffer_bytes
+        );
+
+        let mut reader = MnovReader::open(&out_path).unwrap();
+        assert_eq!(reader.total_atoms(), total_n);
+        assert_eq!(
+            reader.source_sha256(),
+            Some(format!("sha256_{label}_deterministic").as_str())
+        );
+
+        // 首、尾与随机 1000 个 AtomId 精确回读校验
+        let mut probe_ids = Vec::with_capacity(1002);
+        probe_ids.push(0u64);
+        probe_ids.push(total_n - 1);
+        let mut rng = 0x517C_C1B7_2722_0A95u64 ^ total_n;
+        for _ in 0..1000 {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            probe_ids.push(rng % total_n);
+        }
+        for &aid in &probe_ids {
+            let got = reader.read_precise(AtomId(aid as u32)).unwrap();
+            let (exp_pos, exp_el) = p4_04_oracle_atom(aid);
+            assert_eq!(got.atom_id, AtomId(aid as u32));
+            assert_eq!(got.position, exp_pos);
+            assert_eq!(got.element, exp_el);
+        }
+
+        // read_tile 整块校验
+        let tile0 = reader.read_tile(TileId(0)).unwrap();
+        assert_eq!(tile0.record.atom_count as usize, batch_cap);
+        assert_eq!(tile0.positions[0], p4_04_oracle_atom(0).0);
+
+        // 立即删除大临时文件释放磁盘空间
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn verify_p4_04_disk_full_abnormal_drop_and_crc_corruption_preserve_old_cache() {
+    use molnova_core::atom::{AtomId, TileId};
+    use molnova_core::storage::format::MnovError;
+    use molnova_core::storage::reader::MnovReader;
+    use molnova_core::storage::writer::{MnovWriter, MnovWriterOptions, cleanup_stale_temps};
+
+    let base_dir = std::env::temp_dir().join("molnova_verify_p4_04_faults");
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    // 1. 先原子提交一份合法旧缓存
+    let target = base_dir.join("valid_cache.mnov");
+    {
+        let mut w = MnovWriter::create(&target, MnovWriterOptions::default()).unwrap();
+        w.write_batch(&[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &[6, 8])
+            .unwrap();
+        w.finalize().unwrap();
+    }
+    let original_bytes = std::fs::read(&target).unwrap();
+
+    // 2. 反例：模拟磁盘满（max_file_bytes 过小）写同一目标，必须返回错误、清理 temp，且旧缓存逐字节完好
+    let tmp_disk_full;
+    {
+        let mut w = MnovWriter::create(
+            &target,
+            MnovWriterOptions {
+                max_batch_atoms: 16,
+                max_file_bytes: Some(160), // 仅够写头，不够写 tile
+                source_sha256: None,
+            },
+        )
+        .unwrap();
+        tmp_disk_full = w.temp_path().to_path_buf();
+        let err = w.write_batch(&[[9.0, 9.0, 9.0]; 10], &[7; 10]);
+        assert!(err.is_err(), "simulated disk full must return Err");
+    }
+    assert!(
+        !tmp_disk_full.exists(),
+        "Drop after disk full must delete temp file"
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        original_bytes,
+        "old valid cache must remain byte-for-byte intact after disk full"
+    );
+
+    // 3. 反例：异常退出 / 取消（未调用 finalize 直接 Drop 或 abort）清理 temp 且不破坏旧缓存
+    let tmp_aborted;
+    {
+        let mut w = MnovWriter::create(&target, MnovWriterOptions::default()).unwrap();
+        tmp_aborted = w.temp_path().to_path_buf();
+        w.write_batch(&[[99.0, 88.0, 77.0]], &[1]).unwrap();
+        assert!(tmp_aborted.exists());
+        // 不调用 finalize 直接离开作用域模拟崩溃/取消
+    }
+    assert!(
+        !tmp_aborted.exists(),
+        "unfinalized temp file must be removed on Drop"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), original_bytes);
+
+    let mut reader = MnovReader::open(&target).unwrap();
+    assert_eq!(reader.total_atoms(), 2);
+    assert_eq!(
+        reader.read_precise(AtomId(1)).unwrap().position,
+        [4.0, 5.0, 6.0]
+    );
+
+    // 4. 反例：篡改 tile 载荷 1 bit，read_tile 必须检出每 tile CRC 失败
+    let corrupt_path = base_dir.join("corrupt_tile.mnov");
+    let mut corrupted = original_bytes.clone();
+    corrupted[130] ^= 0x01; // 位于 tile 0 载荷区（偏移 128 起）
+    std::fs::write(&corrupt_path, &corrupted).unwrap();
+    let mut corrupt_reader = MnovReader::open(&corrupt_path).unwrap();
+    assert!(matches!(
+        corrupt_reader.read_tile(TileId(0)),
+        Err(MnovError::CrcMismatch { .. })
+    ));
+
+    // 5. 残留清理工具验证
+    let stale_tmp = base_dir.join("orphan.mnov.tmp");
+    let stale_log = base_dir.join("orphan.mnov.recovery.log");
+    std::fs::write(&stale_tmp, b"stale").unwrap();
+    std::fs::write(&stale_log, b"log").unwrap();
+    let cleaned = cleanup_stale_temps(&base_dir).unwrap();
+    assert_eq!(cleaned, 2);
+    assert!(!stale_tmp.exists() && !stale_log.exists());
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

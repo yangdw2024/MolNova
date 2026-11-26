@@ -1,13 +1,23 @@
-//! Reader — `.mnov` v1 安全读取与反序列化器
+//! Reader — `.mnov` v1 安全读取器与 P4-04 流式分块读取器 (`MnovReader`)
 //!
-//! 满足 F5-01 规范契约：
-//! - `read_mnov_v1`
-//! - 严格 checked arithmetic 边界检查、CRC32 校验与版本检查
-//! - 拒绝坏 CRC、截断文件、越界 tile 与未知 major version，绝不内存爆炸
+//! 满足 F5-01 与 P4-04 规范契约：
+//! - `read_mnov_v1`（F5-01 全量读取）
+//! - `MnovReader::open` / `MnovReader::read_tile` / `MnovReader::read_precise`
+//! - 严格 checked arithmetic 边界检查、文件头/目录/每 tile CRC32 校验与版本检查
 
-use crate::atom::ElementIndex;
+use crate::atom::{AtomId, ElementIndex, TileId};
 use crate::molecule::Molecule;
-use crate::storage::format::{MNOV_HEADER_SIZE, MnovError, MnovHeader, validate_crc};
+use crate::storage::directory::{TILE_RECORD_WIRE_BYTES, TileDirectory, TileRecord};
+use crate::storage::format::{
+    MNOV_ENDIAN_LITTLE, MNOV_HEADER_SIZE, MNOV_MAJOR_VERSION, MnovError, MnovHeader, validate_crc,
+};
+use crate::storage::tile::HotAtom8B;
+use crate::storage::writer::{
+    MNOV_STREAM_HEADER_SIZE, MNOV_STREAM_MAGIC, STREAM_COLD_ATOM_BYTES, STREAM_HOT_ATOM_BYTES,
+    STREAM_TILE_ATOM_BYTES, fast_crc32,
+};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// 从 `.mnov` v1 文件读取并恢复完整精确 Molecule（F5-01 契约函数）
@@ -111,4 +121,275 @@ pub fn read_mnov_v1(path: &Path) -> Result<Molecule, MnovError> {
     }
 
     Ok(mol)
+}
+
+/// 单个精确原子的按需回读结果
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreciseAtom {
+    pub atom_id: AtomId,
+    pub position: [f64; 3],
+    pub element: u8,
+}
+
+/// 单个流式 Tile 的解码结果（经每 tile CRC32 校验）
+#[derive(Debug, Clone)]
+pub struct DecodedTile {
+    pub record: TileRecord,
+    pub hot: Vec<HotAtom8B>,
+    pub positions: Vec<[f64; 3]>,
+    pub elements: Vec<u8>,
+}
+
+/// P4-04 契约结构：流式分块 `.mnov` 只读访问器（支持 `read_tile` 与按需 `read_precise`）
+pub struct MnovReader {
+    file: File,
+    directory: TileDirectory,
+    source_sha256: Option<String>,
+    verified_tile_crcs: Vec<bool>,
+}
+
+impl MnovReader {
+    /// 打开并校验流式 `.mnov` 文件头、目录 CRC32、目录连续性与每 tile 边界
+    pub fn open(path: &Path) -> Result<Self, MnovError> {
+        let mut file = File::open(path).map_err(|e| MnovError::Io(e.to_string()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| MnovError::Io(e.to_string()))?
+            .len();
+        if file_len < MNOV_STREAM_HEADER_SIZE as u64 {
+            return Err(MnovError::Truncated {
+                expected: MNOV_STREAM_HEADER_SIZE,
+                actual: file_len as usize,
+            });
+        }
+
+        let mut header = [0u8; MNOV_STREAM_HEADER_SIZE];
+        file.read_exact(&mut header)
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+
+        if header[0..8] != MNOV_STREAM_MAGIC {
+            return Err(MnovError::InvalidMagic);
+        }
+        let major = u16::from_le_bytes(header[8..10].try_into().unwrap());
+        if major != MNOV_MAJOR_VERSION {
+            return Err(MnovError::UnsupportedVersion(major));
+        }
+        let endian = u32::from_le_bytes(header[12..16].try_into().unwrap());
+        if endian != MNOV_ENDIAN_LITTLE as u32 {
+            return Err(MnovError::UnsupportedEndian(endian as u8));
+        }
+
+        let header_crc_expected = u32::from_le_bytes(header[52..56].try_into().unwrap());
+        let header_crc_actual = fast_crc32(&header[0..52]);
+        if header_crc_actual != header_crc_expected {
+            return Err(MnovError::CrcMismatch {
+                expected: header_crc_expected,
+                actual: header_crc_actual,
+            });
+        }
+
+        let total_atoms = u64::from_le_bytes(header[16..24].try_into().unwrap());
+        let tile_count = u32::from_le_bytes(header[24..28].try_into().unwrap());
+        let directory_offset = u64::from_le_bytes(header[32..40].try_into().unwrap());
+        let directory_bytes = u64::from_le_bytes(header[40..48].try_into().unwrap());
+        let directory_crc32 = u32::from_le_bytes(header[48..52].try_into().unwrap());
+
+        let expected_dir_bytes = (tile_count as u64)
+            .checked_mul(TILE_RECORD_WIRE_BYTES as u64)
+            .ok_or_else(|| MnovError::BoundsOverflow("directory size overflow".to_string()))?;
+        if directory_bytes != expected_dir_bytes {
+            return Err(MnovError::BoundsOverflow(format!(
+                "directory_bytes {directory_bytes} != tile_count * 32 ({expected_dir_bytes})"
+            )));
+        }
+        let dir_end = directory_offset
+            .checked_add(directory_bytes)
+            .ok_or_else(|| MnovError::BoundsOverflow("directory end overflow".to_string()))?;
+        if directory_offset < MNOV_STREAM_HEADER_SIZE as u64 || dir_end > file_len {
+            return Err(MnovError::Truncated {
+                expected: dir_end as usize,
+                actual: file_len as usize,
+            });
+        }
+
+        file.seek(SeekFrom::Start(directory_offset))
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+        let mut dir_buf = vec![0u8; directory_bytes as usize];
+        file.read_exact(&mut dir_buf)
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+        let dir_crc_actual = fast_crc32(&dir_buf);
+        if dir_crc_actual != directory_crc32 {
+            return Err(MnovError::CrcMismatch {
+                expected: directory_crc32,
+                actual: dir_crc_actual,
+            });
+        }
+
+        let mut records = Vec::with_capacity(tile_count as usize);
+        let mut cursor_end = MNOV_STREAM_HEADER_SIZE as u64;
+        for idx in 0..(tile_count as usize) {
+            let off = idx * TILE_RECORD_WIRE_BYTES;
+            let rec = TileRecord::from_bytes(&dir_buf[off..off + TILE_RECORD_WIRE_BYTES])
+                .map_err(|e| MnovError::BoundsOverflow(e.to_string()))?;
+            let expected_len = (rec.atom_count as u64)
+                .checked_mul(STREAM_TILE_ATOM_BYTES as u64)
+                .ok_or_else(|| MnovError::BoundsOverflow("tile atom_count overflow".to_string()))?;
+            if rec.byte_len as u64 != expected_len {
+                return Err(MnovError::BoundsOverflow(format!(
+                    "tile {} byte_len {} != atom_count * 33 ({expected_len})",
+                    rec.tile_id.0, rec.byte_len
+                )));
+            }
+            if rec.byte_offset < cursor_end {
+                return Err(MnovError::UnorderedOffset(format!(
+                    "tile {} offset {} < previous end {cursor_end}",
+                    rec.tile_id.0, rec.byte_offset
+                )));
+            }
+            let rec_end = rec
+                .byte_offset
+                .checked_add(rec.byte_len as u64)
+                .ok_or_else(|| MnovError::BoundsOverflow("tile end overflow".to_string()))?;
+            if rec_end > directory_offset {
+                return Err(MnovError::BoundsOverflow(format!(
+                    "tile {} end {rec_end} exceeds directory_offset {directory_offset}",
+                    rec.tile_id.0
+                )));
+            }
+            cursor_end = rec_end;
+            records.push(rec);
+        }
+
+        let directory = TileDirectory::from_records_resident(records)
+            .map_err(|e| MnovError::BoundsOverflow(e.to_string()))?;
+        if directory.total_atoms() != total_atoms {
+            return Err(MnovError::BoundsOverflow(format!(
+                "header total_atoms {total_atoms} != directory sum {}",
+                directory.total_atoms()
+            )));
+        }
+
+        let sha_str = String::from_utf8_lossy(&header[56..120])
+            .trim_end_matches('\0')
+            .to_string();
+        let source_sha256 = if sha_str.is_empty() {
+            None
+        } else {
+            Some(sha_str)
+        };
+
+        Ok(Self {
+            file,
+            verified_tile_crcs: vec![false; tile_count as usize],
+            directory,
+            source_sha256,
+        })
+    }
+
+    pub fn total_atoms(&self) -> u64 {
+        self.directory.total_atoms()
+    }
+
+    pub fn tile_count(&self) -> u32 {
+        self.directory.tile_count()
+    }
+
+    pub fn directory(&self) -> &TileDirectory {
+        &self.directory
+    }
+
+    pub fn source_sha256(&self) -> Option<&str> {
+        self.source_sha256.as_deref()
+    }
+
+    fn verify_tile_crc_from_disk(&mut self, rec: TileRecord) -> Result<Vec<u8>, MnovError> {
+        let mut raw = vec![0u8; rec.byte_len as usize];
+        self.file
+            .seek(SeekFrom::Start(rec.byte_offset))
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+        self.file
+            .read_exact(&mut raw)
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+        let actual_crc = fast_crc32(&raw);
+        if actual_crc != rec.crc32 {
+            return Err(MnovError::CrcMismatch {
+                expected: rec.crc32,
+                actual: actual_crc,
+            });
+        }
+        if let Some(slot) = self.verified_tile_crcs.get_mut(rec.tile_id.0 as usize) {
+            *slot = true;
+        }
+        Ok(raw)
+    }
+
+    /// 读取并强制校验整个 Tile 的每块 CRC32，返回热区与精确冷区数据（P4-04 契约方法）
+    pub fn read_tile(&mut self, tile_id: TileId) -> Result<DecodedTile, MnovError> {
+        let rec = self.directory.get_tile(tile_id).ok_or_else(|| {
+            MnovError::BoundsOverflow(format!("tile_id {} out of range", tile_id.0))
+        })?;
+        let raw = self.verify_tile_crc_from_disk(rec)?;
+
+        let n = rec.atom_count as usize;
+        let hot_len = n * STREAM_HOT_ATOM_BYTES;
+        let mut hot = Vec::with_capacity(n);
+        for i in 0..n {
+            let off = i * STREAM_HOT_ATOM_BYTES;
+            let arr: [u8; 8] = raw[off..off + 8].try_into().unwrap();
+            hot.push(HotAtom8B::from_bytes(&arr));
+        }
+
+        let mut positions = Vec::with_capacity(n);
+        let mut elements = Vec::with_capacity(n);
+        for i in 0..n {
+            let off = hot_len + i * STREAM_COLD_ATOM_BYTES;
+            let x = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+            let y = f64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
+            let z = f64::from_le_bytes(raw[off + 16..off + 24].try_into().unwrap());
+            let el = raw[off + 24];
+            positions.push([x, y, z]);
+            elements.push(el);
+        }
+
+        Ok(DecodedTile {
+            record: rec,
+            hot,
+            positions,
+            elements,
+        })
+    }
+
+    /// 按全局 `AtomId` 精确回读单个原子的 f64 坐标与元素（首次访问该 tile 时自动校验其 CRC32）（P4-04 契约方法）
+    pub fn read_precise(&mut self, atom_id: AtomId) -> Result<PreciseAtom, MnovError> {
+        let loc = self.directory.locate(atom_id).ok_or_else(|| {
+            MnovError::BoundsOverflow(format!("AtomId({}) out of range", atom_id.0))
+        })?;
+        let rec = self.directory.get_tile(loc.tile_id).ok_or_else(|| {
+            MnovError::BoundsOverflow(format!("tile_id {} missing", loc.tile_id.0))
+        })?;
+
+        if !self.verified_tile_crcs[rec.tile_id.0 as usize] {
+            let _ = self.verify_tile_crc_from_disk(rec)?;
+        }
+
+        let cold_base = rec.byte_offset + (rec.atom_count as u64) * (STREAM_HOT_ATOM_BYTES as u64);
+        let atom_off = cold_base + (loc.local_index as u64) * (STREAM_COLD_ATOM_BYTES as u64);
+        self.file
+            .seek(SeekFrom::Start(atom_off))
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+        let mut buf = [0u8; STREAM_COLD_ATOM_BYTES];
+        self.file
+            .read_exact(&mut buf)
+            .map_err(|e| MnovError::Io(e.to_string()))?;
+
+        let x = f64::from_le_bytes(buf[0..8].try_into().unwrap());
+        let y = f64::from_le_bytes(buf[8..16].try_into().unwrap());
+        let z = f64::from_le_bytes(buf[16..24].try_into().unwrap());
+        let el = buf[24];
+        Ok(PreciseAtom {
+            atom_id,
+            position: [x, y, z],
+            element: el,
+        })
+    }
 }
