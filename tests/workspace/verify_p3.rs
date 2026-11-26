@@ -926,3 +926,153 @@ fn verify_p3_06_ten_million_virtual_scroll_fast_no_freeze() {
     assert_eq!(tail.visible_indices.len(), 10);
     assert!(!tail.has_more);
 }
+
+// ============================================================================
+// P3-07 · 选择集与过滤面板
+// ============================================================================
+
+#[test]
+fn verify_p3_07_selection_store_bitvec_matches_golden_bitset() {
+    use molnova_core::selection::{DEFAULT_HIGHLIGHT_UI_BUDGET, SelectionStore};
+
+    // 构建 70 个原子的分子（跨 2 个 u64 word：64 + 6，检验尾部掩码边界）
+    let mut mol = Molecule::new();
+    let chain_a = mol.chains.intern("A");
+    let res_ala = mol.residues.intern(chain_a, 1, ' ', "ALA");
+    let res_gly = mol.residues.intern(chain_a, 2, ' ', "GLY");
+    for i in 0..70usize {
+        let elem = if i % 2 == 0 {
+            ElementIndex(6)
+        } else {
+            ElementIndex(8)
+        };
+        let res = if i < 35 { res_ala } else { res_gly };
+        mol.atoms
+            .push(
+                PositionAngstrom([i as f64, 0.0, 0.0]),
+                elem,
+                0,
+                res,
+                chain_a,
+            )
+            .unwrap();
+    }
+
+    let mut store = SelectionStore::new(70);
+
+    // 1. 全选与 golden bitset 精确一致（word0 = u64::MAX, word1 = 0b11_1111 = 63）
+    store.select_all();
+    assert_eq!(store.selected_bits(), &[u64::MAX, 0b11_1111u64]);
+    assert_eq!(store.selected_count(), 70);
+
+    // 2. 反选全选 -> 全 0
+    store.invert();
+    assert_eq!(store.selected_bits(), &[0u64, 0u64]);
+    assert_eq!(store.selected_count(), 0);
+
+    // 3. 按元素选 C（全部偶数索引 0,2,4..68）并与 golden bitset 精确对比
+    let c_count = store.by_element(&mol, "C");
+    assert_eq!(c_count, 35);
+    assert_eq!(
+        store.selected_bits(),
+        &[0x5555_5555_5555_5555u64, 0b01_0101u64]
+    );
+
+    // 反选 C -> 得到全部 O（全部奇数索引 1,3,5..69）
+    store.invert();
+    assert_eq!(store.selected_count(), 35);
+    assert_eq!(
+        store.selected_bits(),
+        &[0xAAAA_AAAA_AAAA_AAAAu64, 0b10_1010u64]
+    );
+
+    // 隐藏选中 O -> hidden_bits 与 golden bitset 一致，visible_count = 35
+    store.hide_selected();
+    assert_eq!(
+        store.hidden_bits(),
+        &[0xAAAA_AAAA_AAAA_AAAAu64, 0b10_1010u64]
+    );
+    assert_eq!(store.visible_count(), 35);
+
+    // 按残基选 GLY (35..70)
+    let gly_count = store.by_residue(&mol, "GLY");
+    assert_eq!(gly_count, 35);
+    assert_eq!(store.selected_count(), 35);
+
+    // 4. 命名选择集按稳定 AtomId 保存并可恢复；空名反例返回 Err
+    assert!(store.save_named_set("   ").is_err());
+    let saved = store.save_named_set("gly_group").expect("save named set");
+    assert_eq!(saved, 35);
+    store.clear();
+    assert_eq!(store.selected_count(), 0);
+    assert!(store.load_named_set("gly_group"));
+    assert_eq!(store.selected_count(), 35);
+    assert_eq!(store.named_set_ids("gly_group").unwrap()[0], AtomId(35));
+
+    // 5. 隐藏/隔离撤销重做
+    store.isolate_selected();
+    assert_eq!(store.visible_count(), 35);
+    assert!(store.undo());
+    assert!(store.redo());
+    assert_eq!(store.visible_count(), 35);
+    store.unhide_all();
+    assert_eq!(store.visible_count(), 70);
+
+    // 6. 边界：超大密集场景高亮强制预算保护（不分配全量 UI 对象）
+    let mut dense = SelectionStore::new(50_000);
+    dense.select_all();
+    let (bounded, truncated) = dense.highlight_ids_bounded(DEFAULT_HIGHLIGHT_UI_BUDGET);
+    assert!(truncated);
+    assert_eq!(bounded.len(), DEFAULT_HIGHLIGHT_UI_BUDGET);
+}
+
+#[test]
+fn verify_p3_07_selection_persists_across_rerender_and_lod_switch() {
+    use molnova_app::panels::selection::SelectionPanel;
+    use molnova_core::selection::SelectionSet;
+    use molnova_render::colors::{ColorScheme, Representation};
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::SceneRenderer;
+
+    let mol = sample_molecule("lod_sel_persist");
+    let mut panel = SelectionPanel::new();
+    let mut sel = SelectionSet::new();
+    let count = panel.select_by_element(&mol, "O", &mut sel);
+    assert_eq!(count, 1);
+    assert!(sel.is_selected(AtomId(1)));
+    panel
+        .save_named_set("oxygen", &sel)
+        .expect("save oxygen named set");
+
+    let Ok(ctx) = RenderContext::probe_headless() else {
+        println!("Skipping GPU test: headless adapter not available");
+        return;
+    };
+
+    let mut renderer = SceneRenderer::new(&ctx);
+    // 切换不同表示法与大体系 LOD 降级模式并多次重绘，选择集严格不丢失
+    for (rep, fake_count) in [
+        (Representation::BallStick, 2usize),
+        (Representation::Vdw, 2usize),
+        (Representation::BallStick, 200_000usize), // 触发 LOD 降级至 Points
+        (Representation::Line, 2usize),
+    ] {
+        renderer.set_color_scheme(ColorScheme::Element);
+        let _ = renderer.set_unified_representation(rep, fake_count);
+        let (scene, style_map) = renderer
+            .upload_styled_scene(&ctx, &mol, Some(&sel))
+            .expect("upload styled scene");
+        assert_eq!(style_map.visible_selected_count(), 1);
+        assert!(style_map.entries[1].selected);
+        assert!(!style_map.entries[0].selected);
+
+        let _tex = renderer
+            .render_scene_offscreen(&ctx, &scene, (160, 120), None)
+            .expect("offscreen rerender");
+    }
+
+    // 重绘与 LOD 切换完成后，SelectionSet 与命名选择集完整保留
+    assert!(sel.is_selected(AtomId(1)));
+    assert_eq!(sel.len(), 1);
+    assert_eq!(panel.named_sets.get("oxygen"), Some(&vec![AtomId(1)]));
+}
