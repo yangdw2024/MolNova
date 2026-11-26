@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p3_12_save_restart_open_restores_ui_selection_and_unicode_paths ... ok
+test verify_p3_12_corrupt_json_preserved_and_source_mismatch_reimport ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.01s
+

@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-12",
+  "test_selector": "verify_p3_12",
+  "code_commit": "d0c12796b4ff209e8d459fd63b2d5c7fbd3294d8",
+  "checks": [
+    {
+      "name": "verify_p3_12 fsync atomic project session, UI selection restore, corrupt preservation, and mismatch reimport",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
