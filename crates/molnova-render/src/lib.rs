@@ -43,7 +43,10 @@ pub use pipelines::{
     CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,
     create_sphere_bind_group_layout, create_sphere_pipeline,
 };
-pub use post::{SsaoPass, SsaoUniforms, apply_ssao};
+pub use post::{
+    SSAO_MAX_SAMPLES, SsaoConfig, SsaoIntermediateTargets, SsaoPass, SsaoUniforms, apply_ssao,
+    default_ssao_enabled_for_tier,
+};
 pub use renderer::{
     DepthTarget, DrawStats, RenderMode, Renderer, RepresentationMode, SceneRenderer,
 };
