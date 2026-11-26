@@ -15,7 +15,7 @@ pub mod trajectory;
 pub mod xtc;
 pub mod xvg;
 
-pub use gro_trajectory::GroTrajectory;
+pub use gro_trajectory::{GroFrameIndexEntry, GroFrameReader, GroTrajectory};
 pub use osc::{
     AromaticRing, EndgroupPairResult, EndgroupReport, EndgroupTemplate, OscClassificationReport,
     OscClassificationRule, OscComponentType, OscError, PhaseDomainParams, PhaseDomainReport,

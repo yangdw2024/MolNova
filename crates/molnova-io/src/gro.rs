@@ -42,6 +42,64 @@ fn make_err(
     }))
 }
 
+/// 解析 GRO 标题行中显式标注的模拟时间 `t=<ps>` 与步号 `step=<n>`（绝不猜测未提供的字段）
+pub fn parse_gro_title_metadata(title: &str) -> (Option<f64>, Option<i32>) {
+    let mut time_ps = None;
+    let mut step = None;
+
+    let tokens: Vec<&str> = title
+        .split([' ', '\t', ','])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if let Some(rest) = tok.strip_prefix("t=") {
+            if !rest.is_empty() {
+                if let Ok(v) = rest.parse::<f64>()
+                    && v.is_finite()
+                {
+                    time_ps = Some(v);
+                }
+            } else if i + 1 < tokens.len()
+                && let Ok(v) = tokens[i + 1].parse::<f64>()
+                && v.is_finite()
+            {
+                time_ps = Some(v);
+                i += 1;
+            }
+        } else if tok == "t" && i + 2 < tokens.len() && tokens[i + 1] == "=" {
+            if let Ok(v) = tokens[i + 2].parse::<f64>()
+                && v.is_finite()
+            {
+                time_ps = Some(v);
+                i += 2;
+            }
+        } else if let Some(rest) = tok.strip_prefix("step=") {
+            if !rest.is_empty() {
+                if let Ok(v) = rest.parse::<i32>() {
+                    step = Some(v);
+                }
+            } else if i + 1 < tokens.len()
+                && let Ok(v) = tokens[i + 1].parse::<i32>()
+            {
+                step = Some(v);
+                i += 1;
+            }
+        } else if tok == "step"
+            && i + 2 < tokens.len()
+            && tokens[i + 1] == "="
+            && let Ok(v) = tokens[i + 2].parse::<i32>()
+        {
+            step = Some(v);
+            i += 2;
+        }
+        i += 1;
+    }
+
+    (time_ps, step)
+}
+
 /// 解析单个 GRO 原子行（前 20 列固定 5/5/5/5，坐标按小数点间距推算列宽）
 pub fn parse_gro_atom(
     line: &str,

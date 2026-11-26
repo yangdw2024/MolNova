@@ -1,38 +1,49 @@
-//! Multi-frame GRO Trajectory — 多帧拼接 GRO 轨迹流式解析器
+//! Multi-frame GRO Trajectory — 多帧拼接 GRO 轨迹流式解析器 (F6-01 / P5-03)
 //!
-//! 规范：
-//! - 支持由多个 GRO 帧顺序拼接的多帧轨迹文件
-//! - 扫描时建立轻量级字节偏移索引，随机访问直接 Seek，不在内存全量解帧
-//! - 严格核验各帧原子数一致性、非法字符、坐标解析错误与截断异常
-//! - 满足 F6-01 契约规范
+//! 满足 F6-01 与 P5-03 规范契约：
+//! - `GroFrameReader` / `GroTrajectory` 复用 `molnova_io::gro::{parse_gro_atom, parse_box, parse_gro_title_metadata}` 解析每一帧
+//! - 仅在标题含可解析 `t=` 字段时抽取时间，绝不猜测或虚构时间（`explicit_time_ps(index) -> Option<f64>`）
+//! - 支持可选持久化 `FrameOffsetIndex` 快速 seek（`open_with_offset_index` / `to_offset_index`）
+//! - 严格校验各帧固定 topology 原子数一致性、零帧、尾部截断与每帧不同晶胞（正交/三斜）
 
 use crate::trajectory::{Trajectory, TrajectoryError, TrajectoryFrame};
-use molnova_core::molecule::UnitCell;
+use molnova_core::trajectory::FrameOffsetIndex;
+use molnova_io::gro::{parse_box, parse_gro_atom, parse_gro_title_metadata};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// GRO 轨迹帧索引项
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroFrameIndexEntry {
     pub byte_offset: u64,
-    pub step: i32,
-    pub time_ps: f64,
+    pub byte_len: u64,
+    pub step: Option<i32>,
+    /// 仅当 GRO 标题显式提供可解析 `t=` 字段时为 `Some`，绝不猜测
+    pub explicit_time_ps: Option<f64>,
     pub natoms: usize,
 }
 
-/// 多帧 GRO 轨迹读取器
+/// 多帧 GRO 轨迹读取器（F6-01 `GroTrajectory` / P5-03 `GroFrameReader`）
 pub struct GroTrajectory<R> {
     reader: R,
     index: Vec<GroFrameIndexEntry>,
     atom_count: usize,
     title: String,
+    source_size_bytes: u64,
 }
 
+/// P5-03 契约公开类型别名
+pub type GroFrameReader<R> = GroTrajectory<R>;
+
 impl GroTrajectory<BufReader<File>> {
-    /// 打开文件并扫描建立帧索引
+    /// 打开文件并流式扫描建立帧索引
     pub fn open(path: &Path) -> Result<Self, TrajectoryError> {
         let file = File::open(path).map_err(|e| TrajectoryError::Io(e.to_string()))?;
+        let source_size_bytes = file
+            .metadata()
+            .map_err(|e| TrajectoryError::Io(e.to_string()))?
+            .len();
         let mut reader = BufReader::new(file);
         let index = Self::scan_index(&mut reader)?;
         let atom_count = index.first().map(|e| e.natoms).unwrap_or(0);
@@ -47,13 +58,72 @@ impl GroTrajectory<BufReader<File>> {
             index,
             atom_count,
             title,
+            source_size_bytes,
         })
+    }
+
+    /// 通过可选持久化 `FrameOffsetIndex` 打开多帧 GRO：
+    /// 若索引存在且文件大小匹配则直接复用（免全文件扫描）；否则流式扫描并落盘保存索引
+    pub fn open_with_offset_index(
+        gro_path: &Path,
+        index_path: &Path,
+    ) -> Result<Self, TrajectoryError> {
+        let file = File::open(gro_path).map_err(|e| TrajectoryError::Io(e.to_string()))?;
+        let source_size_bytes = file
+            .metadata()
+            .map_err(|e| TrajectoryError::Io(e.to_string()))?
+            .len();
+
+        if index_path.is_file()
+            && let Ok(disk_idx) = FrameOffsetIndex::load_from_disk(index_path)
+            && disk_idx.source_size_bytes == source_size_bytes
+            && !disk_idx.is_empty()
+        {
+            let entries: Vec<GroFrameIndexEntry> = disk_idx
+                .entries
+                .iter()
+                .map(|e| GroFrameIndexEntry {
+                    byte_offset: e.byte_offset,
+                    byte_len: e.byte_len,
+                    step: None,
+                    explicit_time_ps: if e.time_ps.is_finite() {
+                        Some(e.time_ps)
+                    } else {
+                        None
+                    },
+                    natoms: disk_idx.topology_atom_count,
+                })
+                .collect();
+            let title = gro_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("trajectory.gro")
+                .to_string();
+            return Ok(Self {
+                reader: BufReader::new(file),
+                index: entries,
+                atom_count: disk_idx.topology_atom_count,
+                title,
+                source_size_bytes,
+            });
+        }
+
+        let opened = Self::open(gro_path)?;
+        let offset_idx = opened.to_offset_index();
+        let _ = offset_idx.save_to_disk(index_path);
+        Ok(opened)
     }
 }
 
 impl<R: Read + Seek> GroTrajectory<R> {
-    /// 从任意 Read + Seek 流中构建
+    /// 从任意 `Read + Seek` 流中构建
     pub fn new(mut reader: R) -> Result<Self, TrajectoryError> {
+        let source_size_bytes = reader
+            .seek(SeekFrom::End(0))
+            .map_err(|e| TrajectoryError::Io(e.to_string()))?;
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| TrajectoryError::Io(e.to_string()))?;
         let index = Self::scan_index(&mut reader)?;
         let atom_count = index.first().map(|e| e.natoms).unwrap_or(0);
         Ok(Self {
@@ -61,6 +131,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
             index,
             atom_count,
             title: "stream.gro".to_string(),
+            source_size_bytes,
         })
     }
 
@@ -72,7 +143,25 @@ impl<R: Read + Seek> GroTrajectory<R> {
         self.atom_count
     }
 
-    /// 扫描多帧 GRO 文件，记录每帧起始偏移量与头信息
+    /// 返回指定帧在标题中显式给出的时间（ps）；若标题未提供时间则返回 `None`（绝不猜测）
+    pub fn explicit_time_ps(&self, index: usize) -> Option<f64> {
+        self.index.get(index).and_then(|e| e.explicit_time_ps)
+    }
+
+    /// 导出可落盘的 `FrameOffsetIndex`（未提供显式时间的帧记为 `f64::NAN` 哨兵）
+    pub fn to_offset_index(&self) -> FrameOffsetIndex {
+        let mut idx = FrameOffsetIndex::new(self.atom_count, self.source_size_bytes);
+        for e in &self.index {
+            idx.push(
+                e.byte_offset,
+                e.byte_len,
+                e.explicit_time_ps.unwrap_or(f64::NAN),
+            );
+        }
+        idx
+    }
+
+    /// 扫描多帧 GRO 文件，记录每帧起始字节偏移量与头信息
     fn scan_index(reader: &mut R) -> Result<Vec<GroFrameIndexEntry>, TrajectoryError> {
         let mut entries = Vec::new();
         reader
@@ -80,7 +169,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
             .map_err(|e| TrajectoryError::Io(e.to_string()))?;
 
         let mut expected_natoms: Option<usize> = None;
-        let mut frame_idx = 0;
+        let mut frame_idx = 0usize;
 
         loop {
             let offset = reader
@@ -95,6 +184,25 @@ impl<R: Read + Seek> GroTrajectory<R> {
                 Err(e) => return Err(TrajectoryError::Io(e.to_string())),
             }
 
+            // 忽略文件末尾纯空行
+            if title_line.trim().is_empty() {
+                let pos = buf_reader
+                    .stream_position()
+                    .map_err(|e| TrajectoryError::Io(e.to_string()))?;
+                let mut peek = String::new();
+                if buf_reader
+                    .read_line(&mut peek)
+                    .map_err(|e| TrajectoryError::Io(e.to_string()))?
+                    == 0
+                {
+                    break;
+                }
+                // 若空行后还有内容，则把空行当作标题行恢复读取位置
+                buf_reader
+                    .seek(SeekFrom::Start(pos))
+                    .map_err(|e| TrajectoryError::Io(e.to_string()))?;
+            }
+
             let mut natoms_line = String::new();
             if buf_reader
                 .read_line(&mut natoms_line)
@@ -106,7 +214,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
 
             let natoms: usize = natoms_line.trim().parse().map_err(|_| {
                 TrajectoryError::MalformedData(format!(
-                    "invalid atom count: '{}'",
+                    "invalid atom count at frame {frame_idx}: '{}'",
                     natoms_line.trim()
                 ))
             })?;
@@ -123,8 +231,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
                 expected_natoms = Some(natoms);
             }
 
-            // 从标题行解析 t 和 step (如 "t= 10.00000 step= 500")
-            let (time_ps, step) = parse_gro_title_time(&title_line);
+            let (explicit_time_ps, step) = parse_gro_title_metadata(&title_line);
 
             // 跳过 natoms 行原子行 + 1 行盒行
             for _ in 0..natoms {
@@ -148,18 +255,25 @@ impl<R: Read + Seek> GroTrajectory<R> {
             {
                 return Err(TrajectoryError::UnexpectedEof);
             }
+            // 校验盒行合法（3 或 9 分量，拒绝尾部不完整盒行）
+            parse_box(
+                box_line.trim_end_matches(['\r', '\n']),
+                frame_idx + 1,
+                "gro_traj",
+            )
+            .map_err(|e| TrajectoryError::MalformedData(e.to_string()))?;
 
-            entries.push(GroFrameIndexEntry {
-                byte_offset: offset,
-                step: step.unwrap_or(frame_idx as i32),
-                time_ps: time_ps.unwrap_or(frame_idx as f64),
-                natoms,
-            });
-
-            // 获取读取后的流位置并同步回底流
             let current_pos = buf_reader
                 .stream_position()
                 .map_err(|e| TrajectoryError::Io(e.to_string()))?;
+            entries.push(GroFrameIndexEntry {
+                byte_offset: offset,
+                byte_len: current_pos.saturating_sub(offset),
+                step,
+                explicit_time_ps,
+                natoms,
+            });
+
             reader
                 .seek(SeekFrom::Start(current_pos))
                 .map_err(|e| TrajectoryError::Io(e.to_string()))?;
@@ -173,7 +287,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
         Ok(entries)
     }
 
-    /// 读取单个 GRO 帧
+    /// 复用 `molnova_io::gro::{parse_gro_atom, parse_box}` 解析单个 GRO 帧
     pub fn read_frame(&mut self, index: usize) -> Result<TrajectoryFrame, TrajectoryError> {
         if index >= self.index.len() {
             return Err(TrajectoryError::FrameOutOfBounds {
@@ -192,6 +306,7 @@ impl<R: Read + Seek> GroTrajectory<R> {
         buf_reader
             .read_line(&mut title_line)
             .map_err(|e| TrajectoryError::Io(e.to_string()))?;
+        let (title_time, title_step) = parse_gro_title_metadata(&title_line);
 
         let mut natoms_line = String::new();
         buf_reader
@@ -201,9 +316,16 @@ impl<R: Read + Seek> GroTrajectory<R> {
             .trim()
             .parse()
             .map_err(|_| TrajectoryError::MalformedData("invalid atom count in frame".into()))?;
+        if natoms != self.atom_count {
+            return Err(TrajectoryError::AtomCountMismatch {
+                expected: self.atom_count,
+                got: natoms,
+                frame: index,
+            });
+        }
 
         let mut positions = Vec::with_capacity(natoms);
-        for _ in 0..natoms {
+        for atom_i in 0..natoms {
             let mut line = String::new();
             if buf_reader
                 .read_line(&mut line)
@@ -212,31 +334,14 @@ impl<R: Read + Seek> GroTrajectory<R> {
             {
                 return Err(TrajectoryError::UnexpectedEof);
             }
-            let bytes = line.as_bytes();
-            if bytes.len() < 20 {
-                return Err(TrajectoryError::MalformedData(
-                    "GRO atom line too short".into(),
-                ));
-            }
-            // 坐标部分从第 20 字节开始
-            let rest = &line[20..];
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if parts.len() < 3 {
-                return Err(TrajectoryError::MalformedData(
-                    "missing xyz coordinates in GRO atom line".into(),
-                ));
-            }
-            let x: f32 = parts[0]
-                .parse()
-                .map_err(|_| TrajectoryError::MalformedData("invalid float X".into()))?;
-            let y: f32 = parts[1]
-                .parse()
-                .map_err(|_| TrajectoryError::MalformedData("invalid float Y".into()))?;
-            let z: f32 = parts[2]
-                .parse()
-                .map_err(|_| TrajectoryError::MalformedData("invalid float Z".into()))?;
-            // nm 转 Å
-            positions.push([x * 10.0, y * 10.0, z * 10.0]);
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let parsed = parse_gro_atom(trimmed, atom_i + 3, &self.title, false)
+                .map_err(|e| TrajectoryError::MalformedData(e.to_string()))?;
+            positions.push([
+                parsed.position.0[0] as f32,
+                parsed.position.0[1] as f32,
+                parsed.position.0[2] as f32,
+            ]);
         }
 
         let mut box_line = String::new();
@@ -247,18 +352,27 @@ impl<R: Read + Seek> GroTrajectory<R> {
         {
             return Err(TrajectoryError::UnexpectedEof);
         }
-        let box_vals: Vec<f64> = box_line
-            .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        let cell = UnitCell::from_gro_box_nm(&box_vals);
+        let cell = parse_box(
+            box_line.trim_end_matches(['\r', '\n']),
+            natoms + 3,
+            &self.title,
+        )
+        .map_err(|e| TrajectoryError::MalformedData(e.to_string()))?;
 
-        Ok(TrajectoryFrame::new(
-            entry.step,
-            entry.time_ps,
-            positions,
-            cell,
-        ))
+        let step = title_step.or(entry.step).unwrap_or(index as i32);
+        let time_ps = title_time.or(entry.explicit_time_ps).unwrap_or(0.0);
+
+        Ok(TrajectoryFrame::new(step, time_ps, positions, Some(cell)))
+    }
+
+    /// 顺序迭代全部连接帧（P5-03 契约方法）
+    pub fn read_all_frames(&mut self) -> Result<Vec<TrajectoryFrame>, TrajectoryError> {
+        let total = self.frame_count();
+        let mut frames = Vec::with_capacity(total);
+        for i in 0..total {
+            frames.push(self.read_frame(i)?);
+        }
+        Ok(frames)
     }
 }
 
@@ -280,32 +394,151 @@ impl<R: Read + Seek + Send> Trajectory for GroTrajectory<R> {
     }
 }
 
-/// 解析 GRO 标题行中的 t=... 与 step=...
-fn parse_gro_title_time(title: &str) -> (Option<f64>, Option<i32>) {
-    let mut time = None;
-    let mut step = None;
+#[cfg(test)]
+mod p5_03_tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::Molecule;
+    use std::io::Cursor;
 
-    let parts = title.split(['=', ' ', ',']);
-    let mut last_key = "";
-    for part in parts {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if last_key == "t" {
-            if let Ok(val) = trimmed.parse::<f64>() {
-                time = Some(val);
+    #[test]
+    fn verify_p5_03_three_concatenated_gro_frames_time_extraction_triclinic_and_offset_index() {
+        // 3 个连接 GRO 帧：
+        // - 第 0 帧：显式 t= 0.0 step= 0，正交盒，含无空格负坐标（验证复用 molnova-io 固定列宽解析）
+        // - 第 1 帧：显式 t= 12.50 step= 250，三斜 9 分量盒
+        // - 第 2 帧：标题无时间字段 -> explicit_time_ps(2) 必须返回 None（绝不猜测！）
+        let gro_3frames = concat!(
+            "Frame zero, t= 0.00000 step= 0\n",
+            "    3\n",
+            "    1ALA      N    1  -1.000  -2.000  -3.000\n",
+            "    1ALA     CA    2-100.123-200.456-300.789\n",
+            "    1ALA      C    3   0.500   0.600   0.700\n",
+            "   4.00000   4.00000   4.00000\n",
+            "Frame one, t= 12.50000 step= 250\n",
+            "    3\n",
+            "    1ALA      N    1  -0.900  -1.900  -2.900\n",
+            "    1ALA     CA    2-100.000-200.000-300.000\n",
+            "    1ALA      C    3   0.600   0.700   0.800\n",
+            "   4.50000   4.20000   4.80000   0.00000   0.00000   0.50000   0.00000   0.20000   0.10000\n",
+            "Frame two without any timestamp label\n",
+            "    3\n",
+            "    1ALA      N    1   0.100   0.200   0.300\n",
+            "    1ALA     CA    2   0.400   0.500   0.600\n",
+            "    1ALA      C    3   0.700   0.800   0.900\n",
+            "   5.00000   5.00000   5.00000\n",
+        );
+
+        let dir = std::env::temp_dir().join("molnova_verify_p5_03");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gro_path = dir.join("concat_3frames.gro");
+        let idx_path = dir.join("concat_3frames.tidx");
+        std::fs::write(&gro_path, gro_3frames).unwrap();
+
+        // 1. 首次打开自动扫描并落盘偏移索引，第二次打开直接复用偏移索引
+        let mut reader = GroFrameReader::open_with_offset_index(&gro_path, &idx_path).unwrap();
+        assert!(idx_path.is_file(), "offset index must be persisted on disk");
+        assert_eq!(reader.frame_count(), 3);
+        assert_eq!(reader.atom_count(), 3);
+
+        assert_eq!(reader.explicit_time_ps(0), Some(0.0));
+        assert_eq!(reader.explicit_time_ps(1), Some(12.5));
+        assert_eq!(
+            reader.explicit_time_ps(2),
+            None,
+            "missing timestamp in GRO title must remain None (never guessed)"
+        );
+
+        let frames = reader.read_all_frames().unwrap();
+        assert_eq!(frames.len(), 3);
+        // 验证无空格负坐标精确解析（nm -> Å）
+        assert!((frames[0].positions[1][0] - (-1001.23)).abs() < 1e-2);
+        assert!((frames[0].positions[1][1] - (-2004.56)).abs() < 1e-2);
+        assert!((frames[0].positions[1][2] - (-3007.89)).abs() < 1e-2);
+        // 验证不同晶胞正确更新
+        assert!((frames[0].cell.unwrap().a - 40.0).abs() < 1e-3);
+        assert!((frames[1].cell.unwrap().a - 45.0).abs() < 1e-3);
+        assert!((frames[2].cell.unwrap().a - 50.0).abs() < 1e-3);
+
+        // 从持久化索引重新打开并随机跳帧验证一致
+        let mut reader_indexed =
+            GroFrameReader::open_with_offset_index(&gro_path, &idx_path).unwrap();
+        assert_eq!(reader_indexed.explicit_time_ps(2), None);
+        let f2 = reader_indexed.read_frame(2).unwrap();
+        let f0 = reader_indexed.read_frame(0).unwrap();
+        assert_eq!(f2.xyz_hash, frames[2].xyz_hash);
+        assert_eq!(f0.xyz_hash, frames[0].xyz_hash);
+
+        // 真实 GPU 渲染第 2 帧截图（960x540）用于 P5-03 视觉证据
+        if let Ok(ctx) = molnova_render::context::RenderContext::probe_headless() {
+            let mut mol = Molecule::new();
+            for (i, p) in f2.positions.iter().enumerate() {
+                mol.atoms
+                    .push(
+                        PositionAngstrom([p[0] as f64, p[1] as f64, p[2] as f64]),
+                        ElementIndex(if i == 0 { 7 } else { 6 }),
+                        0,
+                        0,
+                        0,
+                    )
+                    .unwrap();
             }
-            last_key = "";
-        } else if last_key == "step" {
-            if let Ok(val) = trimmed.parse::<i32>() {
-                step = Some(val);
-            }
-            last_key = "";
-        } else if trimmed == "t" || trimmed == "step" {
-            last_key = trimmed;
+            let scene = molnova_render::upload::GpuScene::upload(&ctx.device, &ctx.queue, &mol)
+                .expect("upload GRO trajectory frame");
+            let mut renderer = molnova_render::renderer::SceneRenderer::new(&ctx);
+            renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+            let out_png = std::env::temp_dir().join("molnova_p5_03_scene.png");
+            let _ = renderer
+                .render_scene_offscreen(&ctx, &scene, (960, 540), Some(&out_png))
+                .expect("render GRO trajectory frame offscreen");
+            assert!(out_png.is_file());
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    (time, step)
+    #[test]
+    fn verify_p5_03_atom_count_mismatch_zero_frames_and_truncated_tail_rejected() {
+        // 1. 反例：第二帧原子数变化必须报 AtomCountMismatch (topology mismatch)
+        let mismatch_gro = concat!(
+            "Frame 0, t= 0.0\n",
+            "    2\n",
+            "    1ALA      N    1   0.100   0.200   0.300\n",
+            "    1ALA     CA    2   0.400   0.500   0.600\n",
+            "   3.0 3.0 3.0\n",
+            "Frame 1, t= 1.0\n",
+            "    3\n",
+            "    1ALA      N    1   0.100   0.200   0.300\n",
+            "    1ALA     CA    2   0.400   0.500   0.600\n",
+            "    1ALA      C    3   0.700   0.800   0.900\n",
+            "   3.0 3.0 3.0\n",
+        );
+        let err = GroFrameReader::new(Cursor::new(mismatch_gro.as_bytes()))
+            .err()
+            .expect("changing atom count in frame 1 must error");
+        assert!(matches!(
+            err,
+            TrajectoryError::AtomCountMismatch {
+                expected: 2,
+                got: 3,
+                frame: 1
+            }
+        ));
+
+        // 2. 边界/反例：0 帧空文件必须拒绝
+        assert!(GroFrameReader::new(Cursor::new(b"" as &[u8])).is_err());
+
+        // 3. 反例：尾部不完整（缺少 box 行或原子行截断）必须拒绝
+        let truncated_tail = concat!(
+            "Frame 0, t= 0.0\n",
+            "    2\n",
+            "    1ALA      N    1   0.100   0.200   0.300\n",
+            "    1ALA     CA    2   0.400   0.500   0.600\n",
+            "   3.0 3.0 3.0\n",
+            "Frame 1 truncated\n",
+            "    2\n",
+            "    1ALA      N    1   0.100   0.200   0.300\n",
+        );
+        assert!(GroFrameReader::new(Cursor::new(truncated_tail.as_bytes())).is_err());
+    }
 }
