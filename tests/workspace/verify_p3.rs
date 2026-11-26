@@ -1640,3 +1640,190 @@ fn verify_p3_11_bookmarks_quaternion_aspect_restore_and_pbc_policy() {
     };
     assert!(cam2.apply_bookmark(&bad_bm, Some((800, 600))).is_err());
 }
+
+// ============================================================================
+// P3-12 · 工程会话与偏好文件
+// ============================================================================
+
+#[test]
+fn verify_p3_12_save_restart_open_restores_ui_selection_and_unicode_paths() {
+    use molnova_app::preferences::Preferences;
+    use molnova_app::project::{
+        ProjectSession, ProjectSessionLoad, SavedCamera, SavedMeasurement, SavedRepresentation,
+        SavedSelectionState,
+    };
+    use molnova_core::sha256::sha256_bytes;
+    use molnova_core::storage::format::MPROJ_FORMAT_VERSION;
+    use std::collections::BTreeMap;
+
+    let tmp_dir = std::env::temp_dir().join("molnova_p3_12_中文 工程 目录");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let src_pdb = tmp_dir.join("分子 样本.pdb");
+    std::fs::copy(repo_root().join("tests/fixtures/minimal.pdb"), &src_pdb).unwrap();
+    let sha = sha256_bytes(&std::fs::read(&src_pdb).unwrap());
+
+    let mut named = BTreeMap::new();
+    named.insert("active_pocket".to_string(), vec![0u32, 1u32]);
+
+    let session = ProjectSession {
+        schema_version: MPROJ_FORMAT_VERSION,
+        source_path: src_pdb.clone(),
+        source_sha256: sha.clone(),
+        cache_ref: Some("cache/minimal_v1.mnov".to_string()),
+        camera: SavedCamera {
+            eye: [0.0, 2.5, 14.0],
+            target: [0.5, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            fov_y: 45.0_f32.to_radians(),
+        },
+        selection: SavedSelectionState {
+            selected_atoms: vec![1],
+            hidden_atoms: vec![0],
+            soft_deleted_atoms: vec![],
+            named_sets: named,
+        },
+        representations: SavedRepresentation {
+            representation: "Vdw".to_string(),
+            color_scheme: "Chain".to_string(),
+            auto_lod: true,
+            radius_scale: 1.15,
+        },
+        measurements: vec![SavedMeasurement {
+            kind: "Distance".to_string(),
+            atom_ids: vec![0, 1],
+            value: 1.500,
+            unit: "Å".to_string(),
+            use_pbc: false,
+        }],
+    };
+
+    // 1. 临时写入 + fsync + 原子重命名保存工程 -> 模拟重启 -> 精确恢复 UI 选择与全部字段
+    let proj_file = tmp_dir.join("研究 会话.mproj");
+    session
+        .save_atomic(&proj_file)
+        .expect("save ProjectSession");
+
+    let loaded = ProjectSession::load_with_recovery(&proj_file).expect("load ProjectSession");
+    match loaded {
+        ProjectSessionLoad::Ready(restored) => {
+            assert_eq!(*restored, session);
+            assert_eq!(restored.selection.selected_atoms, vec![1]);
+            assert_eq!(restored.selection.hidden_atoms, vec![0]);
+            assert_eq!(
+                restored.selection.named_sets.get("active_pocket"),
+                Some(&vec![0, 1])
+            );
+        }
+        other => panic!("Expected Ready, got {other:?}"),
+    }
+
+    // 2. 偏好文件存放在用户目录而非 exe 目录
+    let cfg_dir = Preferences::user_config_dir();
+    assert!(!cfg_dir.as_os_str().is_empty());
+    let exe_dir = PathBuf::from("C:\\Program Files\\MolNova");
+    assert!(Preferences::is_outside_exe_dir(
+        &cfg_dir.join("prefs.json"),
+        &exe_dir
+    ));
+    assert!(!Preferences::is_outside_exe_dir(
+        &exe_dir.join("prefs.json"),
+        &exe_dir
+    ));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn verify_p3_12_corrupt_json_preserved_and_source_mismatch_reimport() {
+    use molnova_app::preferences::Preferences;
+    use molnova_app::project::{
+        ProjectError, ProjectSession, ProjectSessionLoad, SavedCamera, SavedRepresentation,
+        SavedSelectionState,
+    };
+    use molnova_core::sha256::sha256_bytes;
+    use molnova_core::storage::format::MPROJ_FORMAT_VERSION;
+
+    let tmp_dir = std::env::temp_dir().join("molnova_p3_12_recovery_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. 反例：损坏 JSON 提示恢复而非覆盖用户磁盘文件
+    let corrupt_mproj = tmp_dir.join("broken.mproj");
+    let raw_corrupt = b"{ \"schema_version\": 1, broken_json";
+    std::fs::write(&corrupt_mproj, raw_corrupt).unwrap();
+    let err = ProjectSession::load_with_recovery(&corrupt_mproj).expect_err("corrupt must fail");
+    assert!(matches!(err, ProjectError::CorruptedFormat(_)));
+    assert_eq!(
+        std::fs::read(&corrupt_mproj).unwrap(),
+        raw_corrupt,
+        "Corrupt .mproj must NEVER be overwritten automatically"
+    );
+
+    let corrupt_prefs = tmp_dir.join("broken_prefs.json");
+    std::fs::write(&corrupt_prefs, b"{bad").unwrap();
+    assert!(Preferences::load(&corrupt_prefs).is_err());
+    assert_eq!(std::fs::read(&corrupt_prefs).unwrap(), b"{bad");
+
+    // 2. 边界：原始文件改动时标记 SourceMismatch，且允许显式 reimport_from_source 刷新哈希并清空旧缓存
+    let pdb_path = tmp_dir.join("mutable.pdb");
+    std::fs::copy(repo_root().join("tests/fixtures/minimal.pdb"), &pdb_path).unwrap();
+    let orig_sha = sha256_bytes(&std::fs::read(&pdb_path).unwrap());
+
+    let session = ProjectSession {
+        schema_version: MPROJ_FORMAT_VERSION,
+        source_path: pdb_path.clone(),
+        source_sha256: orig_sha.clone(),
+        cache_ref: Some("cache/old_cache.mnov".to_string()),
+        camera: SavedCamera {
+            eye: [0.0, 0.0, 10.0],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            fov_y: 0.78,
+        },
+        selection: SavedSelectionState::default(),
+        representations: SavedRepresentation {
+            representation: "BallStick".to_string(),
+            color_scheme: "Cpk".to_string(),
+            auto_lod: true,
+            radius_scale: 1.0,
+        },
+        measurements: vec![],
+    };
+    let proj_path = tmp_dir.join("mismatch.mproj");
+    session.save_atomic(&proj_path).unwrap();
+
+    // 改动原始 PDB 文件
+    let mut modified = std::fs::read_to_string(&pdb_path).unwrap();
+    modified.push_str("REMARK MODIFIED BY EXTERNAL TOOL\n");
+    std::fs::write(&pdb_path, modified).unwrap();
+
+    let load_res = ProjectSession::load_with_recovery(&proj_path).expect("detect mismatch");
+    let mut recovered_session = match load_res {
+        ProjectSessionLoad::SourceMismatch {
+            session,
+            expected_sha256,
+            actual_sha256,
+        } => {
+            assert_eq!(expected_sha256, orig_sha);
+            assert_ne!(actual_sha256, orig_sha);
+            *session
+        }
+        other => panic!("Expected SourceMismatch, got {other:?}"),
+    };
+
+    // 显式重新导入更新 source_sha256 并失效旧缓存引用
+    let new_sha = recovered_session
+        .reimport_from_source(&pdb_path)
+        .expect("reimport updated source");
+    assert_ne!(new_sha, orig_sha);
+    assert!(recovered_session.cache_ref.is_none());
+    recovered_session.save_atomic(&proj_path).unwrap();
+    assert!(matches!(
+        ProjectSession::load_with_recovery(&proj_path).unwrap(),
+        ProjectSessionLoad::Ready(_)
+    ));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

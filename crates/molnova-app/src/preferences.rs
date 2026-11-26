@@ -74,17 +74,51 @@ impl Preferences {
         self.radius_scale_milli = (clamped * 1000.0).round() as u32;
     }
 
-    /// 原子保存偏好设置到指定路径（先写临时文件校验再替换）
+    /// 获取操作系统用户配置目录（绝不写入可执行文件安装目录）
+    pub fn user_config_dir() -> PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA")
+            && !appdata.trim().is_empty()
+        {
+            return PathBuf::from(appdata).join("MolNova");
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.trim().is_empty()
+        {
+            return PathBuf::from(local).join("MolNova");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".config").join("molnova");
+        }
+        std::env::temp_dir().join("MolNovaConfig")
+    }
+
+    /// 校验目标保存路径不位于可执行文件目录内（防止权限错误与污染安装目录）
+    pub fn is_outside_exe_dir(target: &Path, exe_dir: &Path) -> bool {
+        !target.starts_with(exe_dir)
+    }
+
+    /// 原子保存偏好设置到指定路径（先写临时文件 + fsync 再原子替换）
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
+        use std::io::Write;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create preferences dir: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize preferences: {e}"))?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json.as_bytes())
-            .map_err(|e| format!("Failed to write temp preferences: {e}"))?;
+        {
+            let mut f = std::fs::File::create(&tmp)
+                .map_err(|e| format!("Failed to create temp preferences: {e}"))?;
+            f.write_all(json.as_bytes())
+                .map_err(|e| format!("Failed to write temp preferences: {e}"))?;
+            f.sync_all()
+                .map_err(|e| format!("Failed to fsync temp preferences: {e}"))?;
+        }
         if path.exists() {
             let _ = std::fs::remove_file(path);
         }
