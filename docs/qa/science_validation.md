@@ -1,0 +1,63 @@
+# MolNova Phase P5 Scientific Validation Report (`P5-14`)
+
+This document summarizes the independent verification, external oracle references, physical units, algorithmic bounds, and known methodological warnings across MolNova's scientific analysis modules (`P5-01` – `P5-14`).
+
+## 1. Trajectory Parsing & External Oracle (`P5-01` – `P5-04`, `P5-14`)
+
+- **Real Trajectory Fixture**:
+  - `tests/fixtures/trajectory/golden_mda_libxdrfile_20atoms_4frames.xtc` (20 atoms, 4 frames, GROMACS compressed XTC bitstream encoded by `MDAnalysis` bundling C `libmdaxdr` / `libxdrfile`).
+  - **SHA-256**: `5192d385ab5516fce5a39597022b99d3ec76c20350490b7b2a7b1d5b915ec35b`
+  - **Matching GRO Topology**: `tests/fixtures/trajectory/golden_mda_20atoms.gro` (20 atoms: 10 `PM6` donor atoms, 10 `Y6` acceptor atoms; coordinates in nm converted to canonical Å).
+  - **Reference Oracle**: `tests/fixtures/trajectory/golden_reference.json` generated independently via `MDAnalysis` (`libmdaxdr`).
+- **Measured Tolerance**:
+  - Coordinate agreement across all 4 frames (20 × 3 coordinates/frame): **max absolute error $\le 0.002\text{ \AA}$** (consistent with XTC precision `1000.0` nm⁻¹ = $0.01\text{ \AA}$ quantization / $0.005\text{ \AA}$ half-step).
+  - Box vector agreement: **$\le 0.002\text{ \AA}$**.
+  - Topology/trajectory atom-count mismatch is rejected explicitly by `TopologyCheckedTrajectoryReader` without mutating bonds, residues, or `source_hash`.
+- **Units**:
+  - Internal canonical positions and box lengths: **Ångström (Å)**.
+  - Trajectory timestamps: **picoseconds (ps)** (`Option<f64>` in GRO when omitted — never fabricated).
+
+## 2. Trajectory Alignment, RMSD & Streaming RMSF (`P5-05`)
+
+- **Algorithm**:
+  - Right-handed Kabsch SVD rigid alignment (`det(R) = +1`, reflection guarded by flipping the sign of the last singular column when `det(V Uᵀ) < 0`).
+  - Trajectory RMSD computed over user-selected atom indices after alignment in **Å**.
+  - Per-atom RMSF accumulated via Welford's online algorithm in **$O(\text{atoms})$** memory (streaming across arbitrarily many frames).
+- **Validation & Tolerances**:
+  - Known rigid rotation + translation golden recovers **RMSD $< 10^{-6}\text{ \AA}$**.
+  - Analytical 2-frame displacement golden (`±1.0 Å` along X) recovers exact **RMSF = $1.0\text{ \AA}$** within $< 10^{-6}\text{ \AA}$.
+  - Degenerate inputs (empty selection, `<3` atoms, collinear/coincident point sets, non-finite coordinates) return explicit `TrajectoryAnalysisError`.
+
+## 3. Protein Secondary Structure & Cartoon/Trace (`P5-06` – `P5-07`)
+
+- **Method Disclosure (Critical Scientific Warning)**:
+  - `SecondaryStructureReport.is_dssp` is **always `false`**. Exact Kabsch–Sander DSSP is not claimed.
+  - PDB `HELIX` / `SHEET` records take priority (`SecondaryStructureMethod::PdbHeaderRecord`, `confidence = 1.0`).
+  - In the absence of PDB header records, MolNova uses a backbone `phi/psi` + electrostatic H-bond + CA-geometry heuristic explicitly tagged `phi_psi_hbond_heuristic` (`confidence` in `0.60..0.92`).
+  - Residues missing any backbone atom (`N`, `CA`, or `C`) are explicitly labeled `SecondaryStructureType::Unknown` (`confidence = 0.0`) and are **never** forced to `Helix`.
+- **Cartoon / Trace Constraints**:
+  - Breaks strictly on chain ID changes, non-consecutive `(res_seq, icode)`, missing CA, or `CA–CA > 5.0 Å`. Single-residue fragments produce zero triangles; zero cross-chain triangles are permitted.
+  - Large scenes (`> 500,000` atoms, up to 100M) refuse global CPU cartoon rebuilds without a bounded protein ROI.
+
+## 4. Organic Solar Cell (OSC) Morphology, Stacking & XVG/CSV (`P5-10` – `P5-13`)
+
+- **Donor / Acceptor Labeling (`P5-10`)**:
+  - **Strict Warning**: Automatic element-based classification (`detect_molecule_types`) is prohibited. OSC analysis is disabled with an explicit user prompt until user-defined residue/atom-name rules (`OscLabelMapping`) or CSV rules are supplied.
+  - CSV rule imports preview duplicate conflicts and default to `OscConflictPolicy::RejectOnConflict` unless the user explicitly selects `FirstWins` or `LastWins`.
+  - Volume fractions explicitly disclose their definition: uncorrected vdW spherical volume proxy $\sum \frac{4}{3}\pi r_{\text{vdW}}^3$ alongside exact atom-count fractions.
+- **Phase Separation & Domain Metrics (`P5-11`)**:
+  - Block-streamed `O(N)` 3D sparse voxel grid + 27-cell spatial hash grid (zero $O(N_{\text{donor}} \times N_{\text{acceptor}})$ quadratic scans).
+  - **Scientific Warning**: `contact_area_proxy_angstrom2` is explicitly flagged `is_heuristic_proxy = true` and must **not** be reported as exact physical surface area. Geometric surface estimates (`voxel_face_area_angstrom2`) document $\pm 1$ voxel boundary discretization error.
+  - Missing donor or acceptor returns `PhaseMetricsStatus::EmptyPhase` with `0.0` metrics.
+- **π–π Stacking & Endgroups (`P5-12`)**:
+  - User-configurable `RingTemplate` and `EndgroupAtomTemplate` definitions, Newell plane normals, PBC minimum-image centroid distances, unsigned normal angles in `[0°, 90°]`, and periodic spatial neighbor grid acceleration.
+  - All active cutoffs are logged into `applied_params` in every output report rather than hardcoded as universal scientific constants.
+  - Degenerate/collinear rings return `OscError::DegenerateRing`.
+- **GROMACS XVG & Excel-Ready CSV (`P5-13`)**:
+  - Skips `@`/`#` comments while preserving title, axis labels, and legends; supports blank lines, scientific notation, and negative times; rejects mixed column counts (`XvgError::InconsistentColumns`) without silent zero-padding.
+  - `report_csv` and `export_xvg_csv_selected` embed physical units, parameters, statistical method (`sample_mean_and_unbiased_stddev_ddof1`), sample count, `source_hash` (SHA-256), and optional UTF-8 BOM for Microsoft Excel compatibility.
+
+## 5. End-to-End Provenance Audit (`P5-14`)
+
+`tests/integration/science_end_to_end.rs` (`verify_p5_14_*`) validates the complete workflow:
+`GRO + MDAnalysis/libxdrfile XTC (4 frames)` → `Timeline` → `SelectionSet` → `Kabsch RMSD / Streaming RMSF` + `OSC classification / phase_metrics / pi_stacking / endgroups` → `Excel CSV` + `GPU PNG (with embedded PNG tEXt source_hash chunk)`. Both exported CSV and exported GPU PNG preserve the exact input `source_hash`.

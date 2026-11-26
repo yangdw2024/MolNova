@@ -1054,3 +1054,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/integration/science_end_to_end.rs"]
+mod science_end_to_end_tests;

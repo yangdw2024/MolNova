@@ -471,7 +471,13 @@ impl<R: Read + Seek> XtcReader<R> {
         for i in 0..9 {
             box_nm[i] = f32::from_be_bytes(box_buf[i * 4..(i + 1) * 4].try_into().unwrap()) as f64;
         }
-        let cell = UnitCell::from_gro_box_nm(&box_nm);
+        // XTC box 是 3x3 行优先 [v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z]，
+        // 转换为 GRO 约定顺序 [v1x, v2y, v3z, v1y, v1z, v2x, v2z, v3x, v3y]
+        let gro_box_nm = [
+            box_nm[0], box_nm[4], box_nm[8], box_nm[1], box_nm[2], box_nm[3], box_nm[5], box_nm[6],
+            box_nm[7],
+        ];
+        let cell = UnitCell::from_gro_box_nm(&gro_box_nm);
 
         if entry.has_lsize_prefix {
             let mut lsize_buf = [0u8; 4];
