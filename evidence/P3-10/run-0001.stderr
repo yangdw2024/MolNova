@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.55s
+     Running ..\..\tests\workspace\verify_p3.rs (target\debug\deps\verify_p3-84afc6070b4c41a4.exe)

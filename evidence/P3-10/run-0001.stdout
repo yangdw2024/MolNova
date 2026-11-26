@@ -1,0 +1,6 @@
+
+running 1 test
+test verify_p3_10_status_alerts_proxy_view_progress_and_privacy_redaction ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s
+
