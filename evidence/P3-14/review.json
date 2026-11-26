@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-14",
+  "test_selector": "verify_p3_14",
+  "code_commit": "c31b72000f9109c9b629e5db87ef82ddf4aed569",
+  "checks": [
+    {
+      "name": "verify_p3_14 4-resolution/DPI matrix, critical dialog operability, non-hue status, and shortcut isolation",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
