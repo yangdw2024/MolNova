@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p3_06_cross_chain_same_resid_distinct_entries_and_na_metadata ... ok
+test verify_p3_06_ten_million_virtual_scroll_fast_no_freeze ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
