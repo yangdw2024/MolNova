@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.25s
+     Running ..\..\tests\workspace\verify_p4.rs (target\debug\deps\verify_p4-2270c640af20bddb.exe)
