@@ -1,0 +1,22 @@
+{
+  "task_id": "P5-06",
+  "test_selector": "verify_p5_06",
+  "code_commit": "8a653449042278af71b1c47ff9008f649e801df0",
+  "checks": [
+    {
+      "name": "verify_p5_06 PDB HELIX/SHEET priority, phi/psi/H-bond heuristic confidence metadata (is_dssp=false), incomplete backbone Unknown, non-protein negative",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 secondary structure colored protein cartoon render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
