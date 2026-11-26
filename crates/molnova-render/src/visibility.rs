@@ -148,6 +148,38 @@ pub struct RefinedPickHit {
     pub hit_position: [f64; 3],
 }
 
+/// 低显存/弱显卡降级策略（P4-09 契约：仅降渲染质量/FPS，绝不降低数据数量与查询准确性）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualityFallbackMode {
+    FullInteractive,
+    ReducedLodPointsProxy,
+}
+
+/// 根据可见八叉树节点与显存预算规划有序可见 tile ID 列表及降级模式
+pub fn plan_visible_tile_uploads(
+    visible_nodes: &molnova_core::spatial::VisibleNodes,
+    vram_budget_bytes: u64,
+    estimated_tile_bytes: u64,
+) -> (Vec<u64>, QualityFallbackMode) {
+    let mut tile_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for node in &visible_nodes.nodes {
+        for tr in &node.tile_ranges {
+            let tid = tr.tile_id as u64;
+            if seen.insert(tid) {
+                tile_ids.push(tid);
+            }
+        }
+    }
+    let required = (tile_ids.len() as u64).saturating_mul(estimated_tile_bytes.max(1));
+    let mode = if required > vram_budget_bytes {
+        QualityFallbackMode::ReducedLodPointsProxy
+    } else {
+        QualityFallbackMode::FullInteractive
+    };
+    (tile_ids, mode)
+}
+
 /// P4-07 契约方法：LOD 代理点击回读细化
 ///
 /// 当点击命中一个粗粒度 `VisibleNode` 代理时，按精确 f64 射线-球相交遍历该代理覆盖的真实原子，

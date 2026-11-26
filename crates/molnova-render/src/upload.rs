@@ -223,15 +223,31 @@ impl GpuScene {
     }
 }
 
-/// 固定预算 GPU 分块缓存（F5-03 契约结构）
+/// 固定预算 GPU 分块缓存（F5-03 / P4-09 契约结构）
 pub struct GpuTileCache {
     pub max_bytes: u64,
     pub used_bytes: u64,
     pub max_single_buffer_bytes: u64,
+    pub max_upload_bytes_per_frame: u64,
     pub hits: u64,
     pub misses: u64,
+    pub evictions: u64,
+    pub device_lost_rebuilds: u64,
     tiles: std::collections::HashMap<u64, (wgpu::Buffer, u32, u64)>,
+    hot_storage_tiles: std::collections::HashMap<u64, (wgpu::Buffer, u32, u64)>,
     lru: std::collections::VecDeque<u64>,
+}
+
+/// P4-09 `ensure_visible` 单帧分块上传与驱逐报告
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnsureVisibleReport {
+    pub uploaded_tiles: usize,
+    pub resident_hits: usize,
+    pub deferred_tiles: usize,
+    pub evicted_bytes: u64,
+    pub uploaded_bytes_this_frame: u64,
+    pub used_vram_bytes: u64,
+    pub effective_binding_limit: u64,
 }
 
 impl GpuTileCache {
@@ -240,18 +256,216 @@ impl GpuTileCache {
             max_bytes: max_bytes.max(4096),
             used_bytes: 0,
             max_single_buffer_bytes: max_single_buffer_bytes.max(1024),
+            max_upload_bytes_per_frame: 16 * 1024 * 1024,
             hits: 0,
             misses: 0,
+            evictions: 0,
+            device_lost_rebuilds: 0,
             tiles: std::collections::HashMap::new(),
+            hot_storage_tiles: std::collections::HashMap::new(),
             lru: std::collections::VecDeque::new(),
         }
+    }
+
+    pub fn with_frame_upload_budget(mut self, bytes_per_frame: u64) -> Self {
+        self.max_upload_bytes_per_frame = bytes_per_frame.max(1024);
+        self
+    }
+
+    /// 真实设备存储缓冲绑定上限与模拟单缓冲上限的严格下界（P4-09 契约）
+    pub fn effective_binding_limit(&self, device: &wgpu::Device) -> u64 {
+        let limits = device.limits();
+        limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size)
+            .min(self.max_single_buffer_bytes)
+    }
+
+    pub fn is_tile_resident(&self, tile_id: u64) -> bool {
+        self.hot_storage_tiles.contains_key(&tile_id) || self.tiles.contains_key(&tile_id)
+    }
+
+    pub fn resident_tile_count(&self) -> usize {
+        self.hot_storage_tiles.len() + self.tiles.len()
     }
 
     /// 切换场景时清空旧场景 GPU 缓冲，禁止复用上一个场景的 buffer
     pub fn invalidate_scene(&mut self) {
         self.tiles.clear();
+        self.hot_storage_tiles.clear();
         self.lru.clear();
         self.used_bytes = 0;
+    }
+
+    /// P4-09 契约方法：按 LRU 驱逐非保护块以腾出 `bytes_needed`，确保 VRAM 驻留严格有界
+    pub fn evict(
+        &mut self,
+        bytes_needed: u64,
+        protected_visible: &std::collections::HashSet<u64>,
+    ) -> u64 {
+        let mut evicted_bytes = 0u64;
+        // 第一轮：优先驱逐当前帧不可见的 LRU 块
+        let mut scanned = 0usize;
+        let max_scan = self.lru.len();
+        while self.used_bytes.saturating_add(bytes_needed) > self.max_bytes && scanned < max_scan {
+            let Some(candidate) = self.lru.pop_front() else {
+                break;
+            };
+            scanned += 1;
+            if protected_visible.contains(&candidate) {
+                self.lru.push_back(candidate);
+                continue;
+            }
+            evicted_bytes = evicted_bytes.saturating_add(self.remove_tile_internal(candidate));
+        }
+
+        // 第二轮：若当前帧可见集本身仍超总 VRAM 预算，按最旧 LRU 强制回收以守住硬上限
+        while self.used_bytes.saturating_add(bytes_needed) > self.max_bytes {
+            let Some(candidate) = self.lru.pop_front() else {
+                break;
+            };
+            evicted_bytes = evicted_bytes.saturating_add(self.remove_tile_internal(candidate));
+        }
+        evicted_bytes
+    }
+
+    fn remove_tile_internal(&mut self, tile_id: u64) -> u64 {
+        let mut freed = 0u64;
+        if let Some((_, _, sz)) = self.hot_storage_tiles.remove(&tile_id) {
+            self.used_bytes = self.used_bytes.saturating_sub(sz);
+            freed = freed.saturating_add(sz);
+            self.evictions += 1;
+        }
+        if let Some((_, _, sz)) = self.tiles.remove(&tile_id) {
+            self.used_bytes = self.used_bytes.saturating_sub(sz);
+            freed = freed.saturating_add(sz);
+            self.evictions += 1;
+        }
+        freed
+    }
+
+    /// P4-09 契约方法：按每帧上传字节预算分块上传 8-byte/atom 只读 storage buffer，
+    /// 严格低于 `device.limits().max_storage_buffer_binding_size` 与 `max_single_buffer_bytes`，
+    /// 绝不预创建 1 亿 quad，并在批次末尾执行非阻塞 `device.poll(PollType::Poll)`。
+    pub fn ensure_visible<F>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        visible_tile_ids: &[u64],
+        mut fetch_hot_8b: F,
+    ) -> Result<EnsureVisibleReport, RenderError>
+    where
+        F: FnMut(u64) -> Result<Vec<molnova_core::storage::tile::HotAtom8B>, String>,
+    {
+        let binding_limit = self.effective_binding_limit(device);
+        let protected: std::collections::HashSet<u64> = visible_tile_ids.iter().copied().collect();
+
+        let mut uploaded_tiles = 0usize;
+        let mut resident_hits = 0usize;
+        let mut deferred_tiles = 0usize;
+        let mut evicted_bytes = 0u64;
+        let mut uploaded_bytes_this_frame = 0u64;
+
+        for &tile_id in visible_tile_ids {
+            if self.hot_storage_tiles.contains_key(&tile_id) {
+                self.hits += 1;
+                resident_hits += 1;
+                self.lru.retain(|&id| id != tile_id);
+                self.lru.push_back(tile_id);
+                continue;
+            }
+
+            if uploaded_tiles > 0 && uploaded_bytes_this_frame >= self.max_upload_bytes_per_frame {
+                deferred_tiles += 1;
+                continue;
+            }
+
+            self.misses += 1;
+            let atoms = fetch_hot_8b(tile_id).map_err(RenderError::Pipeline)?;
+            let bytes_needed = ((atoms.len().max(1)) * 8) as u64;
+
+            if bytes_needed > binding_limit {
+                return Err(RenderError::Pipeline(format!(
+                    "Tile {tile_id} storage buffer {bytes_needed} bytes exceeds effective binding limit {binding_limit} bytes"
+                )));
+            }
+            if bytes_needed > self.max_bytes {
+                return Err(RenderError::Pipeline(format!(
+                    "Tile {tile_id} size {bytes_needed} bytes exceeds total VRAM tile budget {} bytes",
+                    self.max_bytes
+                )));
+            }
+
+            if uploaded_tiles > 0
+                && uploaded_bytes_this_frame.saturating_add(bytes_needed)
+                    > self.max_upload_bytes_per_frame
+            {
+                deferred_tiles += 1;
+                continue;
+            }
+
+            evicted_bytes = evicted_bytes.saturating_add(self.evict(bytes_needed, &protected));
+
+            let mut raw = Vec::with_capacity(bytes_needed as usize);
+            if atoms.is_empty() {
+                raw.resize(8, 0);
+            } else {
+                for a in &atoms {
+                    raw.extend_from_slice(&a.to_bytes());
+                }
+            }
+
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("GpuTileCache HotAtom8B Storage Buffer"),
+                size: bytes_needed,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, &raw);
+
+            self.used_bytes = self.used_bytes.saturating_add(bytes_needed);
+            self.lru.push_back(tile_id);
+            self.hot_storage_tiles
+                .insert(tile_id, (buf, atoms.len() as u32, bytes_needed));
+            uploaded_tiles += 1;
+            uploaded_bytes_this_frame = uploaded_bytes_this_frame.saturating_add(bytes_needed);
+        }
+
+        // 异步非阻塞轮询，不卡死渲染主线程
+        let _ = device.poll(wgpu::PollType::Poll);
+
+        Ok(EnsureVisibleReport {
+            uploaded_tiles,
+            resident_hits,
+            deferred_tiles,
+            evicted_bytes,
+            uploaded_bytes_this_frame,
+            used_vram_bytes: self.used_bytes,
+            effective_binding_limit: binding_limit,
+        })
+    }
+
+    /// 模拟或响应 GPU Device Lost：彻底回收旧 GPU 缓冲并将驻留字节归零
+    pub fn on_device_lost(&mut self) {
+        self.invalidate_scene();
+    }
+
+    /// Device Lost 恢复后根据本地 `.mnov` 磁盘缓存重建可见 GPU 分块
+    pub fn rebuild_from_disk_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        reader: &mut molnova_core::storage::reader::MnovReader,
+        visible_tile_ids: &[u64],
+    ) -> Result<EnsureVisibleReport, RenderError> {
+        self.on_device_lost();
+        self.device_lost_rebuilds += 1;
+        self.ensure_visible(device, queue, visible_tile_ids, |tid| {
+            let decoded = reader
+                .read_tile(molnova_core::atom::TileId(tid as u32))
+                .map_err(|e| e.to_string())?;
+            Ok(decoded.hot)
+        })
     }
 
     /// 分块上传指定 tile 至 GPU（尊重 device.limits().max_buffer_size 与自定义上限）(F5-03 契约方法)
@@ -282,15 +496,8 @@ impl GpuTileCache {
             )));
         }
 
-        while self.used_bytes + bytes_needed > self.max_bytes {
-            if let Some(evict_id) = self.lru.pop_front() {
-                if let Some((_, _, sz)) = self.tiles.remove(&evict_id) {
-                    self.used_bytes = self.used_bytes.saturating_sub(sz);
-                }
-            } else {
-                break;
-            }
-        }
+        let empty_prot = std::collections::HashSet::new();
+        let _ = self.evict(bytes_needed, &empty_prot);
 
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GpuTileCache Tile Buffer"),
@@ -598,6 +805,190 @@ mod p4_08_tests {
                 .is_err()
         );
         let _ = std::fs::remove_file(&empty_path);
+    }
+}
+
+#[cfg(test)]
+mod p4_09_tests {
+    use super::*;
+    use crate::context::RenderContext;
+    use crate::visibility::{QualityFallbackMode, plan_visible_tile_uploads};
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::Molecule;
+    use molnova_core::spatial::{Frustum, Octree};
+    use molnova_core::storage::reader::MnovReader;
+    use molnova_core::storage::tile::HotAtom8B;
+    use molnova_core::storage::writer::{MnovWriter, MnovWriterOptions};
+
+    #[test]
+    fn verify_p4_09_256mib_limit_100_camera_moves_bounded_vram_and_frame_upload_budget() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        // 1. 模拟 max_buffer_size = 256MiB 限制，校验 effective_binding_limit 严格 <= min(device, 256MiB)
+        let sim_256mib = 256 * 1024 * 1024u64;
+        let vram_budget = 4 * 1024 * 1024u64; // 4 MiB 严格驻留上界
+        let frame_upload_budget = 1024 * 1024u64; // 每帧最多上传 1 MiB
+        let mut cache = GpuTileCache::new(vram_budget, sim_256mib)
+            .with_frame_upload_budget(frame_upload_budget);
+
+        let hw_storage_limit = ctx.device.limits().max_storage_buffer_binding_size;
+        let eff_limit = cache.effective_binding_limit(&ctx.device);
+        assert!(eff_limit <= sim_256mib);
+        assert!(eff_limit <= hw_storage_limit);
+
+        // 每块 32,768 个 8B HotAtom = 256 KiB；单帧最多上传 4 块，VRAM 最多驻留 16 块（4 MiB）
+        let make_hot_tile = |tid: u64| -> Result<Vec<HotAtom8B>, String> {
+            Ok(vec![
+                HotAtom8B {
+                    q_x: (tid & 0xFF) as i16,
+                    q_y: 10,
+                    q_z: -10,
+                    element: 6,
+                    flags: 0,
+                };
+                32_768
+            ])
+        };
+
+        // 2. 100 次镜头移动：每次滑动可见 tile 窗口（6 块可见），VRAM 驻留始终 <= 4 MiB，且每帧上传量受限
+        let mut peak_vram = 0u64;
+        let mut total_deferred = 0usize;
+        for move_idx in 0..100u64 {
+            let base = move_idx * 3;
+            let visible: Vec<u64> = (base..base + 6).collect();
+            let rep = cache
+                .ensure_visible(&ctx.device, &ctx.queue, &visible, make_hot_tile)
+                .expect("ensure_visible must succeed within 256MiB and VRAM bounds");
+
+            peak_vram = peak_vram.max(rep.used_vram_bytes);
+            total_deferred += rep.deferred_tiles;
+            assert!(
+                rep.used_vram_bytes <= vram_budget,
+                "move {move_idx}: VRAM {} exceeded budget {vram_budget}",
+                rep.used_vram_bytes
+            );
+            assert!(
+                rep.uploaded_bytes_this_frame <= frame_upload_budget,
+                "move {move_idx}: per-frame upload {} exceeded budget {frame_upload_budget}",
+                rep.uploaded_bytes_this_frame
+            );
+        }
+        assert!(peak_vram <= vram_budget && peak_vram > 0);
+        assert!(
+            cache.evictions > 0,
+            "100 camera moves must trigger LRU evictions"
+        );
+        assert!(
+            total_deferred > 0,
+            "per-frame upload budget must defer excess tiles cleanly"
+        );
+
+        // 3. 低显存策略：仅切换渲染降级模式，绝不减少 core 原子总数与可见规划 tile
+        let mut mol = Molecule::new();
+        for i in 0..128usize {
+            mol.atoms
+                .push(
+                    PositionAngstrom([(i % 16) as f64, (i / 16) as f64, 0.0]),
+                    ElementIndex(6),
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap();
+        }
+        let octree = Octree::build(&mol, 16, 4);
+        let cam = crate::camera::Camera {
+            eye: nalgebra::Point3::new(8.0, 4.0, 40.0),
+            target: nalgebra::Point3::new(8.0, 4.0, 0.0),
+            ..Default::default()
+        };
+        let mut vp = [0.0f32; 16];
+        vp.copy_from_slice(cam.wgpu_view_proj_matrix().as_slice());
+        let vis = octree.query(&Frustum::from_view_proj(&vp));
+        let (tids, mode_low) = plan_visible_tile_uploads(&vis, 1024, 256 * 1024);
+        assert!(!tids.is_empty());
+        assert_eq!(mode_low, QualityFallbackMode::ReducedLodPointsProxy);
+        let (_tids2, mode_hi) = plan_visible_tile_uploads(&vis, 64 * 1024 * 1024, 256 * 1024);
+        assert_eq!(mode_hi, QualityFallbackMode::FullInteractive);
+        assert_eq!(mol.atom_count(), 128);
+    }
+
+    #[test]
+    fn verify_p4_09_device_lost_rebuild_from_disk_and_negative_binding_limit_guards() {
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            return;
+        };
+
+        // 1. 生成本地 .mnov 磁盘缓存，上传至 GPU 后模拟 device_lost 回收并从磁盘重建
+        let tmp_mnov = std::env::temp_dir().join("molnova_verify_p4_09_rebuild.mnov");
+        let _ = std::fs::remove_file(&tmp_mnov);
+        {
+            let mut w = MnovWriter::create(
+                &tmp_mnov,
+                MnovWriterOptions {
+                    max_batch_atoms: 512,
+                    max_file_bytes: None,
+                    source_sha256: None,
+                },
+            )
+            .unwrap();
+            for t in 0..4u32 {
+                let pos: Vec<[f64; 3]> = (0..512)
+                    .map(|i| [(t * 512 + i) as f64 * 0.25, 0.0, 0.0])
+                    .collect();
+                let el = vec![6u8; 512];
+                w.write_batch(&pos, &el).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let mut reader = MnovReader::open(&tmp_mnov).unwrap();
+        let mut cache = GpuTileCache::new(4 * 1024 * 1024, 256 * 1024 * 1024);
+        let initial = cache
+            .rebuild_from_disk_cache(&ctx.device, &ctx.queue, &mut reader, &[0, 1, 2, 3])
+            .expect("initial disk-backed upload");
+        assert_eq!(initial.uploaded_tiles, 4);
+        assert_eq!(cache.used_bytes, 4 * 512 * 8);
+        assert!(cache.is_tile_resident(2));
+
+        // 模拟 device_lost：旧缓冲全部释放归零
+        cache.on_device_lost();
+        assert_eq!(cache.used_bytes, 0);
+        assert_eq!(cache.resident_tile_count(), 0);
+        assert!(!cache.is_tile_resident(2));
+
+        // 根据磁盘缓存重建可见 tile
+        let rebuilt = cache
+            .rebuild_from_disk_cache(&ctx.device, &ctx.queue, &mut reader, &[1, 2])
+            .expect("rebuild after device_lost must succeed");
+        assert_eq!(rebuilt.uploaded_tiles, 2);
+        assert_eq!(cache.used_bytes, 2 * 512 * 8);
+        assert!(cache.is_tile_resident(1) && cache.is_tile_resident(2));
+        assert_eq!(cache.device_lost_rebuilds, 2);
+
+        // 2. 反例：单块字节数超过模拟 binding 上限时必须拒绝（绝不越界创建 buffer）
+        let mut tight_binding = GpuTileCache::new(64 * 1024, 1024); // 单块上限 1 KiB
+        let oversize = tight_binding.ensure_visible(&ctx.device, &ctx.queue, &[0], |_| {
+            Ok(vec![
+                HotAtom8B {
+                    q_x: 0,
+                    q_y: 0,
+                    q_z: 0,
+                    element: 6,
+                    flags: 0,
+                };
+                256 // 256 * 8 = 2048B > 1024B
+            ])
+        });
+        assert!(
+            oversize.is_err(),
+            "tile exceeding effective_binding_limit must return Err"
+        );
+        assert_eq!(tight_binding.used_bytes, 0);
+
+        let _ = std::fs::remove_file(&tmp_mnov);
     }
 }
 
