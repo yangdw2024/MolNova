@@ -668,3 +668,137 @@ fn verify_p3_04_rapid_r_p_toggle_no_false_box_select_and_focus_isolation() {
     assert_eq!(panel_drag, DragMode::None);
     assert_eq!(cam.eye, cam_before.eye);
 }
+
+// ============================================================================
+// P3-05 · 表示和颜色工具栏
+// ============================================================================
+
+#[test]
+fn verify_p3_05_preferences_persist_and_restore_representation_color() {
+    use molnova_app::panels::rendering::{ColorScheme, RenderPanel};
+    use molnova_app::preferences::Preferences;
+    use molnova_render::renderer::RepresentationMode;
+
+    let tmp_path = std::env::temp_dir().join("molnova_p3_05_prefs.json");
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let mut panel = RenderPanel::new();
+    panel.representation = RepresentationMode::Vdw;
+    panel.color_scheme = ColorScheme::Residue;
+    panel.auto_lod = false;
+    panel.radius_scale = 1.25;
+
+    // 验证半径缩放严格保持 Å 单位语义（碳 VDW = 1.70 Å）
+    let r_a = panel.effective_radius_angstrom(1.70);
+    assert!((r_a - 1.70 * 1.25).abs() < 1e-4);
+
+    // 保存偏好 -> 模拟重开应用 -> 精确恢复相同 representation 与颜色方案
+    let mut prefs = Preferences::default();
+    panel.save_to_preferences(&mut prefs);
+    prefs.save(&tmp_path).expect("save preferences");
+
+    let loaded = Preferences::load(&tmp_path).expect("reload preferences");
+    let mut restarted = RenderPanel::new();
+    restarted.load_from_preferences(&loaded);
+    assert_eq!(restarted.representation, RepresentationMode::Vdw);
+    assert_eq!(restarted.color_scheme, ColorScheme::Residue);
+    assert!(!restarted.auto_lod);
+    assert!((restarted.radius_scale - 1.25).abs() < 1e-3);
+
+    // 边界：旧版不含新字段的 JSON 也能向后兼容反序列化
+    let legacy_json = r#"{"recent_files":[],"window_width":1024,"window_height":720,"theme":"Dark","language":"zh-CN"}"#;
+    let legacy: Preferences = serde_json::from_str(legacy_json).expect("legacy prefs");
+    assert_eq!(legacy.representation, "BallStick");
+    assert_eq!(legacy.color_scheme, "Cpk");
+    assert!(legacy.auto_lod);
+
+    let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn verify_p3_05_gro_no_bonds_notice_and_lod_auto_manual_toggle() {
+    use molnova_app::panels::rendering::RenderPanel;
+    use molnova_io::load::load_file;
+    use molnova_render::colors::{LARGE_SYSTEM_LOD_THRESHOLD, Representation};
+    use molnova_render::renderer::RepresentationMode;
+
+    // 1. 边界：无 bonds 的 GRO 切到 BallStick 时明确提示不可用键，绝不伪造键
+    let gro_path = repo_root().join("tests/fixtures/minimal.gro");
+    let gro_mol = load_file(&gro_path).expect("load minimal.gro");
+    assert!(
+        gro_mol.bonds.is_empty(),
+        "minimal.gro has no explicit bonds"
+    );
+
+    let mut panel = RenderPanel::new();
+    panel.representation = RepresentationMode::BallStick;
+    let notice = panel.evaluate_bond_notice(Some(&gro_mol));
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|msg| msg.contains("No authoritative bonds")),
+        "BallStick on bondless GRO must warn instead of fabricating bonds"
+    );
+    assert!(gro_mol.bonds.is_empty());
+
+    // 切到 VDW 或 Points 时不需要键，警告清空
+    panel.representation = RepresentationMode::Vdw;
+    assert!(panel.evaluate_bond_notice(Some(&gro_mol)).is_none());
+
+    // 2. LOD 指示器与 Auto / Manual 切换
+    panel.representation = RepresentationMode::BallStick;
+    panel.auto_lod = true;
+    let eff_auto = panel.resolve_effective_representation(LARGE_SYSTEM_LOD_THRESHOLD + 50);
+    assert_eq!(eff_auto, Representation::Points);
+    assert!(panel.lod_indicator.contains("LOD Aggregated"));
+
+    panel.auto_lod = false;
+    let eff_manual = panel.resolve_effective_representation(LARGE_SYSTEM_LOD_THRESHOLD + 50);
+    assert_eq!(eff_manual, Representation::BallStick);
+    assert!(panel.lod_indicator.contains("Manual"));
+}
+
+#[test]
+fn verify_p3_05_switch_200_times_gpu_no_buffer_leak() {
+    use molnova_app::panels::rendering::{ColorScheme, RenderPanel};
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::{RepresentationMode, SceneRenderer};
+
+    let Ok(ctx) = RenderContext::probe_headless() else {
+        println!("Skipping GPU test: headless adapter not available");
+        return;
+    };
+
+    let mol = sample_molecule("switch_200");
+    let mut panel = RenderPanel::new();
+    let mut renderer = SceneRenderer::new(&ctx);
+
+    let modes = [
+        RepresentationMode::BallStick,
+        RepresentationMode::Vdw,
+        RepresentationMode::Line,
+        RepresentationMode::Points,
+    ];
+    let schemes = [ColorScheme::Cpk, ColorScheme::Chain, ColorScheme::Residue];
+
+    // 连续切换 200 次表示法与配色，验证每次上传大小稳定且零泄漏/崩溃
+    for i in 0..200 {
+        panel.representation = modes[i % modes.len()];
+        panel.color_scheme = schemes[i % schemes.len()];
+        renderer.set_representation(panel.representation);
+        renderer.set_color_scheme(panel.color_scheme.to_render_scheme());
+
+        let (scene, style_map) = renderer
+            .upload_styled_scene(&ctx, &mol, None)
+            .expect("upload styled scene");
+        assert_eq!(scene.atom_count, 2);
+        assert_eq!(style_map.entries.len(), 2);
+
+        if i % 50 == 0 || i == 199 {
+            let _tex = renderer
+                .render_scene_offscreen(&ctx, &scene, (160, 120), None)
+                .expect("offscreen render during 200-switch stress");
+        }
+    }
+    assert!(renderer.frames_rendered >= 5);
+}

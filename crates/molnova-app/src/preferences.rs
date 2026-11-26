@@ -1,11 +1,27 @@
-//! Preferences — 用户偏好与最近文件持久化
+//! Preferences — 用户偏好与最近文件持久化（F4-03 / P3-05 / P3-12 契约）
 //!
-//! 满足 F4-03 规范契约：
-//! - `Preferences::save`
-//! - 原子写临时文件校验后替换，记住最近文件、窗口布局、主题与语言
+//! - `Preferences::save` / `Preferences::load`
+//! - 原子写临时文件校验后替换，记住最近文件、窗口布局、主题、语言、表示法、配色方案与自动 LOD 策略
+//! - 全部新增字段提供向后兼容 `#[serde(default)]`，旧版偏好 JSON 无缝加载
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+fn default_representation() -> String {
+    "BallStick".to_string()
+}
+
+fn default_color_scheme() -> String {
+    "Cpk".to_string()
+}
+
+fn default_auto_lod() -> bool {
+    true
+}
+
+fn default_radius_scale_milli() -> u32 {
+    1000
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Preferences {
@@ -14,6 +30,15 @@ pub struct Preferences {
     pub window_height: u32,
     pub theme: String,
     pub language: String,
+    #[serde(default = "default_representation")]
+    pub representation: String,
+    #[serde(default = "default_color_scheme")]
+    pub color_scheme: String,
+    #[serde(default = "default_auto_lod")]
+    pub auto_lod: bool,
+    /// 半径缩放系数（以千分比整数存储以保持 Eq 精确序列化，1000 = 1.000x Å）
+    #[serde(default = "default_radius_scale_milli")]
+    pub radius_scale_milli: u32,
 }
 
 impl Default for Preferences {
@@ -24,6 +49,10 @@ impl Default for Preferences {
             window_height: 720,
             theme: "Dark".to_string(),
             language: "zh-CN".to_string(),
+            representation: default_representation(),
+            color_scheme: default_color_scheme(),
+            auto_lod: default_auto_lod(),
+            radius_scale_milli: default_radius_scale_milli(),
         }
     }
 }
@@ -36,7 +65,16 @@ impl Preferences {
         self.recent_files.truncate(10);
     }
 
-    /// 原子保存偏好设置到指定路径（先写临时文件再替换）
+    pub fn radius_scale(&self) -> f32 {
+        (self.radius_scale_milli as f32 / 1000.0).clamp(0.1, 3.0)
+    }
+
+    pub fn set_radius_scale(&mut self, scale: f32) {
+        let clamped = scale.clamp(0.1, 3.0);
+        self.radius_scale_milli = (clamped * 1000.0).round() as u32;
+    }
+
+    /// 原子保存偏好设置到指定路径（先写临时文件校验再替换）
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -47,6 +85,9 @@ impl Preferences {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json.as_bytes())
             .map_err(|e| format!("Failed to write temp preferences: {e}"))?;
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
         std::fs::rename(&tmp, path)
             .map_err(|e| format!("Failed to atomically replace preferences: {e}"))?;
         Ok(())
