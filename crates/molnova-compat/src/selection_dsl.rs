@@ -1,11 +1,13 @@
-//! Selection DSL Parser and Evaluator (F7-01)
+//! Selection DSL Safe Parser and Vectorized Bitset Evaluator (F7-01 / P6-10)
 //!
-//! 支持类似 VMD / PyMOL 风格的高效分子选择表达式：
-//! - 基础原子特征选择：`all`, `none`, `name CA`, `elem C`, `resname ALA`, `resid 10`, `resid 1:50`
-//! - 空间几何比较：`x > 5.0`, `z <= 12.5`
-//! - 邻近空间包围扩展：`within 5.0 of resname ALA`
-//! - 逻辑运算符：`and`, `or`, `not`, 嵌套圆括号 `(...)`
-//! - 防御性安全边界：严格深度限制（最大 32 层递归）、长度限制、非法字符与不平衡括号安全拒绝
+//! 安全分子选择语言 DSL（绝不执行外部代码或 shell）：
+//! - 完整语法：`all`, `none`, `element C` / `elem C`, `name CA` / `name "CA 1"`,
+//!   `resname ALA`, `resid -5:10` / `resid -3`, `chain A`, `x > 5.0`, `within 5.0 of ...`,
+//!   `and`, `or`, `not`, 圆括号 `(...)`
+//! - 严格词法安全校验：一切 shell/脚本注入字符 (`$`, `;`, `` ` ``, `{`, `}`, `[`, `]`, `\`, etc.)
+//!   直接报带精确列位置与修复提示的 `SyntaxError`
+//! - 向量化 `Vec<u64>` 位集求值器 ([`SelectionBitset`], [`evaluate_selection_bitset`])：
+//!   先编译字典索引，再以 64-bit 位运算执行 `and`/`or`/`not`，无逐原子动态解释器递归调用
 
 use molnova_core::atom::AtomId;
 use molnova_core::element::ELEMENTS;
@@ -14,9 +16,11 @@ use molnova_core::selection::SelectionSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+const DSL_GRAMMAR_HINT: &str = "Allowed syntax: element <SYM>, name <PAT|\"PAT\">, resname <PAT>, resid <N|A:B>, chain <ID>, x|y|z <op> <val>, within <d> of <expr>, and/or/not, (...)";
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SelectionError {
-    #[error("Empty selection expression")]
+    #[error("Empty selection expression. {DSL_GRAMMAR_HINT}")]
     EmptyExpression,
 
     #[error("Expression length {0} exceeds safety limit (10000 characters)")]
@@ -25,13 +29,19 @@ pub enum SelectionError {
     #[error("AST recursion depth exceeds safety limit (maximum 32 levels)")]
     DepthLimitExceeded,
 
-    #[error("Syntax error at position {pos}: {message}")]
-    SyntaxError { pos: usize, message: String },
+    #[error("Syntax error at column {pos}: {message}. Hint: {hint}")]
+    SyntaxError {
+        pos: usize,
+        message: String,
+        hint: String,
+    },
 
-    #[error("Unclosed parenthesis in expression")]
+    #[error("Unclosed parenthesis in expression. Hint: ensure every '(' has a matching ')'")]
     UnclosedParenthesis,
 
-    #[error("Invalid number format at token '{0}'")]
+    #[error(
+        "Invalid number format at token '{0}'. Hint: expected integer or floating-point literal (e.g. -5 or 1:10)"
+    )]
     InvalidNumber(String),
 }
 
@@ -57,6 +67,7 @@ pub enum SelectionAst {
     None,
     AtomName(String),
     Element(u8),
+    Chain(String),
     ResidueName(String),
     ResidueSeqExact(i32),
     ResidueSeqRange(i32, i32),
@@ -74,7 +85,95 @@ pub enum SelectionAst {
     },
 }
 
-/// 解析选择表达式为抽象语法树 AST（F7-01 契约公开函数）
+/// 百万原子级 64-bit 位集查询结果（所有逻辑组合以字级位运算执行，无逐原子 AST 递归）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionBitset {
+    pub words: Vec<u64>,
+    pub atom_count: usize,
+}
+
+impl SelectionBitset {
+    pub fn empty(atom_count: usize) -> Self {
+        Self {
+            words: vec![0u64; atom_count.div_ceil(64)],
+            atom_count,
+        }
+    }
+
+    pub fn full(atom_count: usize) -> Self {
+        let mut bs = Self {
+            words: vec![u64::MAX; atom_count.div_ceil(64)],
+            atom_count,
+        };
+        bs.mask_tail();
+        bs
+    }
+
+    #[inline]
+    fn mask_tail(&mut self) {
+        let rem = self.atom_count % 64;
+        if rem != 0
+            && let Some(last) = self.words.last_mut()
+        {
+            *last &= (1u64 << rem) - 1;
+        }
+    }
+
+    #[inline]
+    pub fn set(&mut self, idx: usize) {
+        self.words[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    #[inline]
+    pub fn contains(&self, idx: usize) -> bool {
+        if idx >= self.atom_count {
+            return false;
+        }
+        (self.words[idx >> 6] & (1u64 << (idx & 63))) != 0
+    }
+
+    pub fn count_ones(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn bit_and_assign(&mut self, other: &Self) {
+        for (a, &b) in self.words.iter_mut().zip(other.words.iter()) {
+            *a &= b;
+        }
+    }
+
+    pub fn bit_or_assign(&mut self, other: &Self) {
+        for (a, &b) in self.words.iter_mut().zip(other.words.iter()) {
+            *a |= b;
+        }
+    }
+
+    pub fn bit_not_inplace(&mut self) {
+        for w in &mut self.words {
+            *w = !*w;
+        }
+        self.mask_tail();
+    }
+
+    /// 转换为 `SelectionSet`
+    pub fn to_selection_set(&self) -> SelectionSet {
+        let mut sel = SelectionSet::new();
+        for (word_idx, &word) in self.words.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let tz = w.trailing_zeros() as usize;
+                let atom_idx = (word_idx << 6) + tz;
+                if atom_idx < self.atom_count {
+                    sel.set(AtomId(atom_idx as u32), true);
+                }
+                w &= w - 1;
+            }
+        }
+        sel
+    }
+}
+
+/// 解析选择表达式为抽象语法树 AST（F7-01 / P6-10 契约公开函数）
 pub fn parse_selection_expr(expr: &str) -> Result<SelectionAst, SelectionError> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
@@ -97,138 +196,208 @@ pub fn parse_selection_expr(expr: &str) -> Result<SelectionAst, SelectionError> 
 
     let ast = parser.parse_or()?;
     if parser.cursor < parser.tokens.len() {
-        let (tok, pos) = &parser.tokens[parser.cursor];
+        let tok = &parser.tokens[parser.cursor];
         return Err(SelectionError::SyntaxError {
-            pos: *pos,
-            message: format!("Unexpected trailing token '{}'", tok),
+            pos: tok.pos,
+            message: format!("Unexpected trailing token '{}'", tok.text),
+            hint: "Check missing logical operator ('and' / 'or') or extra closing parenthesis"
+                .to_string(),
         });
     }
 
     Ok(ast)
 }
 
-/// 对分子评估执行选择 AST，返回结果 SelectionSet
-pub fn evaluate_selection(ast: &SelectionAst, mol: &Molecule) -> SelectionSet {
-    let mut sel = SelectionSet::new();
+/// 使用 64-bit 位集向量化求值选择 AST（P6-10 契约：百万原子无逐原子动态解释器调用）
+pub fn evaluate_selection_bitset(ast: &SelectionAst, mol: &Molecule) -> SelectionBitset {
     let n = mol.atoms.elements.len();
     if n == 0 {
-        return sel;
+        return SelectionBitset::empty(0);
     }
 
-    // 若包含 within，需预先评估目标集合坐标
-    let within_points = if let SelectionAst::Within {
-        distance: _,
-        target,
-    } = ast
-    {
-        let target_sel = evaluate_selection(target, mol);
-        let mut pts = Vec::with_capacity(target_sel.len());
-        for id in target_sel.iter() {
-            let idx = id.as_usize();
-            if idx < n {
-                pts.push([
-                    mol.atoms.positions[idx * 3],
-                    mol.atoms.positions[idx * 3 + 1],
-                    mol.atoms.positions[idx * 3 + 2],
-                ]);
-            }
-        }
-        Some(pts)
-    } else {
-        None
-    };
-
-    for i in 0..n {
-        let id = AtomId(i as u32);
-        if evaluate_atom(ast, mol, i, within_points.as_deref()) {
-            sel.set(id, true);
-        }
-    }
-
-    sel
-}
-
-fn evaluate_atom(
-    ast: &SelectionAst,
-    mol: &Molecule,
-    idx: usize,
-    within_pts: Option<&[[f64; 3]]>,
-) -> bool {
     match ast {
-        SelectionAst::All => true,
-        SelectionAst::None => false,
+        SelectionAst::All => SelectionBitset::full(n),
+        SelectionAst::None => SelectionBitset::empty(n),
+        SelectionAst::Element(z) => {
+            let mut bs = SelectionBitset::empty(n);
+            let target_z = *z;
+            for (i, el) in mol.atoms.elements.iter().enumerate() {
+                if el.0 == target_z {
+                    bs.set(i);
+                }
+            }
+            bs
+        }
         SelectionAst::AtomName(pattern) => {
-            let name_idx = mol.atoms.name_indices[idx];
-            let name_str = mol.atom_names.get(name_idx).unwrap_or("");
-            match_wildcard(pattern, name_str)
+            let mut matching_names = vec![false; mol.atom_names.len()];
+            for (idx, flag) in matching_names.iter_mut().enumerate() {
+                if let Some(nm) = mol.atom_names.get(idx as u32) {
+                    *flag = match_wildcard(pattern, nm);
+                }
+            }
+            let mut bs = SelectionBitset::empty(n);
+            for (i, &name_idx) in mol.atoms.name_indices.iter().enumerate() {
+                if matching_names
+                    .get(name_idx as usize)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    bs.set(i);
+                }
+            }
+            bs
         }
-        SelectionAst::Element(z) => mol.atoms.elements[idx].0 == *z,
+        SelectionAst::Chain(pattern) => {
+            let mut matching_chains = vec![false; mol.chains.len()];
+            for (idx, flag) in matching_chains.iter_mut().enumerate() {
+                if let Some(ch) = mol.chains.get(idx as i8) {
+                    *flag = match_wildcard(pattern, ch);
+                }
+            }
+            let mut bs = SelectionBitset::empty(n);
+            for (i, &ch_idx) in mol.atoms.chain_indices.iter().enumerate() {
+                if ch_idx >= 0
+                    && matching_chains
+                        .get(ch_idx as usize)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    bs.set(i);
+                }
+            }
+            bs
+        }
         SelectionAst::ResidueName(pattern) => {
-            let res_idx = mol.atoms.residue_indices[idx];
-            let res_name = mol
-                .residues
-                .get(res_idx)
-                .map(|r| r.res_name.as_str())
-                .unwrap_or("");
-            match_wildcard(pattern, res_name)
+            let mut matching_res = vec![false; mol.residues.len()];
+            for (idx, flag) in matching_res.iter_mut().enumerate() {
+                if let Some(r) = mol.residues.get(idx as i32) {
+                    *flag = match_wildcard(pattern, &r.res_name);
+                }
+            }
+            let mut bs = SelectionBitset::empty(n);
+            for (i, &res_idx) in mol.atoms.residue_indices.iter().enumerate() {
+                if res_idx >= 0 && matching_res.get(res_idx as usize).copied().unwrap_or(false) {
+                    bs.set(i);
+                }
+            }
+            bs
         }
-        SelectionAst::ResidueSeqExact(expected_seq) => {
-            let res_idx = mol.atoms.residue_indices[idx];
-            mol.residues
-                .get(res_idx)
-                .map(|r| r.res_seq == *expected_seq)
-                .unwrap_or(false)
+        SelectionAst::ResidueSeqExact(expected) => {
+            let mut matching_res = vec![false; mol.residues.len()];
+            for (idx, flag) in matching_res.iter_mut().enumerate() {
+                if let Some(r) = mol.residues.get(idx as i32) {
+                    *flag = r.res_seq == *expected;
+                }
+            }
+            let mut bs = SelectionBitset::empty(n);
+            for (i, &res_idx) in mol.atoms.residue_indices.iter().enumerate() {
+                if res_idx >= 0 && matching_res.get(res_idx as usize).copied().unwrap_or(false) {
+                    bs.set(i);
+                }
+            }
+            bs
         }
         SelectionAst::ResidueSeqRange(start, end) => {
-            let res_idx = mol.atoms.residue_indices[idx];
-            mol.residues
-                .get(res_idx)
-                .map(|r| r.res_seq >= *start && r.res_seq <= *end)
-                .unwrap_or(false)
+            let (lo, hi) = if start <= end {
+                (*start, *end)
+            } else {
+                (*end, *start)
+            };
+            let mut matching_res = vec![false; mol.residues.len()];
+            for (idx, flag) in matching_res.iter_mut().enumerate() {
+                if let Some(r) = mol.residues.get(idx as i32) {
+                    *flag = r.res_seq >= lo && r.res_seq <= hi;
+                }
+            }
+            let mut bs = SelectionBitset::empty(n);
+            for (i, &res_idx) in mol.atoms.residue_indices.iter().enumerate() {
+                if res_idx >= 0 && matching_res.get(res_idx as usize).copied().unwrap_or(false) {
+                    bs.set(i);
+                }
+            }
+            bs
         }
         SelectionAst::CoordCompare { axis, op, val } => {
-            let coord = match axis {
-                Axis::X => mol.atoms.positions[idx * 3],
-                Axis::Y => mol.atoms.positions[idx * 3 + 1],
-                Axis::Z => mol.atoms.positions[idx * 3 + 2],
+            let offset = match axis {
+                Axis::X => 0usize,
+                Axis::Y => 1usize,
+                Axis::Z => 2usize,
             };
-            match op {
-                CompOp::Gt => coord > *val,
-                CompOp::Gte => coord >= *val,
-                CompOp::Lt => coord < *val,
-                CompOp::Lte => coord <= *val,
-                CompOp::Eq => (coord - *val).abs() < 1e-4,
+            let v = *val;
+            let mut bs = SelectionBitset::empty(n);
+            for (i, chunk) in mol.atoms.positions.as_chunks::<3>().0.iter().enumerate() {
+                let c = chunk[offset];
+                let hit = match op {
+                    CompOp::Gt => c > v,
+                    CompOp::Gte => c >= v,
+                    CompOp::Lt => c < v,
+                    CompOp::Lte => c <= v,
+                    CompOp::Eq => (c - v).abs() < 1e-4,
+                };
+                if hit {
+                    bs.set(i);
+                }
             }
+            bs
         }
-        SelectionAst::Not(sub) => !evaluate_atom(sub, mol, idx, within_pts),
+        SelectionAst::Not(sub) => {
+            let mut bs = evaluate_selection_bitset(sub, mol);
+            bs.bit_not_inplace();
+            bs
+        }
         SelectionAst::And(left, right) => {
-            evaluate_atom(left, mol, idx, within_pts) && evaluate_atom(right, mol, idx, within_pts)
+            let mut lhs = evaluate_selection_bitset(left, mol);
+            let rhs = evaluate_selection_bitset(right, mol);
+            lhs.bit_and_assign(&rhs);
+            lhs
         }
         SelectionAst::Or(left, right) => {
-            evaluate_atom(left, mol, idx, within_pts) || evaluate_atom(right, mol, idx, within_pts)
+            let mut lhs = evaluate_selection_bitset(left, mol);
+            let rhs = evaluate_selection_bitset(right, mol);
+            lhs.bit_or_assign(&rhs);
+            lhs
         }
-        SelectionAst::Within {
-            distance,
-            target: _,
-        } => {
-            if let Some(pts) = within_pts {
-                let p = [
-                    mol.atoms.positions[idx * 3],
-                    mol.atoms.positions[idx * 3 + 1],
-                    mol.atoms.positions[idx * 3 + 2],
-                ];
-                let dist_sq = distance * distance;
-                pts.iter().any(|&tp| {
-                    let dx = p[0] - tp[0];
-                    let dy = p[1] - tp[1];
-                    let dz = p[2] - tp[2];
-                    dx * dx + dy * dy + dz * dz <= dist_sq
-                })
-            } else {
-                false
+        SelectionAst::Within { distance, target } => {
+            let target_bs = evaluate_selection_bitset(target, mol);
+            let mut pts = Vec::new();
+            for (word_idx, &word) in target_bs.words.iter().enumerate() {
+                let mut w = word;
+                while w != 0 {
+                    let tz = w.trailing_zeros() as usize;
+                    let idx = (word_idx << 6) + tz;
+                    if idx < n {
+                        pts.push([
+                            mol.atoms.positions[idx * 3],
+                            mol.atoms.positions[idx * 3 + 1],
+                            mol.atoms.positions[idx * 3 + 2],
+                        ]);
+                    }
+                    w &= w - 1;
+                }
             }
+            let mut bs = SelectionBitset::empty(n);
+            if pts.is_empty() || *distance < 0.0 {
+                return bs;
+            }
+            let dist_sq = distance * distance;
+            for (i, chunk) in mol.atoms.positions.as_chunks::<3>().0.iter().enumerate() {
+                if pts.iter().any(|tp| {
+                    let dx = chunk[0] - tp[0];
+                    let dy = chunk[1] - tp[1];
+                    let dz = chunk[2] - tp[2];
+                    dx * dx + dy * dy + dz * dz <= dist_sq
+                }) {
+                    bs.set(i);
+                }
+            }
+            bs
         }
     }
+}
+
+/// 对分子评估执行选择 AST，返回结果 `SelectionSet`（底层调用位集求值器）
+pub fn evaluate_selection(ast: &SelectionAst, mol: &Molecule) -> SelectionSet {
+    evaluate_selection_bitset(ast, mol).to_selection_set()
 }
 
 fn match_wildcard(pattern: &str, text: &str) -> bool {
@@ -243,9 +412,23 @@ fn match_wildcard(pattern: &str, text: &str) -> bool {
     p == t
 }
 
-// ---------------- Tokenizer & Parser ----------------
+// ---------------- Safe Tokenizer & Parser ----------------
 
-fn tokenize(expr: &str) -> Result<Vec<(String, usize)>, SelectionError> {
+#[derive(Debug, Clone)]
+struct Token {
+    text: String,
+    pos: usize,
+    quoted: bool,
+}
+
+fn is_forbidden_injection_char(c: char) -> bool {
+    matches!(
+        c,
+        '$' | ';' | '`' | '\\' | '{' | '}' | '[' | ']' | '@' | '#' | '%' | '^' | '~' | ','
+    )
+}
+
+fn tokenize(expr: &str) -> Result<Vec<Token>, SelectionError> {
     let mut tokens = Vec::new();
     let chars: Vec<(usize, char)> = expr.char_indices().collect();
     let mut i = 0;
@@ -257,13 +440,28 @@ fn tokenize(expr: &str) -> Result<Vec<(String, usize)>, SelectionError> {
             continue;
         }
 
+        // Strict shell / code injection guard
+        if is_forbidden_injection_char(c) {
+            return Err(SelectionError::SyntaxError {
+                pos,
+                message: format!(
+                    "Disallowed character '{c}' (external code/shell execution is forbidden)"
+                ),
+                hint: DSL_GRAMMAR_HINT.to_string(),
+            });
+        }
+
         if c == '(' || c == ')' {
-            tokens.push((c.to_string(), pos));
+            tokens.push(Token {
+                text: c.to_string(),
+                pos,
+                quoted: false,
+            });
             i += 1;
             continue;
         }
 
-        // 双引号字符串
+        // Quoted string literal (for atom names with spaces or negative resid ranges)
         if c == '"' || c == '\'' {
             let quote = c;
             let start = pos;
@@ -284,14 +482,19 @@ fn tokenize(expr: &str) -> Result<Vec<(String, usize)>, SelectionError> {
                 return Err(SelectionError::SyntaxError {
                     pos: start,
                     message: "Unclosed string literal".to_string(),
+                    hint: format!("Close the string literal with matching {quote}"),
                 });
             }
-            tokens.push((s, start));
+            tokens.push(Token {
+                text: s,
+                pos: start,
+                quoted: true,
+            });
             continue;
         }
 
-        // 标点符号比较符: >=, <=, ==, !=, >, <
-        if c == '>' || c == '<' || c == '=' || c == '!' {
+        // Comparison & logical punctuation: >=, <=, ==, !=, &&, ||, >, <, =, !
+        if matches!(c, '>' | '<' | '=' | '!') {
             let mut op = c.to_string();
             if i + 1 < chars.len() && chars[i + 1].1 == '=' {
                 op.push('=');
@@ -299,29 +502,69 @@ fn tokenize(expr: &str) -> Result<Vec<(String, usize)>, SelectionError> {
             } else {
                 i += 1;
             }
-            tokens.push((op, pos));
+            tokens.push(Token {
+                text: op,
+                pos,
+                quoted: false,
+            });
             continue;
         }
+        if c == '&' || c == '|' {
+            if i + 1 < chars.len() && chars[i + 1].1 == c {
+                tokens.push(Token {
+                    text: format!("{c}{c}"),
+                    pos,
+                    quoted: false,
+                });
+                i += 2;
+                continue;
+            }
+            return Err(SelectionError::SyntaxError {
+                pos,
+                message: format!(
+                    "Unexpected single '{c}' (shell pipe/background operators are forbidden)"
+                ),
+                hint: "Use 'and' / 'or' (or '&&' / '||') for logical combination".to_string(),
+            });
+        }
 
-        // 标识符或数字
+        // Identifier, wildcard, signed integer/float, or range (-5:10)
         let start = pos;
         let mut s = String::new();
         while i < chars.len() {
-            let (_, ch) = chars[i];
-            if ch.is_whitespace() || ch == '(' || ch == ')' || ch == '>' || ch == '<' || ch == '=' {
+            let (ch_pos, ch) = chars[i];
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '(' | ')' | '>' | '<' | '=' | '!' | '&' | '|' | '"' | '\''
+                )
+            {
                 break;
+            }
+            if is_forbidden_injection_char(ch) {
+                return Err(SelectionError::SyntaxError {
+                    pos: ch_pos,
+                    message: format!(
+                        "Disallowed character '{ch}' (external code/shell execution is forbidden)"
+                    ),
+                    hint: DSL_GRAMMAR_HINT.to_string(),
+                });
             }
             s.push(ch);
             i += 1;
         }
-        tokens.push((s, start));
+        tokens.push(Token {
+            text: s,
+            pos: start,
+            quoted: false,
+        });
     }
 
     Ok(tokens)
 }
 
 struct Parser {
-    tokens: Vec<(String, usize)>,
+    tokens: Vec<Token>,
     cursor: usize,
     depth: usize,
 }
@@ -330,8 +573,8 @@ impl Parser {
     fn parse_or(&mut self) -> Result<SelectionAst, SelectionError> {
         let mut left = self.parse_and()?;
         while self.cursor < self.tokens.len() {
-            let (t, _) = &self.tokens[self.cursor];
-            if t.eq_ignore_ascii_case("or") || t == "||" {
+            let tok = &self.tokens[self.cursor];
+            if !tok.quoted && (tok.text.eq_ignore_ascii_case("or") || tok.text == "||") {
                 self.cursor += 1;
                 let right = self.parse_and()?;
                 left = SelectionAst::Or(Box::new(left), Box::new(right));
@@ -345,8 +588,8 @@ impl Parser {
     fn parse_and(&mut self) -> Result<SelectionAst, SelectionError> {
         let mut left = self.parse_not()?;
         while self.cursor < self.tokens.len() {
-            let (t, _) = &self.tokens[self.cursor];
-            if t.eq_ignore_ascii_case("and") || t == "&&" {
+            let tok = &self.tokens[self.cursor];
+            if !tok.quoted && (tok.text.eq_ignore_ascii_case("and") || tok.text == "&&") {
                 self.cursor += 1;
                 let right = self.parse_not()?;
                 left = SelectionAst::And(Box::new(left), Box::new(right));
@@ -360,14 +603,20 @@ impl Parser {
     fn parse_not(&mut self) -> Result<SelectionAst, SelectionError> {
         if self.cursor >= self.tokens.len() {
             return Err(SelectionError::SyntaxError {
-                pos: 0,
+                pos: self.eof_pos(),
                 message: "Unexpected end of expression".to_string(),
+                hint: DSL_GRAMMAR_HINT.to_string(),
             });
         }
-        let (t, _) = &self.tokens[self.cursor];
-        if t.eq_ignore_ascii_case("not") || t == "!" {
+        let tok = &self.tokens[self.cursor];
+        if !tok.quoted && (tok.text.eq_ignore_ascii_case("not") || tok.text == "!") {
             self.cursor += 1;
+            self.depth += 1;
+            if self.depth > 32 {
+                return Err(SelectionError::DepthLimitExceeded);
+            }
             let sub = self.parse_not()?;
+            self.depth -= 1;
             Ok(SelectionAst::Not(Box::new(sub)))
         } else {
             self.parse_atom_primary()
@@ -381,28 +630,40 @@ impl Parser {
 
         if self.cursor >= self.tokens.len() {
             return Err(SelectionError::SyntaxError {
-                pos: 0,
-                message: "Expected token, found end of input".to_string(),
+                pos: self.eof_pos(),
+                message: "Expected selection clause, found end of input".to_string(),
+                hint: DSL_GRAMMAR_HINT.to_string(),
             });
         }
 
-        let (t, pos) = self.tokens[self.cursor].clone();
+        let tok = self.tokens[self.cursor].clone();
+        let pos = tok.pos;
 
-        // 括号分组
-        if t == "(" {
+        if !tok.quoted && tok.text == "(" {
             self.cursor += 1;
             self.depth += 1;
             let expr = self.parse_or()?;
             self.depth -= 1;
-            if self.cursor >= self.tokens.len() || self.tokens[self.cursor].0 != ")" {
+            if self.cursor >= self.tokens.len()
+                || self.tokens[self.cursor].quoted
+                || self.tokens[self.cursor].text != ")"
+            {
                 return Err(SelectionError::UnclosedParenthesis);
             }
             self.cursor += 1;
             return Ok(expr);
         }
 
+        if tok.quoted {
+            return Err(SelectionError::SyntaxError {
+                pos,
+                message: format!("Unexpected standalone quoted string '{}'", tok.text),
+                hint: "Quoted literals must follow a selector keyword such as name, chain, resname, or resid".to_string(),
+            });
+        }
+
         self.cursor += 1;
-        let lower = t.to_ascii_lowercase();
+        let lower = tok.text.to_ascii_lowercase();
 
         if lower == "all" || lower == "*" {
             return Ok(SelectionAst::All);
@@ -411,17 +672,21 @@ impl Parser {
             return Ok(SelectionAst::None);
         }
 
-        // within <DIST> of <EXPR>
         if lower == "within" {
-            let dist_token = self.next_token("distance value after 'within'")?;
-            let dist: f64 = dist_token
+            let dist_tok = self.next_token("distance value after 'within'")?;
+            let dist: f64 = dist_tok
+                .text
                 .parse()
-                .map_err(|_| SelectionError::InvalidNumber(dist_token))?;
-            let of_token = self.next_token("'of' after within distance")?;
-            if !of_token.eq_ignore_ascii_case("of") {
+                .map_err(|_| SelectionError::InvalidNumber(dist_tok.text))?;
+            let of_tok = self.next_token("'of' after within distance")?;
+            if !of_tok.text.eq_ignore_ascii_case("of") {
                 return Err(SelectionError::SyntaxError {
-                    pos,
-                    message: format!("Expected 'of' after within distance, found '{}'", of_token),
+                    pos: of_tok.pos,
+                    message: format!(
+                        "Expected 'of' after within distance, found '{}'",
+                        of_tok.text
+                    ),
+                    hint: "Example: within 5.0 of resname ALA".to_string(),
                 });
             }
             self.depth += 1;
@@ -433,63 +698,74 @@ impl Parser {
             });
         }
 
-        // name <PATTERN>
         if lower == "name" {
-            let pat = self.next_token("pattern after 'name'")?;
-            return Ok(SelectionAst::AtomName(pat));
+            let pat = self.next_token("atom name pattern after 'name'")?;
+            return Ok(SelectionAst::AtomName(pat.text));
         }
 
-        // element <ELEM> or elem <ELEM>
+        if lower == "chain" || lower == "chainid" {
+            let pat = self.next_token("chain identifier after 'chain'")?;
+            return Ok(SelectionAst::Chain(pat.text));
+        }
+
         if lower == "element" || lower == "elem" {
-            let sym = self.next_token("element symbol after 'element'")?;
-            let mut elem_num = 0u8;
-            if let Ok(num) = sym.parse::<u8>() {
-                elem_num = num;
+            let sym_tok = self.next_token("element symbol after 'element'")?;
+            let mut elem_num: Option<u8> = None;
+            if let Ok(num) = sym_tok.text.parse::<u8>() {
+                if (1..=118).contains(&num) {
+                    elem_num = Some(num);
+                }
             } else {
-                for (i, el) in ELEMENTS.iter().enumerate() {
-                    if el.symbol.eq_ignore_ascii_case(&sym) {
-                        elem_num = i as u8;
+                for (i, el) in ELEMENTS.iter().enumerate().skip(1) {
+                    if el.symbol.eq_ignore_ascii_case(&sym_tok.text) {
+                        elem_num = Some(i as u8);
                         break;
                     }
                 }
             }
-            return Ok(SelectionAst::Element(elem_num));
+            let z = elem_num.ok_or_else(|| SelectionError::SyntaxError {
+                pos: sym_tok.pos,
+                message: format!("Unknown chemical element '{}'", sym_tok.text),
+                hint: "Use IUPAC symbol (e.g. C, N, O, Fe) or atomic number 1..=118".to_string(),
+            })?;
+            return Ok(SelectionAst::Element(z));
         }
 
-        // resname <RES>
         if lower == "resname" || lower == "resn" {
             let pat = self.next_token("residue name after 'resname'")?;
-            return Ok(SelectionAst::ResidueName(pat));
+            return Ok(SelectionAst::ResidueName(pat.text));
         }
 
-        // resid <ID> or resid <START>:<END>
         if lower == "resid" || lower == "resi" {
-            let id_token = self.next_token("residue seq after 'resid'")?;
-            if let Some((start_str, end_str)) = id_token.split_once(':') {
+            let id_tok = self.next_token("residue id or range after 'resid'")?;
+            if let Some((start_str, end_str)) = id_tok.text.split_once(':') {
                 let start: i32 = start_str
+                    .trim()
                     .parse()
                     .map_err(|_| SelectionError::InvalidNumber(start_str.to_string()))?;
                 let end: i32 = end_str
+                    .trim()
                     .parse()
                     .map_err(|_| SelectionError::InvalidNumber(end_str.to_string()))?;
                 return Ok(SelectionAst::ResidueSeqRange(start, end));
             } else {
-                let seq: i32 = id_token
+                let seq: i32 = id_tok
+                    .text
+                    .trim()
                     .parse()
-                    .map_err(|_| SelectionError::InvalidNumber(id_token))?;
+                    .map_err(|_| SelectionError::InvalidNumber(id_tok.text))?;
                 return Ok(SelectionAst::ResidueSeqExact(seq));
             }
         }
 
-        // 坐标条件: x > 5.0, y <= 0.0, z == 1.2
         if lower == "x" || lower == "y" || lower == "z" {
             let axis = match lower.as_str() {
                 "x" => Axis::X,
                 "y" => Axis::Y,
                 _ => Axis::Z,
             };
-            let op_token = self.next_token("comparison operator (>, >=, <, <=, ==)")?;
-            let op = match op_token.as_str() {
+            let op_tok = self.next_token("comparison operator (>, >=, <, <=, ==)")?;
+            let op = match op_tok.text.as_str() {
                 ">" => CompOp::Gt,
                 ">=" => CompOp::Gte,
                 "<" => CompOp::Lt,
@@ -497,34 +773,48 @@ impl Parser {
                 "==" | "=" => CompOp::Eq,
                 _ => {
                     return Err(SelectionError::SyntaxError {
-                        pos,
-                        message: format!("Invalid comparison operator '{}'", op_token),
+                        pos: op_tok.pos,
+                        message: format!("Invalid comparison operator '{}'", op_tok.text),
+                        hint: "Use one of >, >=, <, <=, ==".to_string(),
                     });
                 }
             };
-            let val_token = self.next_token("coordinate comparison number")?;
-            let val: f64 = val_token
+            let val_tok = self.next_token("coordinate comparison number")?;
+            let val: f64 = val_tok
+                .text
                 .parse()
-                .map_err(|_| SelectionError::InvalidNumber(val_token))?;
+                .map_err(|_| SelectionError::InvalidNumber(val_tok.text))?;
             return Ok(SelectionAst::CoordCompare { axis, op, val });
         }
 
         Err(SelectionError::SyntaxError {
             pos,
-            message: format!("Unknown selection keyword or unexpected token '{}'", t),
+            message: format!(
+                "Unknown selection keyword or unexpected token '{}'",
+                tok.text
+            ),
+            hint: DSL_GRAMMAR_HINT.to_string(),
         })
     }
 
-    fn next_token(&mut self, context: &str) -> Result<String, SelectionError> {
+    fn next_token(&mut self, context: &str) -> Result<Token, SelectionError> {
         if self.cursor < self.tokens.len() {
-            let tok = self.tokens[self.cursor].0.clone();
+            let tok = self.tokens[self.cursor].clone();
             self.cursor += 1;
             Ok(tok)
         } else {
             Err(SelectionError::SyntaxError {
-                pos: 0,
-                message: format!("Expected {}, found end of expression", context),
+                pos: self.eof_pos(),
+                message: format!("Expected {context}, found end of expression"),
+                hint: DSL_GRAMMAR_HINT.to_string(),
             })
         }
+    }
+
+    fn eof_pos(&self) -> usize {
+        self.tokens
+            .last()
+            .map(|t| t.pos + t.text.len())
+            .unwrap_or(0)
     }
 }

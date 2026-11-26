@@ -54,7 +54,8 @@ pub use registry::{
     SupportedFormat, feed_molecule_to_sink, import_to_atom_batch_sink,
 };
 pub use selection_dsl::{
-    Axis, CompOp, SelectionAst, SelectionError, evaluate_selection, parse_selection_expr,
+    Axis, CompOp, SelectionAst, SelectionBitset, SelectionError, evaluate_selection,
+    evaluate_selection_bitset, parse_selection_expr,
 };
 pub use trr::{
     IndexedTrrReader, TrrTrajectory, read_trr, validate_trajectory_topology, write_trr_frame,

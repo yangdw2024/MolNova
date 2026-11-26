@@ -202,7 +202,34 @@ impl SelectionPanel {
         }
     }
 
-    /// 渲染选择集管理面板（F4-02 / P3-07 契约方法）
+    /// 执行安全选择 DSL 查询（使用向量化 bitset 引擎，记录带位置与提示的语法错误）
+    pub fn apply_dsl_query(
+        &mut self,
+        mol: &Molecule,
+        expr: &str,
+        selection: &mut SelectionSet,
+    ) -> Result<usize, String> {
+        self.dsl_input = expr.to_string();
+        match molnova_compat::parse_selection_expr(expr) {
+            Ok(ast) => {
+                self.push_undo(selection);
+                let bitset = molnova_compat::evaluate_selection_bitset(&ast, mol);
+                let matched = bitset.count_ones();
+                *selection = bitset.to_selection_set();
+                let store = self.ensure_store(mol.atoms.len());
+                store.sync_from_selection_set(selection);
+                self.dsl_error = None;
+                Ok(matched)
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.dsl_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    /// 渲染选择集管理面板（F4-02 / P3-07 / P6-10 契约方法）
     ///
     /// 若选择或隐藏状态发生变化，返回 `true`
     pub fn ui(
@@ -262,18 +289,12 @@ impl SelectionPanel {
 
                 ui.horizontal(|ui| {
                     ui.label("DSL Query:");
-                    ui.text_edit_singleline(&mut self.dsl_input);
+                    ui.text_edit_singleline(&mut self.dsl_input)
+                        .on_hover_text("e.g. (element C or element N) and not chain B | name \"CA 1\" | resid -5:10");
                     if ui.button("Apply DSL").clicked() {
-                        match molnova_compat::parse_selection_expr(&self.dsl_input) {
-                            Ok(ast) => {
-                                self.push_undo(selection);
-                                *selection = molnova_compat::evaluate_selection(&ast, mol);
-                                self.dsl_error = None;
-                                changed = true;
-                            }
-                            Err(e) => {
-                                self.dsl_error = Some(format!("{}", e));
-                            }
+                        let expr = self.dsl_input.clone();
+                        if self.apply_dsl_query(mol, &expr, selection).is_ok() {
+                            changed = true;
                         }
                     }
                 });
@@ -318,5 +339,154 @@ impl SelectionPanel {
             }
         });
         changed
+    }
+}
+
+#[cfg(test)]
+mod verify_p6_10_tests {
+    use super::*;
+    use molnova_compat::{SelectionError, evaluate_selection_bitset, parse_selection_expr};
+    use molnova_core::atom::ElementIndex;
+    use molnova_render::{
+        GpuScene, RenderContext, RepresentationMode, SceneRenderer, save_texture_rgba8_png,
+    };
+
+    #[test]
+    fn verify_p6_10_dsl_bitset_million_atoms_quoted_neg_resid_injection_and_ui() {
+        // 1. 正例 A：(element C or element N) and not chain B + 含空格引号原子名 + 负 resid
+        let mut mol = Molecule::new();
+        mol.name = "DSL_Golden_MultiChain".to_string();
+        let ch_a = mol.chains.intern("A");
+        let ch_b = mol.chains.intern("B");
+        let res_neg = mol.residues.intern(ch_a, -3, ' ', "ACE");
+        let res_a5 = mol.residues.intern(ch_a, 5, ' ', "ALA");
+        let res_b2 = mol.residues.intern(ch_b, 2, ' ', "GLY");
+        let nm_space = mol.atom_names.intern("CA 1");
+        let nm_n = mol.atom_names.intern("N");
+        let nm_o = mol.atom_names.intern("O");
+
+        let specs = [
+            ([0.0, 0.0, 0.0], ElementIndex(6), nm_space, res_neg, ch_a), // 0: C, A, resid -3, "CA 1" -> MATCH
+            ([1.5, 0.0, 0.0], ElementIndex(7), nm_n, res_a5, ch_a), // 1: N, A, resid 5 -> MATCH
+            ([3.0, 0.0, 0.0], ElementIndex(8), nm_o, res_a5, ch_a), // 2: O, A, resid 5 -> NO
+            ([4.5, 0.0, 0.0], ElementIndex(6), nm_space, res_b2, ch_b), // 3: C, B, resid 2 -> excluded by not chain B
+            ([6.0, 0.0, 0.0], ElementIndex(7), nm_n, res_b2, ch_b), // 4: N, B, resid 2 -> excluded by not chain B
+        ];
+        for &(p, el, nm, rs, ch) in &specs {
+            mol.atoms.positions.extend_from_slice(&p);
+            mol.atoms.elements.push(el);
+            mol.atoms.name_indices.push(nm);
+            mol.atoms.residue_indices.push(rs);
+            mol.atoms.chain_indices.push(ch);
+        }
+
+        let mut panel = SelectionPanel::new();
+        let mut sel = SelectionSet::new();
+        let count = panel
+            .apply_dsl_query(&mol, "(element C or element N) and not chain B", &mut sel)
+            .expect("golden DSL query must succeed");
+        assert_eq!(count, 2);
+        assert!(sel.is_selected(AtomId(0)));
+        assert!(sel.is_selected(AtomId(1)));
+        assert!(!sel.is_selected(AtomId(2)));
+        assert!(!sel.is_selected(AtomId(3)));
+        assert!(!sel.is_selected(AtomId(4)));
+
+        // 含空格原子名引号语法 & 负 resid 范围
+        let quoted_ast = parse_selection_expr("name \"CA 1\" and resid -5:0").unwrap();
+        let quoted_bs = evaluate_selection_bitset(&quoted_ast, &mol);
+        assert_eq!(quoted_bs.count_ones(), 1);
+        assert!(quoted_bs.contains(0));
+
+        let neg_exact = parse_selection_expr("resid \"-3\"").unwrap();
+        assert_eq!(evaluate_selection_bitset(&neg_exact, &mol).count_ones(), 1);
+
+        // 2. 反例：注入 shell/code 表达式一律作为带位置与提示的语法错误拒绝，绝不执行
+        let injections = [
+            "$(rm -rf /)",
+            "element C; exec('import os')",
+            "__import__('os').system('calc')",
+            "`whoami`",
+            "element C | cat /etc/passwd",
+            "element C && { echo pwned; }",
+        ];
+        for bad in injections {
+            let err =
+                parse_selection_expr(bad).expect_err("injection must be rejected as syntax error");
+            assert!(
+                matches!(err, SelectionError::SyntaxError { .. }),
+                "expected SyntaxError for '{bad}', got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("column") && msg.contains("Hint:"),
+                "missing pos/hint: {msg}"
+            );
+            assert!(panel.apply_dsl_query(&mol, bad, &mut sel).is_err());
+            assert!(panel.dsl_error.is_some());
+        }
+
+        // 3. 百万原子位集查询验证（无逐原子动态解释器递归）
+        let mut big = Molecule::new();
+        let b_ch_a = big.chains.intern("A");
+        let b_ch_b = big.chains.intern("B");
+        let b_res = big.residues.intern(b_ch_a, 1, ' ', "BIG");
+        let b_nm = big.atom_names.intern("C");
+        let n_big = 1_000_000usize;
+        big.atoms.elements.reserve(n_big);
+        big.atoms.chain_indices.reserve(n_big);
+        big.atoms.name_indices.reserve(n_big);
+        big.atoms.residue_indices.reserve(n_big);
+        for i in 0..n_big {
+            // Even indices: C/N on chain A (500_000 match); Odd indices: chain B or O
+            let (el, ch) = match i % 4 {
+                0 => (ElementIndex(6), b_ch_a), // match
+                1 => (ElementIndex(6), b_ch_b), // excluded by chain B
+                2 => (ElementIndex(7), b_ch_a), // match
+                _ => (ElementIndex(8), b_ch_a), // excluded by element O
+            };
+            big.atoms.elements.push(el);
+            big.atoms.chain_indices.push(ch);
+            big.atoms.name_indices.push(b_nm);
+            big.atoms.residue_indices.push(b_res);
+        }
+        let ast_big = parse_selection_expr("(element C or element N) and not chain B").unwrap();
+        let t0 = std::time::Instant::now();
+        let bs_big = evaluate_selection_bitset(&ast_big, &big);
+        let elapsed = t0.elapsed();
+        assert_eq!(bs_big.count_ones(), 500_000);
+        assert!(
+            elapsed.as_secs_f64() < 3.0,
+            "1M-atom bitset evaluation took too long: {elapsed:?}"
+        );
+
+        // 4. 真实 egui 面板驱动 + GPU 960x540 场景渲染输出 scene.png
+        panel
+            .apply_dsl_query(&mol, "(element C or element N) and not chain B", &mut sel)
+            .unwrap();
+        let egui_ctx = egui::Context::default();
+        let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::Panel::right("p6_10_sel_panel").show(ctx, |ui| {
+                panel.ui(ui, Some(&mol), &mut sel);
+            });
+        });
+        out.textures_delta.clear();
+
+        let ctx = RenderContext::probe_headless().expect("GPU headless context");
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload DSL scene");
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.set_representation(RepresentationMode::BallStick);
+        renderer
+            .camera
+            .fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+        renderer.camera.orbit(0.4, 0.2);
+        renderer.sync_camera_uniforms(&ctx.queue);
+        let tex = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, None, (960, 540), None)
+            .expect("render P6-10 GPU scene");
+        let out_png = std::env::temp_dir().join("molnova_p6_10_scene.png");
+        save_texture_rgba8_png(&ctx.device, &ctx.queue, &tex, 960, 540, &out_png)
+            .expect("save molnova_p6_10_scene.png");
+        assert!(out_png.exists());
     }
 }
