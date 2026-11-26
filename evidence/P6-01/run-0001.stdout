@@ -1,0 +1,7 @@
+
+running 2 tests
+test file_menu::verify_p6_01_tests::verify_p6_01_renamed_txt_magic_sniffing_atom_batch_sink_and_cancel ... ok
+test file_menu::verify_p6_01_tests::verify_p6_01_unknown_format_lists_supported_and_gui_screenshot ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.81s
+
