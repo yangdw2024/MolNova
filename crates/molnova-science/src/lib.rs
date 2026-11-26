@@ -18,14 +18,17 @@ pub mod xvg;
 
 pub use gro_trajectory::{GroFrameIndexEntry, GroFrameReader, GroTrajectory};
 pub use osc::{
-    AromaticRing, EndgroupPairResult, EndgroupReport, EndgroupTemplate, InterfaceMetric,
-    OscAtomNameRule, OscClassificationReport, OscClassificationRule, OscComponentType,
-    OscConflictPolicy, OscError, OscLabelMapping, OscLabels, OscRuleConflict, OscRuleImportPreview,
-    PhaseDomainParams, PhaseDomainReport, PhaseDomainSizes, PhaseMetricsReport, PhaseMetricsStatus,
-    PiStackingPair, PiStackingParams, PiStackingReport, PiStackingType, STREAMING_BLOCK_ATOMS,
-    VDW_VOLUME_FRACTION_DEFINITION, classify_donor_acceptor, classify_osc_labels,
-    endgroup_analysis, phase_domain_stats, phase_metrics, phase_metrics_with_pbc, pi_stacking,
-    preview_osc_rules_csv, resolve_osc_rules,
+    AromaticRing, EndgroupAtomTemplate, EndgroupGridReport, EndgroupPairResult, EndgroupParams,
+    EndgroupReport, EndgroupTemplate, InterfaceMetric, OscAtomNameRule, OscClassificationReport,
+    OscClassificationRule, OscComponentType, OscConflictPolicy, OscError, OscLabelMapping,
+    OscLabels, OscRuleConflict, OscRuleImportPreview, PhaseDomainParams, PhaseDomainReport,
+    PhaseDomainSizes, PhaseMetricsReport, PhaseMetricsStatus, PiStackingGridReport, PiStackingPair,
+    PiStackingParams, PiStackingReport, PiStackingType, RingTemplate, STREAMING_BLOCK_ATOMS,
+    VDW_VOLUME_FRACTION_DEFINITION, build_ring_checked, classify_donor_acceptor,
+    classify_osc_labels, endgroup_analysis, endgroup_analysis_with_grid,
+    extract_endgroups_by_templates, extract_rings_by_templates, phase_domain_stats, phase_metrics,
+    phase_metrics_with_pbc, pi_stacking, pi_stacking_with_grid, preview_osc_rules_csv,
+    resolve_osc_rules,
 };
 pub use secondary_structure::{
     PdbSecondaryStructureAnnotation, ProteinChainStructure, ResidueStructure,
