@@ -324,4 +324,351 @@ impl TrajectoryCache {
     pub fn cache_misses(&self) -> usize {
         self.cache_misses
     }
+
+    /// 当前驻留缓存的帧数量（验证有界缓存绝不全帧常驻）
+    pub fn cached_frame_count(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// 预取窗口内有界预取（仅加载 `center+1 ..= center+radius`，受 `self.capacity` 严格封顶）
+    pub fn prefetch_window(&mut self, center_frame: usize, radius: usize) -> usize {
+        let total = self.source.frame_count();
+        if total == 0 || radius == 0 {
+            return 0;
+        }
+        let max_prefetch = radius.min(self.capacity.saturating_sub(1));
+        let mut prefetched = 0usize;
+        for delta in 1..=max_prefetch {
+            let target = center_frame + delta;
+            if target >= total {
+                break;
+            }
+            if self.cache.contains_key(&target) {
+                continue;
+            }
+            if let Ok(raw) = self.source.frame(target) {
+                let arc = Arc::new(raw);
+                if self.cache.len() >= self.capacity
+                    && let Some(oldest) = self.access_order.pop_front()
+                {
+                    self.cache.remove(&oldest);
+                }
+                self.cache.insert(target, arc);
+                self.access_order.push_back(target);
+                prefetched += 1;
+            }
+        }
+        prefetched
+    }
+}
+
+/// P5-01 固定拓扑原子数强校验包装器，实现 `molnova_core::trajectory::TrajectoryReader`
+pub struct TopologyCheckedTrajectoryReader<T: Trajectory> {
+    inner: T,
+    expected_topology_atoms: usize,
+}
+
+impl<T: Trajectory> TopologyCheckedTrajectoryReader<T> {
+    pub fn new(inner: T, expected_topology_atoms: usize) -> Result<Self, TrajectoryError> {
+        if inner.atom_count() != expected_topology_atoms {
+            return Err(TrajectoryError::AtomCountMismatch {
+                expected: expected_topology_atoms,
+                got: inner.atom_count(),
+                frame: 0,
+            });
+        }
+        Ok(Self {
+            inner,
+            expected_topology_atoms,
+        })
+    }
+}
+
+impl<T: Trajectory> molnova_core::trajectory::TrajectoryReader
+    for TopologyCheckedTrajectoryReader<T>
+{
+    fn frame_count(&self) -> usize {
+        self.inner.frame_count()
+    }
+
+    fn topology_atom_count(&self) -> usize {
+        self.expected_topology_atoms
+    }
+
+    fn read_frame(
+        &mut self,
+        index: usize,
+    ) -> molnova_core::Result<molnova_core::trajectory::Frame> {
+        let f = self
+            .inner
+            .frame(index)
+            .map_err(|e| molnova_core::CoreError::Validation(e.to_string()))?;
+        if f.positions.len() != self.expected_topology_atoms {
+            return Err(molnova_core::CoreError::Validation(format!(
+                "atom count mismatch at frame {index}: expected {}, got {}",
+                self.expected_topology_atoms,
+                f.positions.len()
+            )));
+        }
+        Ok(molnova_core::trajectory::Frame {
+            index,
+            step: f.step,
+            time: f.time_ps,
+            positions: f.positions,
+            cell: f.cell,
+        })
+    }
+}
+
+/// P5-01 帧双缓冲控制器（Front 正在渲染，Back 预取/上传下一帧，无锁切换且不丢当前视图）
+#[derive(Debug, Default)]
+pub struct FrameDoubleBuffer {
+    front: Option<Arc<TrajectoryFrame>>,
+    back: Option<Arc<TrajectoryFrame>>,
+    front_index: Option<usize>,
+    back_index: Option<usize>,
+}
+
+impl FrameDoubleBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stage_back(&mut self, index: usize, frame: Arc<TrajectoryFrame>) {
+        self.back_index = Some(index);
+        self.back = Some(frame);
+    }
+
+    pub fn swap(&mut self) -> Option<(usize, Arc<TrajectoryFrame>)> {
+        if let (Some(idx), Some(frame)) = (self.back_index.take(), self.back.take()) {
+            self.front_index = Some(idx);
+            self.front = Some(Arc::clone(&frame));
+            Some((idx, frame))
+        } else {
+            None
+        }
+    }
+
+    pub fn front(&self) -> Option<(usize, Arc<TrajectoryFrame>)> {
+        Some((self.front_index?, Arc::clone(self.front.as_ref()?)))
+    }
+}
+
+#[cfg(test)]
+mod p5_01_tests {
+    use super::*;
+    use molnova_core::atom::{AtomId, ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::Molecule;
+    use molnova_core::trajectory::{
+        Frame, FrameOffsetIndex, TrajectoryReader, apply_frame_positions_preserve_topology,
+    };
+
+    struct SyntheticTrajectory {
+        frames: Vec<TrajectoryFrame>,
+        atoms: usize,
+    }
+
+    impl SyntheticTrajectory {
+        fn build(frame_count: usize, atom_count: usize) -> Self {
+            let mut frames = Vec::with_capacity(frame_count);
+            for f in 0..frame_count {
+                let mut pos = Vec::with_capacity(atom_count);
+                for a in 0..atom_count {
+                    pos.push([
+                        a as f32 + f as f32 * 0.1,
+                        (f as f32) * 0.5,
+                        -(a as f32) * 0.25,
+                    ]);
+                }
+                frames.push(TrajectoryFrame::new(
+                    f as i32 * 10,
+                    f as f64 * 2.0,
+                    pos,
+                    UnitCell::from_gro_box_nm(&[5.0, 5.0, 5.0]),
+                ));
+            }
+            Self {
+                frames,
+                atoms: atom_count,
+            }
+        }
+    }
+
+    impl Trajectory for SyntheticTrajectory {
+        fn frame_count(&self) -> usize {
+            self.frames.len()
+        }
+
+        fn atom_count(&self) -> usize {
+            self.atoms
+        }
+
+        fn frame(&mut self, index: usize) -> Result<TrajectoryFrame, TrajectoryError> {
+            self.frames
+                .get(index)
+                .cloned()
+                .ok_or(TrajectoryError::FrameOutOfBounds {
+                    index,
+                    total: self.frames.len(),
+                })
+        }
+    }
+
+    #[test]
+    fn verify_p5_01_0_1_100_frames_random_seek_double_buffer_and_disk_index() {
+        // 1. 边界：0 帧轨迹与 1 帧轨迹
+        let mut r0 = TopologyCheckedTrajectoryReader::new(SyntheticTrajectory::build(0, 8), 8)
+            .expect("0-frame reader");
+        assert_eq!(r0.frame_count(), 0);
+        assert!(r0.read_frame(0).is_err());
+
+        let mut r1 = TopologyCheckedTrajectoryReader::new(SyntheticTrajectory::build(1, 8), 8)
+            .expect("1-frame reader");
+        assert_eq!(r1.frame_count(), 1);
+        let f0 = r1.read_frame(0).unwrap();
+        assert_eq!(f0.positions.len(), 8);
+        assert_eq!(f0.time, 0.0);
+        assert!(r1.read_frame(1).is_err());
+
+        // 2. 正例：100 帧随机访问、双缓冲切换与有界预取（绝不全帧常驻内存）
+        let mut cache = TrajectoryCache::new(Box::new(SyntheticTrajectory::build(100, 16)), 6);
+        let mut dbl = FrameDoubleBuffer::new();
+
+        let probe_order = [99usize, 0, 50, 17, 83, 0, 99, 42, 1, 75, 50];
+        for &idx in &probe_order {
+            let f = cache.seek(idx).expect("random frame seek");
+            assert_eq!(f.positions.len(), 16);
+            assert!((f.time_ps - (idx as f64 * 2.0)).abs() < 1e-9);
+            assert!((f.positions[3][0] - (3.0 + idx as f32 * 0.1)).abs() < 1e-5);
+            let _ = cache.prefetch_window(idx, 2);
+            assert!(
+                cache.cached_frame_count() <= 6,
+                "bounded trajectory cache exceeded cap 6: {}",
+                cache.cached_frame_count()
+            );
+            dbl.stage_back(idx, Arc::clone(&f));
+            let (swapped_idx, front) = dbl.swap().unwrap();
+            assert_eq!(swapped_idx, idx);
+            assert_eq!(front.xyz_hash, f.xyz_hash);
+        }
+        assert!(cache.cache_hits() >= 2);
+
+        // 3. 时间轴映射与磁盘偏移索引落盘往返
+        let mut index = FrameOffsetIndex::new(16, 102_400);
+        for i in 0..100usize {
+            index.push((i as u64) * 1024, 1024, i as f64 * 2.0);
+        }
+        assert_eq!(index.time_ps_for_frame(25), Some(50.0));
+        assert_eq!(index.frame_for_time_ps(50.0), Some(25));
+        assert_eq!(index.frame_for_time_ps(50.4), Some(25));
+        assert_eq!(index.frame_for_time_ps(51.6), Some(26));
+
+        let idx_path = std::env::temp_dir().join("molnova_verify_p5_01.tidx");
+        let _ = std::fs::remove_file(&idx_path);
+        index.save_to_disk(&idx_path).unwrap();
+        let loaded = FrameOffsetIndex::load_from_disk(&idx_path).unwrap();
+        assert_eq!(loaded, index);
+        let _ = std::fs::remove_file(&idx_path);
+    }
+
+    #[test]
+    fn verify_p5_01_topology_mismatch_rejected_and_atom_id_residue_preserved() {
+        // 1. 反例：轨迹原子数与固定 topology 不匹配必须报明确错误
+        let err = TopologyCheckedTrajectoryReader::new(SyntheticTrajectory::build(5, 12), 10)
+            .err()
+            .expect("mismatch must error");
+        assert!(matches!(
+            err,
+            TrajectoryError::AtomCountMismatch {
+                expected: 10,
+                got: 12,
+                ..
+            }
+        ));
+
+        // 2. 应用帧位置绝不改变稳定 AtomId、元素、残基/链定义或选择状态
+        let mut mol = Molecule::new();
+        for i in 0..4usize {
+            let id = mol
+                .atoms
+                .push(
+                    PositionAngstrom([0.0, 0.0, 0.0]),
+                    ElementIndex((i + 6) as u8),
+                    i as u32,
+                    10 + i as i32,
+                    1,
+                )
+                .unwrap();
+            assert_eq!(id, AtomId(i as u32));
+        }
+        mol.atoms.set_selected(AtomId(2), true).unwrap();
+
+        let good_frame = Frame {
+            index: 3,
+            step: 30,
+            time: 6.0,
+            positions: vec![
+                [1.0, 2.0, 3.0],
+                [4.0, 5.0, 6.0],
+                [7.0, 8.0, 9.0],
+                [10.0, 11.0, 12.0],
+            ],
+            cell: UnitCell::from_gro_box_nm(&[4.0, 4.0, 4.0]),
+        };
+        apply_frame_positions_preserve_topology(&mut mol, &good_frame).unwrap();
+        assert_eq!(
+            mol.atoms.get(AtomId(2)).unwrap().position.0,
+            [7.0, 8.0, 9.0]
+        );
+        assert_eq!(mol.atoms.get(AtomId(2)).unwrap().element, ElementIndex(8));
+        assert_eq!(mol.atoms.get(AtomId(2)).unwrap().residue_index, 12);
+        assert!(mol.atoms.is_selected(AtomId(2)).unwrap());
+
+        // 真实 GPU 渲染轨迹帧截图（960x540）用于 P5-01 视觉验收证据
+        if let Ok(ctx) = molnova_render::context::RenderContext::probe_headless() {
+            let scene = molnova_render::upload::GpuScene::upload(&ctx.device, &ctx.queue, &mol)
+                .expect("upload trajectory frame to GPU");
+            let mut renderer = molnova_render::renderer::SceneRenderer::new(&ctx);
+            renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+            let out_png = std::env::temp_dir().join("molnova_p5_01_scene.png");
+            let _ = renderer
+                .render_scene_offscreen(&ctx, &scene, (960, 540), Some(&out_png))
+                .expect("render trajectory frame offscreen PNG");
+            assert!(out_png.is_file());
+        }
+
+        // 反例：帧原子数不匹配或含 NaN 坐标必须拒绝且不破坏已有坐标
+        let bad_len_frame = Frame {
+            index: 4,
+            step: 40,
+            time: 8.0,
+            positions: vec![[0.0, 0.0, 0.0]; 3],
+            cell: None,
+        };
+        assert!(apply_frame_positions_preserve_topology(&mut mol, &bad_len_frame).is_err());
+
+        let nan_frame = Frame {
+            index: 5,
+            step: 50,
+            time: 10.0,
+            positions: vec![
+                [1.0, 1.0, 1.0],
+                [f32::NAN, 0.0, 0.0],
+                [2.0, 2.0, 2.0],
+                [3.0, 3.0, 3.0],
+            ],
+            cell: None,
+        };
+        assert!(apply_frame_positions_preserve_topology(&mut mol, &nan_frame).is_err());
+        assert_eq!(
+            mol.atoms.get(AtomId(2)).unwrap().position.0,
+            [7.0, 8.0, 9.0]
+        );
+
+        // 反例：损坏/截断磁盘索引文件必须拒绝
+        let bad_idx = std::env::temp_dir().join("molnova_verify_p5_01_bad.tidx");
+        std::fs::write(&bad_idx, b"BADMAGIC1234").unwrap();
+        assert!(FrameOffsetIndex::load_from_disk(&bad_idx).is_err());
+        let _ = std::fs::remove_file(&bad_idx);
+    }
 }

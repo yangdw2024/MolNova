@@ -15,6 +15,7 @@ pub mod selection;
 pub mod sha256;
 pub mod spatial;
 pub mod storage;
+pub mod trajectory;
 pub mod units;
 pub mod volume;
 
