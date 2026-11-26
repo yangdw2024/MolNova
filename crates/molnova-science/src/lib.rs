@@ -12,6 +12,7 @@ pub mod gro_trajectory;
 pub mod osc;
 pub mod secondary_structure;
 pub mod trajectory;
+pub mod trajectory_analysis;
 pub mod xtc;
 pub mod xvg;
 
