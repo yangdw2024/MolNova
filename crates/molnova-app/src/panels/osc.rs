@@ -7,7 +7,10 @@ use molnova_science::osc::{
     PhaseDomainParams, PhaseDomainReport, PiStackingParams, PiStackingReport, classify_osc_labels,
     phase_domain_stats, pi_stacking, preview_osc_rules_csv, resolve_osc_rules,
 };
-use molnova_science::xvg::export_report_csv;
+use molnova_science::xvg::{
+    XvgDataset, export_report_csv, export_xvg_csv_selected, parse_xvg, parse_xvg_file, report_csv,
+};
+use std::path::Path;
 
 /// 未提供标注规则时的面板禁用提示
 pub const OSC_DISABLED_PROMPT: &str = "OSC analysis disabled: provide Donor/Acceptor label mapping rules or import CSV (element-based auto-guessing is prohibited).";
@@ -35,6 +38,11 @@ pub struct OscPanelState {
     pub last_endgroup: Option<EndgroupReport>,
     pub last_error: Option<String>,
     pub exported_csv: Option<String>,
+
+    // P5-13: GROMACS XVG 同图多 series 曲线与 Excel CSV 导出状态
+    pub xvg_dataset: Option<XvgDataset>,
+    pub xvg_series_selected: Vec<bool>,
+    pub xvg_exported_csv: Option<String>,
 }
 
 impl Default for OscPanelState {
@@ -60,6 +68,9 @@ impl Default for OscPanelState {
             last_endgroup: None,
             last_error: None,
             exported_csv: None,
+            xvg_dataset: None,
+            xvg_series_selected: Vec::new(),
+            xvg_exported_csv: None,
         }
     }
 }
@@ -193,6 +204,114 @@ impl OscPanel {
         self.state.acceptor_rules_input = acceptors.join(", ");
         self.state.solvent_rules_input = solvents.join(", ");
         Ok(())
+    }
+
+    /// 从磁盘文件加载 GROMACS XVG 曲线并初始化多 series 可选状态（保留源文件 SHA-256）
+    pub fn load_xvg_file(&mut self, path: &Path) -> Result<(), String> {
+        let ds = parse_xvg_file(path).map_err(|e| {
+            let msg = format!("XVG parse error: {e}");
+            self.state.last_error = Some(msg.clone());
+            msg
+        })?;
+        self.state.xvg_series_selected = vec![true; ds.series.len()];
+        self.state.xvg_dataset = Some(ds);
+        self.state.xvg_exported_csv = None;
+        self.state.last_error = None;
+        Ok(())
+    }
+
+    /// 从内存文本加载 GROMACS XVG 曲线
+    pub fn load_xvg_str(
+        &mut self,
+        content: &str,
+        source_hash: Option<String>,
+    ) -> Result<(), String> {
+        let mut ds = parse_xvg(content).map_err(|e| {
+            let msg = format!("XVG parse error: {e}");
+            self.state.last_error = Some(msg.clone());
+            msg
+        })?;
+        ds.source_hash = source_hash;
+        self.state.xvg_series_selected = vec![true; ds.series.len()];
+        self.state.xvg_dataset = Some(ds);
+        self.state.xvg_exported_csv = None;
+        self.state.last_error = None;
+        Ok(())
+    }
+
+    /// 切换同图多 series 中指定曲线的勾选状态
+    pub fn set_xvg_series_selected(&mut self, index: usize, selected: bool) {
+        if let Some(slot) = self.state.xvg_series_selected.get_mut(index) {
+            *slot = selected;
+        }
+    }
+
+    /// 导出当前勾选的 XVG series 为 Excel 可读 CSV（含单位、样本量、统计方法与 source_hash）
+    pub fn export_selected_xvg_csv(&mut self, excel_utf8_bom: bool) -> Option<String> {
+        let ds = self.state.xvg_dataset.as_ref()?;
+        let indices: Vec<usize> = self
+            .state
+            .xvg_series_selected
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &sel)| if sel { Some(i) } else { None })
+            .collect();
+        if indices.is_empty() {
+            return None;
+        }
+        let csv = export_xvg_csv_selected(ds, &indices, excel_utf8_bom);
+        self.state.xvg_exported_csv = Some(csv.clone());
+        Some(csv)
+    }
+
+    /// 使用 P5-13 `report_csv` 导出带单位、参数、统计方法、样本量与 source_hash 的 Excel 兼容 OSC 报告
+    pub fn export_excel_report_csv(&mut self) -> Option<String> {
+        let class = self.state.last_classification.as_ref()?;
+        let phase = self.state.last_phase_domain.as_ref()?;
+        let cutoff_str = format!("{:.2} Å", self.state.contact_cutoff);
+        let voxel_str = format!("{:.2} Å", self.state.voxel_size);
+        let params = vec![
+            ("DonorRules", self.state.donor_rules_input.as_str()),
+            ("AcceptorRules", self.state.acceptor_rules_input.as_str()),
+            ("ContactCutoff", cutoff_str.as_str()),
+            ("VoxelSize", voxel_str.as_str()),
+        ];
+        let headers = vec!["Metric", "Value", "Unit"];
+        let rows = vec![
+            vec![
+                "DonorAtoms".to_string(),
+                class.donor_atom_count.to_string(),
+                "count".to_string(),
+            ],
+            vec![
+                "AcceptorAtoms".to_string(),
+                class.acceptor_atom_count.to_string(),
+                "count".to_string(),
+            ],
+            vec![
+                "InterfaceContactPairs".to_string(),
+                phase.interface_contact_pairs.to_string(),
+                "pairs".to_string(),
+            ],
+            vec![
+                "DonorDomainSize".to_string(),
+                format!("{:.3}", phase.donor_domain_size),
+                "Å".to_string(),
+            ],
+        ];
+        let csv = report_csv(
+            "OSC Scientific Report",
+            "Length: Å, Area: Å², Fraction: dimensionless",
+            &params,
+            &class.source_hash,
+            "spatial_voxel_grid_and_user_mapping",
+            class.total_atom_count,
+            &headers,
+            &rows,
+            true,
+        );
+        self.state.exported_csv = Some(csv.clone());
+        Some(csv)
     }
 
     /// 执行 OSC 体系完整科学分析
@@ -527,6 +646,33 @@ impl OscPanel {
                     ui.label(format!("Report exported ({} bytes)", csv.len()));
                 }
             }
+
+            if let Some(xvg) = &self.state.xvg_dataset {
+                ui.separator();
+                ui.heading(format!("XVG: {}", xvg.title));
+                ui.label(format!(
+                    "Axes: X={} | Y={} | Samples={}",
+                    xvg.x_label,
+                    xvg.y_label,
+                    xvg.sample_count()
+                ));
+                let stats = xvg.series_stats();
+                for (idx, s) in xvg.series.iter().enumerate() {
+                    if let Some(flag) = self.state.xvg_series_selected.get_mut(idx) {
+                        let st = &stats[idx];
+                        ui.checkbox(
+                            flag,
+                            format!(
+                                "{} (n={}, mean={:.3}, sd={:.3})",
+                                s.legend, st.sample_count, st.mean, st.std_dev
+                            ),
+                        );
+                    }
+                }
+                if ui.button("Export Selected XVG CSV (Excel)").clicked() {
+                    let _ = self.export_selected_xvg_csv(true);
+                }
+            }
         });
     }
 }
@@ -760,6 +906,144 @@ CB,Solvent
         let out_path = std::env::temp_dir().join("molnova_p5_10_scene.png");
         save_texture_rgba8_png(&ctx.device, &ctx.queue, &tex, 960, 540, &out_path)
             .expect("save P5-10 GPU screenshot");
+        assert!(out_path.exists());
+    }
+
+    #[test]
+    fn verify_p5_13_xvg_parsing_multi_series_excel_csv_and_mixed_column_rejection() {
+        use molnova_science::xvg::XvgError;
+
+        // 1. 正例：含 @/# 元数据、空行、科学计数法与负时间步长的真实 XVG 文件解析 + SHA-256 溯源
+        let xvg_text = "\
+# Created by GROMACS gmx energy
+@    title \"OSC Interface Energy & Temperature\"
+@    xaxis  label \"Time (ps)\"
+@    yaxis  label \"Energy (kJ/mol)\"
+@ s0 legend \"Donor-Acceptor LJ\"
+@ s1 legend \"Coulomb SR\"
+@ s2 legend \"Temperature (K)\"
+
+  -10.000   -1.2500e+03   -3.40e+02    2.9815e+02
+
+   -5.000   -1.2600e+03   -3.45e+02    3.0000e+02
+    0.000   -1.2700e+03   -3.50e+02    3.0125e+02
+    5.500   -1.2800e+03   -3.55e+02    2.9980e+02
+";
+        let tmp_xvg = std::env::temp_dir().join("molnova_p5_13_sample.xvg");
+        std::fs::write(&tmp_xvg, xvg_text).expect("write temp xvg");
+
+        let mut panel = OscPanel::new();
+        panel.load_xvg_file(&tmp_xvg).expect("parse valid XVG file");
+        let _ = std::fs::remove_file(&tmp_xvg);
+
+        let ds = panel.state.xvg_dataset.as_ref().expect("dataset loaded");
+        assert_eq!(ds.title, "OSC Interface Energy & Temperature");
+        assert_eq!(ds.x_label, "Time (ps)");
+        assert_eq!(ds.y_label, "Energy (kJ/mol)");
+        assert_eq!(ds.sample_count(), 4);
+        assert_eq!(ds.x_values[0], -10.0);
+        assert_eq!(ds.x_values[1], -5.0);
+        assert_eq!(ds.series.len(), 3);
+        assert!((ds.series[0].values[0] - (-1250.0)).abs() < 1e-6);
+        assert!((ds.series[2].values[0] - 298.15).abs() < 1e-6);
+        let src_hash = ds
+            .source_hash
+            .as_deref()
+            .expect("sha256 source_hash present")
+            .to_string();
+        assert_eq!(src_hash.len(), 64);
+
+        let stats = ds.series_stats();
+        assert_eq!(stats.len(), 3);
+        assert_eq!(stats[0].sample_count, 4);
+        assert_eq!(
+            stats[0].statistical_method,
+            "sample_mean_and_unbiased_stddev_ddof1"
+        );
+        assert!((stats[0].mean - (-1265.0)).abs() < 1e-6);
+
+        // 2. 同图多 series 选择性导出：取消勾选 series 1 (Coulomb SR)，仅导出 s0 与 s2 为 Excel UTF-8 BOM CSV
+        panel.set_xvg_series_selected(1, false);
+        let xvg_csv = panel
+            .export_selected_xvg_csv(true)
+            .expect("export selected XVG CSV");
+        assert!(
+            xvg_csv.starts_with('\u{feff}'),
+            "Excel CSV must start with UTF-8 BOM"
+        );
+        assert!(xvg_csv.contains("# Units: X=Time (ps), Y=Energy (kJ/mol)"));
+        assert!(xvg_csv.contains("# SampleCount: 4"));
+        assert!(xvg_csv.contains("# StatisticalMethod: sample_mean_and_unbiased_stddev_ddof1"));
+        assert!(xvg_csv.contains(&format!("# SourceHash: {src_hash}")));
+        assert!(xvg_csv.contains("Time (ps),Donor-Acceptor LJ,Temperature (K)\n"));
+        assert!(
+            !xvg_csv.contains("Coulomb SR"),
+            "Unselected series must be omitted from exported CSV"
+        );
+        assert!(xvg_csv.contains("-10.000000,-1250.000000,298.150000"));
+
+        // 3. report_csv 契约验证：单位、参数、统计方法、样本量与 source_hash
+        let mol = build_osc_test_molecule();
+        panel.state.donor_rules_input = "PM6".to_string();
+        panel.state.acceptor_rules_input = "Y6".to_string();
+        panel.run_analysis(&mol);
+        let rep_csv = panel
+            .export_excel_report_csv()
+            .expect("export excel OSC report csv");
+        assert!(rep_csv.starts_with('\u{feff}'));
+        assert!(rep_csv.contains("# Units: Length: Å, Area: Å²"));
+        assert!(rep_csv.contains("# SourceHash: sha256_p5_10_golden_blend"));
+        assert!(rep_csv.contains("# SampleCount: 24"));
+        assert!(rep_csv.contains("# Param.ContactCutoff:"));
+
+        // 4. 反例/边界：混合列数绝不得静默补 0，必须明确报错；NaN/Inf 明确报错
+        let mixed_cols = "@ title \"Mixed\"\n0.0 1.0 2.0\n1.0 3.0\n";
+        let err_mixed = parse_xvg(mixed_cols).unwrap_err();
+        assert!(matches!(err_mixed, XvgError::InconsistentColumns { .. }));
+        let err_nan = parse_xvg("0.0 NaN\n").unwrap_err();
+        assert!(matches!(err_nan, XvgError::NumberParseError { .. }));
+        let err_empty = parse_xvg("# only comments\n@ title \"Empty\"\n\n").unwrap_err();
+        assert!(matches!(err_empty, XvgError::EmptyData));
+
+        // 5. 真实 egui 面板布局执行 + 1280x720 GPU 复合界面截图
+        let ui_ctx = egui::Context::default();
+        let mut out = ui_ctx.run_ui(Default::default(), |ui| {
+            panel.ui(ui, Some(&mol));
+        });
+        out.textures_delta.clear();
+
+        let ctx = RenderContext::probe_headless().expect("GPU headless context");
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload OSC blend");
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.set_representation(RepresentationMode::BallStick);
+        renderer
+            .camera
+            .fit_bounds([-2.0, -6.0, -2.0], [20.0, 6.0, 6.0]);
+        renderer.camera.orbit(0.45, 0.25);
+        renderer.sync_camera_uniforms(&ctx.queue);
+
+        let mut app = crate::MolNovaApp::new();
+        app.osc_panel = panel;
+        app.camera = renderer.camera.clone();
+        let mut egui_renderer = egui_wgpu::Renderer::new(
+            &ctx.device,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            egui_wgpu::RendererOptions::default(),
+        );
+        let render_egui = egui::Context::default();
+        let out_path = std::env::temp_dir().join("molnova_p5_13_scene.png");
+        let _tex = crate::render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &render_egui,
+            &mut egui_renderer,
+            &mut app,
+            Some(&gpu_scene),
+            (1280, 720),
+            1.0,
+            Some(&out_path),
+        )
+        .expect("render P5-13 composite GUI+3D scene");
         assert!(out_path.exists());
     }
 }

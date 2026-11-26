@@ -39,4 +39,7 @@ pub use secondary_structure::{
 };
 pub use trajectory::{Trajectory, TrajectoryCache, TrajectoryError, TrajectoryFrame};
 pub use xtc::{XtcReader, write_xtc_uncompressed_frame};
-pub use xvg::{XvgDataset, XvgError, XvgSeries, export_report_csv, export_xvg_csv, parse_xvg};
+pub use xvg::{
+    XvgDataset, XvgError, XvgSeries, XvgSeriesStats, export_report_csv, export_xvg_csv,
+    export_xvg_csv_selected, parse_xvg, parse_xvg_file, report_csv,
+};
