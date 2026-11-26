@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-11",
+  "test_selector": "verify_p4_11",
+  "code_commit": "279b9857a8cd44176bc4ff4c604de22af18c5821",
+  "checks": [
+    {
+      "name": "verify_p4_11 320k/10M/100M 1080p real GPU benchmark, GPU tier targets, Private Bytes <2GB gate, and anti-cherry-pick guard",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

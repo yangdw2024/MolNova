@@ -1,0 +1,7 @@
+
+running 2 tests
+test metrics::p4_11_tests::verify_p4_11_negative_missing_fields_cherry_pick_1pct_and_over_2gb_rejection ... ok
+test metrics::p4_11_tests::verify_p4_11_real_1080p_320k_10m_100m_benchmark_metrics_and_2gb_private_bytes_gate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1.16s
+
