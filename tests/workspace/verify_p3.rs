@@ -1827,3 +1827,176 @@ fn verify_p3_12_corrupt_json_preserved_and_source_mismatch_reimport() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+// ============================================================================
+// P3-13 · 导出静态图片和研究结果
+// ============================================================================
+
+#[test]
+fn verify_p3_13_offscreen_png_transparent_opaque_and_max_dimension_guard() {
+    use molnova_app::export::export_png_offscreen;
+    use molnova_render::capture::{BackgroundMode, validate_export_dimensions};
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::SceneRenderer;
+    use molnova_render::upload::GpuScene;
+
+    let Ok(ctx) = RenderContext::probe_headless() else {
+        println!("Skipping GPU test: headless adapter not available");
+        return;
+    };
+
+    let mol = sample_molecule("export_png");
+    let mut renderer = SceneRenderer::new(&ctx);
+    let scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload");
+    renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+
+    let tmp_dir = std::env::temp_dir().join("molnova_p3_13_export");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. 不透明背景离屏 PNG 导出并校验 PNG 签名、IHDR 尺寸与记录的 LOD 模式
+    let opaque_png = tmp_dir.join("opaque.png");
+    let meta_opaque = export_png_offscreen(
+        &ctx,
+        &mut renderer,
+        &scene,
+        320,
+        240,
+        BackgroundMode::Opaque([0.1, 0.12, 0.18]),
+        "Auto (Full)",
+        &opaque_png,
+    )
+    .expect("export opaque PNG");
+    assert_eq!((meta_opaque.width, meta_opaque.height), (320, 240));
+    assert!(!meta_opaque.transparent_bg);
+    assert_eq!(meta_opaque.lod_mode, "Auto (Full)");
+    let opaque_bytes = std::fs::read(&opaque_png).unwrap();
+    assert_eq!(&opaque_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        u32::from_be_bytes(opaque_bytes[16..20].try_into().unwrap()),
+        320
+    );
+    assert_eq!(
+        u32::from_be_bytes(opaque_bytes[20..24].try_into().unwrap()),
+        240
+    );
+
+    // 2. 透明背景离屏 PNG 导出并验证与不透明背景产物区分且同样可解码
+    let trans_png = tmp_dir.join("transparent.png");
+    let meta_trans = export_png_offscreen(
+        &ctx,
+        &mut renderer,
+        &scene,
+        320,
+        240,
+        BackgroundMode::Transparent,
+        "Proxy View (Points)",
+        &trans_png,
+    )
+    .expect("export transparent PNG");
+    assert!(meta_trans.transparent_bg);
+    assert_eq!(meta_trans.lod_mode, "Proxy View (Points)");
+    let trans_bytes = std::fs::read(&trans_png).unwrap();
+    assert_eq!(&trans_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    assert_ne!(opaque_bytes, trans_bytes);
+
+    // 3. 边界/反例：超出 GPU max_texture_dimension_2d 必须拒绝并提示分块导出或更小分辨率
+    let huge_err = validate_export_dimensions(&ctx.device, 100_000, 100_000)
+        .expect_err("100000x100000 must exceed GPU limit");
+    let msg = huge_err.to_string();
+    assert!(
+        msg.contains("tiled export") && msg.contains("max_texture_dimension_2d"),
+        "Dimension error must suggest tiled export or smaller resolution, got: {msg}"
+    );
+    assert!(validate_export_dimensions(&ctx.device, 0, 720).is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn verify_p3_13_selection_csv_precision_bom_bilingual_and_camera_json() {
+    use molnova_app::export::{
+        CsvBomPolicy, CsvHeaderLang, export_camera_json, export_selection_csv_with_options,
+    };
+    use molnova_core::selection::SelectionSet;
+    use molnova_render::camera::Camera;
+
+    let mut mol = sample_molecule("csv_export");
+    mol.source_sha256 = Some("abc123def456".to_string());
+    let mut sel = SelectionSet::new();
+    sel.set(AtomId(0), true);
+    sel.set(AtomId(1), true);
+
+    let tmp_dir = std::env::temp_dir().join("molnova_p3_13_csv");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. 中文列头 + Windows Excel UTF-8 BOM + 3 位小数精度
+    let zh_csv = tmp_dir.join("selected_zh_bom.csv");
+    let count_zh = export_selection_csv_with_options(
+        &mol,
+        &sel,
+        3,
+        CsvBomPolicy::Utf8WithExcelBom,
+        CsvHeaderLang::Chinese,
+        &zh_csv,
+    )
+    .expect("export zh BOM csv");
+    assert_eq!(count_zh, 2);
+    let raw_zh = std::fs::read(&zh_csv).unwrap();
+    assert_eq!(
+        &raw_zh[0..3],
+        &[0xEF, 0xBB, 0xBF],
+        "Excel BOM policy must prepend UTF-8 BOM"
+    );
+    let text_zh = std::str::from_utf8(&raw_zh[3..]).unwrap();
+    assert!(text_zh.starts_with("原子ID(atom_id),"));
+    assert!(text_zh.contains("1.500,0.000,0.000,true,abc123def456"));
+
+    // 2. 英文列头 + 无 BOM + 6 位小数精度
+    let en_csv = tmp_dir.join("selected_en_nobom.csv");
+    export_selection_csv_with_options(
+        &mol,
+        &sel,
+        6,
+        CsvBomPolicy::Utf8NoBom,
+        CsvHeaderLang::English,
+        &en_csv,
+    )
+    .expect("export en no-BOM csv");
+    let raw_en = std::fs::read(&en_csv).unwrap();
+    assert_ne!(&raw_en[0..3], &[0xEF, 0xBB, 0xBF]);
+    let text_en = std::str::from_utf8(&raw_en).unwrap();
+    assert!(text_en.starts_with("atom_id,source_serial_raw,element,x_A,y_A,z_A"));
+    assert!(text_en.contains("1.500000,0.000000,0.000000,true,abc123def456"));
+
+    // 3. export_camera_json 含分辨率与 LOD 模式且可反序列化
+    let cam_json = tmp_dir.join("camera.json");
+    let mut cam = Camera::new();
+    cam.orbit(0.3, 0.2);
+    let bm = export_camera_json(&cam, (1920, 1080), "Auto (Full)", &cam_json)
+        .expect("export camera json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cam_json).unwrap()).unwrap();
+    assert_eq!(parsed["resolution"], serde_json::json!([1920, 1080]));
+    assert_eq!(parsed["lod_mode"], "Auto (Full)");
+    assert_eq!(parsed["camera"]["name"], bm.name);
+
+    // 4. 反例：空选择或不存在目录绝不创建空文件
+    let empty_sel = SelectionSet::new();
+    let empty_out = tmp_dir.join("should_not_exist.csv");
+    assert!(
+        export_selection_csv_with_options(
+            &mol,
+            &empty_sel,
+            6,
+            CsvBomPolicy::Utf8NoBom,
+            CsvHeaderLang::English,
+            &empty_out,
+        )
+        .is_err()
+    );
+    assert!(!empty_out.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

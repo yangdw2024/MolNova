@@ -21,7 +21,10 @@ pub mod volume;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
 pub use camera::{Camera, CameraBookmark, CameraMode, CameraUniforms, PresetView, ViewportState};
-pub use capture::capture_viewport_png;
+pub use capture::{
+    BackgroundMode, OffscreenExportMetadata, capture_scene_offscreen_png, capture_viewport_png,
+    validate_export_dimensions,
+};
 pub use cartoon::{
     CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
     CartoonVertex, build_cartoon_mesh, draw_cartoon,
