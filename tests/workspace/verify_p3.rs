@@ -1076,3 +1076,164 @@ fn verify_p3_07_selection_persists_across_rerender_and_lod_switch() {
     assert_eq!(sel.len(), 1);
     assert_eq!(panel.named_sets.get("oxygen"), Some(&vec![AtomId(1)]));
 }
+
+// ============================================================================
+// P3-08 · 测量工具和叠加层
+// ============================================================================
+
+#[test]
+fn verify_p3_08_measure_f64_oracle_validation_errors_csv_and_project_restore() {
+    use molnova_app::panels::measurement::{MeasureKind, MeasurementPanel};
+    use molnova_core::measurement::{
+        measure_molecule_angle, measure_molecule_dihedral, measure_molecule_distance,
+    };
+    use molnova_core::selection::SelectionSet;
+
+    // 构建精确 4 原子非共面几何结构（含高精度小数位，验证不经 GPU u16 量化而直接取 f64 冷坐标）
+    let mut mol = Molecule::new();
+    mol.source_sha256 = Some("deadbeef12345678".to_string());
+    mol.atoms
+        .push(
+            PositionAngstrom([0.000123, 0.0, 0.0]),
+            ElementIndex(6),
+            0,
+            -1,
+            -1,
+        )
+        .unwrap();
+    mol.atoms
+        .push(
+            PositionAngstrom([1.543219, 0.0, 0.0]),
+            ElementIndex(6),
+            0,
+            -1,
+            -1,
+        )
+        .unwrap();
+    mol.atoms
+        .push(
+            PositionAngstrom([1.543219, 1.543219, 0.0]),
+            ElementIndex(7),
+            0,
+            -1,
+            -1,
+        )
+        .unwrap();
+    mol.atoms
+        .push(
+            PositionAngstrom([1.543219, 1.543219, 1.543219]),
+            ElementIndex(8),
+            0,
+            -1,
+            -1,
+        )
+        .unwrap();
+
+    let mut panel = MeasurementPanel::new();
+
+    // 1. 反例：原子数不足、重复原子均返回可读错误且绝不写入记录
+    let mut too_few = SelectionSet::new();
+    too_few.set(AtomId(0), true);
+    let err_few = panel
+        .measure_from_selection(&mol, &too_few)
+        .expect_err("1 atom must fail Distance(2)");
+    assert!(err_few.contains("requires exactly 2"));
+    assert!(panel.records.is_empty());
+
+    let err_dup = panel
+        .measure_atoms(&mol, &[AtomId(1), AtomId(1)])
+        .expect_err("duplicate atom must fail");
+    assert!(err_dup.contains("Duplicate atom"));
+    assert!(panel.records.is_empty());
+
+    // 2. 正例：Distance(2)、Angle(3)、Dihedral(4) 与 core f64 oracle 在 1e-9 容差内完全一致
+    panel.set_mode(MeasureKind::Distance);
+    let d_rec = panel
+        .measure_atoms(&mol, &[AtomId(0), AtomId(1)])
+        .expect("distance")
+        .clone();
+    let d_oracle = measure_molecule_distance(&mol, AtomId(0), AtomId(1), false).unwrap();
+    assert!((d_rec.value - d_oracle).abs() < 1e-9);
+    assert_eq!(d_rec.unit, "Å");
+    assert!(d_rec.overlay_label().contains("PBC:OFF"));
+
+    panel.set_mode(MeasureKind::Angle);
+    let a_rec = panel
+        .measure_atoms(&mol, &[AtomId(0), AtomId(1), AtomId(2)])
+        .expect("angle")
+        .clone();
+    let a_oracle = measure_molecule_angle(&mol, AtomId(0), AtomId(1), AtomId(2), false).unwrap();
+    assert!((a_rec.value - a_oracle).abs() < 1e-9);
+    assert_eq!(a_rec.unit, "°");
+
+    panel.set_mode(MeasureKind::Dihedral);
+    let dih_rec = panel
+        .measure_atoms(&mol, &[AtomId(0), AtomId(1), AtomId(2), AtomId(3)])
+        .expect("dihedral")
+        .clone();
+    let dih_oracle =
+        measure_molecule_dihedral(&mol, AtomId(0), AtomId(1), AtomId(2), AtomId(3), false).unwrap();
+    assert!((dih_rec.value - dih_oracle).abs() < 1e-9);
+    assert_eq!(dih_rec.unit, "°");
+
+    // 3. 可复制 CSV 行与工程持久化恢复
+    let csv_row = d_rec.to_csv_row();
+    assert!(csv_row.starts_with("Distance,0-1,"));
+    assert!(csv_row.contains("Å,false,deadbeef12345678"));
+
+    let saved = panel.to_saved_measurements();
+    assert_eq!(saved.len(), 3);
+    let mut restored_panel = MeasurementPanel::new();
+    restored_panel.restore_from_project(&saved, "deadbeef12345678");
+    assert_eq!(restored_panel.records, panel.records);
+}
+
+#[test]
+fn verify_p3_08_overlay_wgsl_gpu_validation_and_camera_tracking() {
+    use molnova_app::panels::measurement::{MeasureKind, MeasurementPanel};
+    use molnova_render::camera::Camera;
+    use molnova_render::context::RenderContext;
+
+    // 1. 验证 overlay.wgsl 存在且在真实 GPU / Naga 编译器上合法编译
+    let overlay_path = repo_root().join("crates/molnova-render/src/shaders/overlay.wgsl");
+    assert!(overlay_path.is_file(), "overlay.wgsl must exist");
+    let wgsl_src = std::fs::read_to_string(&overlay_path).expect("read overlay.wgsl");
+    assert!(wgsl_src.contains("vs_overlay") && wgsl_src.contains("fs_overlay"));
+
+    if let Ok(ctx) = RenderContext::probe_headless() {
+        let _module = ctx
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("P3-08 Overlay Shader Validation"),
+                source: wgpu::ShaderSource::Wgsl(wgsl_src.into()),
+            });
+    }
+
+    // 2. 验证结果线段与标签屏幕锚点随相机旋转实时更新
+    let mol = sample_molecule("overlay_cam");
+    let mut panel = MeasurementPanel::new();
+    panel.set_mode(MeasureKind::Distance);
+    panel
+        .measure_atoms(&mol, &[AtomId(0), AtomId(1)])
+        .expect("distance");
+
+    let mut cam = Camera::new();
+    cam.fit_bounds([-2.0, -2.0, -2.0], [2.0, 2.0, 2.0]);
+    let anchors_before = panel.project_overlay_anchors(&mol, &cam, 1280, 720);
+    assert_eq!(anchors_before.len(), 1);
+    let screen_before = anchors_before[0]
+        .screen_anchor
+        .expect("anchor visible in front view");
+    assert_eq!(anchors_before[0].screen_segments.len(), 1);
+
+    cam.orbit(0.6, 0.35);
+    cam.pan(1.5, -0.8);
+    let anchors_after = panel.project_overlay_anchors(&mol, &cam, 1280, 720);
+    let screen_after = anchors_after[0]
+        .screen_anchor
+        .expect("anchor still visible after orbit+pan");
+    assert_ne!(
+        screen_before, screen_after,
+        "Overlay label & segments must track camera movement"
+    );
+}
