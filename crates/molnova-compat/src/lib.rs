@@ -29,9 +29,11 @@ pub mod vasp;
 pub mod xdatcar;
 pub mod xyz;
 
-pub use cube::{CubeAtom, CubeData, parse_cube, write_cube};
+pub use cube::{
+    BOHR_TO_ANGSTROM, CubeAtom, CubeData, parse_cube, parse_cube_streaming_to_disk, write_cube,
+};
 pub use dcd::{DcdTrajectory, IndexedDcdReader, read_dcd, write_dcd, write_dcd_with_endian};
-pub use dx::{parse_dx, write_dx};
+pub use dx::{parse_dx, parse_dx_streaming_to_disk, write_dx};
 pub use error::CompatError;
 pub use lammps::{LammpsTrajectory, LammpsTypeMap, read_lammpstrj};
 pub use mol_sdf::{

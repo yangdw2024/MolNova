@@ -1,21 +1,27 @@
-//! Gaussian CUBE Volumetric Data Parser and Exporter (F7-03)
+//! Gaussian CUBE Volumetric Data Parser, Streaming Disk Loader, and Exporter (F7-03 / P6-07)
 //!
 //! Standard Gaussian CUBE file format for quantum chemistry electron density,
-//! molecular orbitals (HOMO/LUMO), and electrostatic potential.
+//! molecular orbitals (HOMO/LUMO), and electrostatic potential:
+//! - Explicit handling of signed `natoms` (negative => MO header line) and signed voxel counts
+//!   (positive `N_i` => Bohr -> Å conversion via `BOHR_TO_ANGSTROM`; negative `N_i` => already Ångström)
+//! - Supports negative step vectors and non-orthogonal basis matrices
+//! - Provides [`parse_cube_streaming_to_disk`] to stream large grids to disk without copying full grid to RAM
 
 use crate::error::CompatError;
-use molnova_core::volume::{MAX_SAFE_VOXEL_COUNT, VolumeGrid};
-use std::io::Write;
+use molnova_core::volume::{MAX_SAFE_VOXEL_COUNT, VolumeGrid, VolumeLengthUnit};
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::Path;
 
-/// Conversion factor from Bohr (atomic units) to Ångströms
+/// Conversion factor from Bohr (atomic units) to Ångströms (CODATA 2018)
 pub const BOHR_TO_ANGSTROM: f64 = 0.529177249;
 
-/// Atom entry within a CUBE file
+/// Atom entry within a CUBE file (positions normalized to Ångströms)
 #[derive(Debug, Clone, PartialEq)]
 pub struct CubeAtom {
     pub atomic_number: u8,
     pub charge: f64,
-    pub position: [f64; 3], // In Ångströms
+    pub position: [f64; 3],
 }
 
 /// Parsed CUBE file representation
@@ -26,30 +32,56 @@ pub struct CubeData {
     pub atoms: Vec<CubeAtom>,
     pub grid: VolumeGrid,
     pub orbital_index: Option<i32>,
+    pub orbital_indices: Vec<i32>,
 }
 
-/// Parse Gaussian CUBE format from string
-pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
-    if content.trim().is_empty() {
-        return Err(CompatError::EmptyContent);
+struct CubeHeader {
+    title: String,
+    comment: String,
+    dims: [usize; 3],
+    origin: [f64; 3],
+    axis_vectors: [[f64; 3]; 3],
+    source_unit: VolumeLengthUnit,
+    atoms: Vec<CubeAtom>,
+    orbital_index: Option<i32>,
+    orbital_indices: Vec<i32>,
+    n_values_per_voxel: usize,
+    total_voxels: usize,
+}
+
+fn parse_finite_f64(tok: &str, line: usize, field: &str) -> Result<f64, CompatError> {
+    let v = tok.parse::<f64>().map_err(|e| CompatError::InvalidFormat {
+        format: "CUBE",
+        line,
+        message: format!("Invalid {field} '{tok}': {e}"),
+    })?;
+    if !v.is_finite() {
+        return Err(CompatError::InvalidFormat {
+            format: "CUBE",
+            line,
+            message: format!("Non-finite {field} '{tok}'"),
+        });
     }
+    Ok(v)
+}
 
-    let mut lines = content.lines().enumerate();
-
-    // 1. Title and Comment lines
-    let (_, title_line) = lines.next().ok_or(CompatError::TruncatedData {
+fn parse_cube_header<F>(mut next_line: F) -> Result<CubeHeader, CompatError>
+where
+    F: FnMut() -> Option<(usize, String)>,
+{
+    let (_, title_line) = next_line().ok_or(CompatError::TruncatedData {
         format: "CUBE",
         expected: "Line 1 title".to_string(),
         found: "EOF".to_string(),
     })?;
-    let (_, comment_line) = lines.next().ok_or(CompatError::TruncatedData {
+    let (_, comment_line) = next_line().ok_or(CompatError::TruncatedData {
         format: "CUBE",
         expected: "Line 2 comment".to_string(),
         found: "EOF".to_string(),
     })?;
 
-    // 2. Natoms and Origin
-    let (l3_idx, l3) = lines.next().ok_or(CompatError::TruncatedData {
+    // Line 3: natoms, origin_x, origin_y, origin_z [, nval]
+    let (l3_idx, l3) = next_line().ok_or(CompatError::TruncatedData {
         format: "CUBE",
         expected: "Line 3 natoms and origin".to_string(),
         found: "EOF".to_string(),
@@ -61,30 +93,33 @@ pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
             line: l3_idx + 1,
             message: format!(
                 "Expected at least 4 tokens for natoms & origin, found '{}'",
-                l3
+                l3.trim()
             ),
         });
     }
-
     let raw_natoms: i32 = t3[0].parse().map_err(|e| CompatError::InvalidFormat {
         format: "CUBE",
         line: l3_idx + 1,
-        message: format!("Invalid natoms '{}': {}", t3[0], e),
+        message: format!("Invalid natoms '{}': {e}", t3[0]),
     })?;
     let natoms = raw_natoms.unsigned_abs() as usize;
-    let has_extra_header = raw_natoms < 0;
+    let has_mo_header = raw_natoms < 0;
+    let ox = parse_finite_f64(t3[1], l3_idx + 1, "origin_x")?;
+    let oy = parse_finite_f64(t3[2], l3_idx + 1, "origin_y")?;
+    let oz = parse_finite_f64(t3[3], l3_idx + 1, "origin_z")?;
+    let header_nval = if t3.len() >= 5 {
+        t3[4].parse::<usize>().unwrap_or(1).max(1)
+    } else {
+        1
+    };
 
-    let ox: f64 = t3[1].parse().unwrap_or(0.0);
-    let oy: f64 = t3[2].parse().unwrap_or(0.0);
-    let oz: f64 = t3[3].parse().unwrap_or(0.0);
-
-    // 3. Grid vectors (nx, ny, nz and basis vectors)
+    // Lines 4..=6: signed N_i and 3 basis vector components
     let mut dims = [0usize; 3];
     let mut raw_vectors = [[0.0f64; 3]; 3];
-    let mut is_angstrom = false;
+    let mut axis_is_angstrom = [false; 3];
 
     for i in 0..3 {
-        let (li_idx, li) = lines.next().ok_or(CompatError::TruncatedData {
+        let (li_idx, li) = next_line().ok_or(CompatError::TruncatedData {
             format: "CUBE",
             expected: format!("Grid axis definition line {}", i + 1),
             found: "EOF".to_string(),
@@ -94,67 +129,78 @@ pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
             return Err(CompatError::InvalidFormat {
                 format: "CUBE",
                 line: li_idx + 1,
-                message: format!("Grid axis requires N and 3 floats, found '{}'", li),
+                message: format!("Grid axis requires N and 3 floats, found '{}'", li.trim()),
             });
         }
         let raw_n: i32 = tokens[0].parse().map_err(|e| CompatError::InvalidFormat {
             format: "CUBE",
             line: li_idx + 1,
-            message: format!("Invalid grid count '{}': {}", tokens[0], e),
+            message: format!("Invalid grid count '{}': {e}", tokens[0]),
         })?;
-
-        if raw_n < 0 {
-            // Negative N indicates grid vectors are already in Ångströms
-            is_angstrom = true;
-            dims[i] = raw_n.unsigned_abs() as usize;
-        } else {
-            dims[i] = raw_n as usize;
-        }
-
-        if dims[i] == 0 {
+        if raw_n == 0 {
             return Err(CompatError::InvalidFormat {
                 format: "CUBE",
                 line: li_idx + 1,
-                message: format!("Grid dimension cannot be zero on axis {}", i),
+                message: format!("Grid dimension cannot be zero on axis {i}"),
             });
         }
+        axis_is_angstrom[i] = raw_n < 0;
+        dims[i] = raw_n.unsigned_abs() as usize;
 
         for j in 0..3 {
-            raw_vectors[i][j] = tokens[j + 1].parse::<f64>().unwrap_or(0.0);
+            raw_vectors[i][j] = parse_finite_f64(tokens[j + 1], li_idx + 1, "axis_vector")?;
         }
     }
 
-    let unit_scale = if is_angstrom { 1.0 } else { BOHR_TO_ANGSTROM };
-    let origin = [ox * unit_scale, oy * unit_scale, oz * unit_scale];
+    // Per Gaussian CUBE specification: negative N_i means axis is in Ångström, positive means Bohr.
+    let all_angstrom = axis_is_angstrom.iter().all(|&b| b);
+    let source_unit = if all_angstrom {
+        VolumeLengthUnit::Angstrom
+    } else {
+        VolumeLengthUnit::Bohr
+    };
+    let origin_scale = if all_angstrom { 1.0 } else { BOHR_TO_ANGSTROM };
+    let origin = [ox * origin_scale, oy * origin_scale, oz * origin_scale];
+
     let mut axis_vectors = [[0.0f64; 3]; 3];
     for i in 0..3 {
+        let axis_scale = if axis_is_angstrom[i] {
+            1.0
+        } else {
+            BOHR_TO_ANGSTROM
+        };
         for j in 0..3 {
-            axis_vectors[i][j] = raw_vectors[i][j] * unit_scale;
+            axis_vectors[i][j] = raw_vectors[i][j] * axis_scale;
         }
     }
 
-    // 4. Atoms
+    // Atoms
     let mut atoms = Vec::with_capacity(natoms);
     for i in 0..natoms {
-        let (ai_idx, ai) = lines.next().ok_or(CompatError::TruncatedData {
+        let (ai_idx, ai) = next_line().ok_or(CompatError::TruncatedData {
             format: "CUBE",
-            expected: format!("{} atom coordinate rows", natoms),
-            found: format!("{} rows before EOF", i),
+            expected: format!("{natoms} atom coordinate rows"),
+            found: format!("{i} rows before EOF"),
         })?;
         let tokens: Vec<&str> = ai.split_whitespace().collect();
         if tokens.len() < 5 {
             return Err(CompatError::InvalidFormat {
                 format: "CUBE",
                 line: ai_idx + 1,
-                message: format!("Atom line requires 5 tokens, found '{}'", ai),
+                message: format!("Atom line requires 5 tokens, found '{}'", ai.trim()),
             });
         }
-        let atomic_num = tokens[0].parse::<u8>().unwrap_or(0);
-        let charge = tokens[1].parse::<f64>().unwrap_or(0.0);
-        let ax = tokens[2].parse::<f64>().unwrap_or(0.0) * unit_scale;
-        let ay = tokens[3].parse::<f64>().unwrap_or(0.0) * unit_scale;
-        let az = tokens[4].parse::<f64>().unwrap_or(0.0) * unit_scale;
-
+        let atomic_num = tokens[0]
+            .parse::<u8>()
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "CUBE",
+                line: ai_idx + 1,
+                message: format!("Invalid atomic number '{}': {e}", tokens[0]),
+            })?;
+        let charge = parse_finite_f64(tokens[1], ai_idx + 1, "atom_charge")?;
+        let ax = parse_finite_f64(tokens[2], ai_idx + 1, "atom_x")? * origin_scale;
+        let ay = parse_finite_f64(tokens[3], ai_idx + 1, "atom_y")? * origin_scale;
+        let az = parse_finite_f64(tokens[4], ai_idx + 1, "atom_z")? * origin_scale;
         atoms.push(CubeAtom {
             atomic_number: atomic_num,
             charge,
@@ -162,36 +208,101 @@ pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
         });
     }
 
-    // 5. Optional extra line if natoms < 0 (orbital specification)
-    let mut orbital_index = None;
-    if has_extra_header {
-        let (_, extra_line) = lines.next().ok_or(CompatError::TruncatedData {
+    // Optional MO specification line(s) when natoms < 0
+    let mut orbital_indices = Vec::new();
+    let mut n_values_per_voxel = header_nval;
+    if has_mo_header {
+        let (mo_idx, extra_line) = next_line().ok_or(CompatError::TruncatedData {
             format: "CUBE",
-            expected: "Orbital header line".to_string(),
+            expected: "Orbital header line (natoms < 0)".to_string(),
             found: "EOF".to_string(),
         })?;
         let tokens: Vec<&str> = extra_line.split_whitespace().collect();
-        if tokens.len() >= 2 {
-            orbital_index = tokens[1].parse::<i32>().ok();
-        } else if !tokens.is_empty() {
-            orbital_index = tokens[0].parse::<i32>().ok();
+        if tokens.is_empty() {
+            return Err(CompatError::InvalidFormat {
+                format: "CUBE",
+                line: mo_idx + 1,
+                message: "Empty orbital header line for negative natoms CUBE".to_string(),
+            });
+        }
+        let nmo = tokens[0]
+            .parse::<usize>()
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "CUBE",
+                line: mo_idx + 1,
+                message: format!("Invalid NMO count '{}': {e}", tokens[0]),
+            })?;
+        if nmo == 0 {
+            return Err(CompatError::InvalidFormat {
+                format: "CUBE",
+                line: mo_idx + 1,
+                message: "NMO count in CUBE orbital header cannot be 0".to_string(),
+            });
+        }
+        n_values_per_voxel = nmo;
+        for &tok in &tokens[1..] {
+            if let Ok(idx) = tok.parse::<i32>() {
+                orbital_indices.push(idx);
+            }
+        }
+        while orbital_indices.len() < nmo {
+            let (_, cont_line) = next_line().ok_or(CompatError::TruncatedData {
+                format: "CUBE",
+                expected: format!("{nmo} orbital indices"),
+                found: format!("{} orbital indices", orbital_indices.len()),
+            })?;
+            for tok in cont_line.split_whitespace() {
+                if let Ok(idx) = tok.parse::<i32>() {
+                    orbital_indices.push(idx);
+                }
+            }
         }
     }
+    let orbital_index = orbital_indices.first().copied();
 
-    // 6. Volumetric Scalar Grid Values
     let total_voxels = dims[0]
         .checked_mul(dims[1])
         .and_then(|xy| xy.checked_mul(dims[2]))
-        .ok_or_else(|| CompatError::SecurityLimitExceeded(format!("Dims {:?} overflow", dims)))?;
+        .ok_or_else(|| CompatError::SecurityLimitExceeded(format!("Dims {dims:?} overflow")))?;
 
-    if total_voxels > MAX_SAFE_VOXEL_COUNT {
+    Ok(CubeHeader {
+        title: title_line.trim().to_string(),
+        comment: comment_line.trim().to_string(),
+        dims,
+        origin,
+        axis_vectors,
+        source_unit,
+        atoms,
+        orbital_index,
+        orbital_indices,
+        n_values_per_voxel,
+        total_voxels,
+    })
+}
+
+/// Parse Gaussian CUBE format from string into an in-memory `VolumeGrid` (F7-03 / P6-07 contract)
+pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
+    if content.trim().is_empty() {
+        return Err(CompatError::EmptyContent);
+    }
+
+    let mut lines = content.lines().enumerate();
+    let hdr = parse_cube_header(|| lines.next().map(|(i, s)| (i, s.to_string())))?;
+
+    if hdr.total_voxels > MAX_SAFE_VOXEL_COUNT {
         return Err(CompatError::SecurityLimitExceeded(format!(
-            "Total voxels {} exceeds safe limit {}",
-            total_voxels, MAX_SAFE_VOXEL_COUNT
+            "Total voxels {} exceeds in-memory safe limit {} (use parse_cube_streaming_to_disk for huge grids)",
+            hdr.total_voxels, MAX_SAFE_VOXEL_COUNT
         )));
     }
 
-    let mut data = Vec::with_capacity(total_voxels);
+    let expected_scalars = hdr
+        .total_voxels
+        .checked_mul(hdr.n_values_per_voxel)
+        .ok_or_else(|| CompatError::SecurityLimitExceeded("CUBE scalar count overflow".into()))?;
+
+    let mut data = Vec::with_capacity(hdr.total_voxels);
+    let mut scalar_seen = 0usize;
     for (line_idx, line) in lines {
         for token in line.split_whitespace() {
             let val = token
@@ -199,45 +310,211 @@ pub fn parse_cube(content: &str) -> Result<CubeData, CompatError> {
                 .map_err(|e| CompatError::InvalidFormat {
                     format: "CUBE",
                     line: line_idx + 1,
-                    message: format!("Invalid scalar float '{}': {}", token, e),
+                    message: format!("Invalid scalar float '{token}': {e}"),
                 })?;
-            data.push(val);
-            if data.len() == total_voxels {
+            if !val.is_finite() {
+                return Err(CompatError::InvalidFormat {
+                    format: "CUBE",
+                    line: line_idx + 1,
+                    message: format!("Non-finite scalar value '{token}' in CUBE grid"),
+                });
+            }
+            // When multiple values per voxel (e.g. NMO > 1), retain the primary orbital slice cleanly
+            if scalar_seen.is_multiple_of(hdr.n_values_per_voxel) {
+                data.push(val);
+            }
+            scalar_seen += 1;
+            if scalar_seen == expected_scalars {
                 break;
             }
         }
-        if data.len() == total_voxels {
+        if scalar_seen == expected_scalars {
             break;
         }
     }
 
-    if data.len() < total_voxels {
+    if data.len() < hdr.total_voxels {
         return Err(CompatError::TruncatedData {
             format: "CUBE",
-            expected: format!("{} volumetric scalar values", total_voxels),
+            expected: format!("{} volumetric scalar values", hdr.total_voxels),
             found: format!("{} values before EOF", data.len()),
         });
     }
 
-    let title_name = title_line.trim();
-    let grid_name = if title_name.is_empty() {
+    let grid_name = if hdr.title.is_empty() {
         "Gaussian CUBE Grid".to_string()
     } else {
-        title_name.to_string()
+        hdr.title.clone()
     };
 
-    let grid = VolumeGrid::new(dims, origin, axis_vectors, data, grid_name)?;
+    let grid = VolumeGrid::new_with_unit(
+        hdr.dims,
+        hdr.origin,
+        hdr.axis_vectors,
+        data,
+        hdr.source_unit,
+        grid_name,
+    )?;
 
     Ok(CubeData {
-        title: title_line.trim().to_string(),
-        comment: comment_line.trim().to_string(),
-        atoms,
+        title: hdr.title,
+        comment: hdr.comment,
+        atoms: hdr.atoms,
         grid,
-        orbital_index,
+        orbital_index: hdr.orbital_index,
+        orbital_indices: hdr.orbital_indices,
     })
 }
 
-/// Export VolumeGrid and atoms to Gaussian CUBE format string
+/// Stream-parse a Gaussian CUBE file directly to a disk-backed `f32` LE binary file (P6-07)
+///
+/// Computes min/max/mean/std via O(1)-RAM Welford streaming and never holds the full grid in RAM.
+pub fn parse_cube_streaming_to_disk(
+    cube_path: impl AsRef<Path>,
+    backing_path: impl AsRef<Path>,
+) -> Result<CubeData, CompatError> {
+    let file = File::open(cube_path.as_ref()).map_err(|e| CompatError::InvalidFormat {
+        format: "CUBE",
+        line: 0,
+        message: format!("Failed to open CUBE file: {e}"),
+    })?;
+    let mut reader = BufReader::new(file);
+    let mut line_no = 0usize;
+
+    let hdr = parse_cube_header(|| {
+        let mut buf = String::new();
+        match reader.read_line(&mut buf) {
+            Ok(0) => None,
+            Ok(_) => {
+                let idx = line_no;
+                line_no += 1;
+                Some((idx, buf))
+            }
+            Err(_) => None,
+        }
+    })?;
+
+    let out_file = File::create(backing_path.as_ref()).map_err(|e| CompatError::InvalidFormat {
+        format: "CUBE",
+        line: 0,
+        message: format!("Failed to create disk backing file: {e}"),
+    })?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
+
+    let expected_scalars = hdr
+        .total_voxels
+        .checked_mul(hdr.n_values_per_voxel)
+        .ok_or_else(|| CompatError::SecurityLimitExceeded("CUBE scalar count overflow".into()))?;
+
+    let mut scalar_seen = 0usize;
+    let mut voxels_written = 0usize;
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    let mut mean = 0.0f64;
+    let mut m2 = 0.0f64;
+    let mut line_buf = String::new();
+
+    while scalar_seen < expected_scalars {
+        line_buf.clear();
+        let n = reader
+            .read_line(&mut line_buf)
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "CUBE",
+                line: line_no + 1,
+                message: format!("I/O error reading CUBE scalars: {e}"),
+            })?;
+        if n == 0 {
+            break;
+        }
+        line_no += 1;
+        for token in line_buf.split_whitespace() {
+            let val = token
+                .parse::<f32>()
+                .map_err(|e| CompatError::InvalidFormat {
+                    format: "CUBE",
+                    line: line_no,
+                    message: format!("Invalid scalar float '{token}': {e}"),
+                })?;
+            if !val.is_finite() {
+                return Err(CompatError::InvalidFormat {
+                    format: "CUBE",
+                    line: line_no,
+                    message: format!("Non-finite scalar value '{token}' in CUBE grid"),
+                });
+            }
+            if scalar_seen.is_multiple_of(hdr.n_values_per_voxel) {
+                writer
+                    .write_all(&val.to_le_bytes())
+                    .map_err(|e| CompatError::InvalidFormat {
+                        format: "CUBE",
+                        line: line_no,
+                        message: format!("Write disk backing failed: {e}"),
+                    })?;
+                voxels_written += 1;
+                if val < min_v {
+                    min_v = val;
+                }
+                if val > max_v {
+                    max_v = val;
+                }
+                let x = val as f64;
+                let delta = x - mean;
+                mean += delta / (voxels_written as f64);
+                m2 += delta * (x - mean);
+            }
+            scalar_seen += 1;
+            if scalar_seen == expected_scalars {
+                break;
+            }
+        }
+    }
+
+    writer.flush().map_err(|e| CompatError::InvalidFormat {
+        format: "CUBE",
+        line: line_no,
+        message: format!("Flush disk backing failed: {e}"),
+    })?;
+
+    if voxels_written < hdr.total_voxels {
+        return Err(CompatError::TruncatedData {
+            format: "CUBE",
+            expected: format!("{} volumetric scalar values", hdr.total_voxels),
+            found: format!("{voxels_written} values before EOF"),
+        });
+    }
+
+    let std_dev = (m2 / (voxels_written as f64)).sqrt() as f32;
+    let grid_name = if hdr.title.is_empty() {
+        "Gaussian CUBE Disk-Backed Grid".to_string()
+    } else {
+        hdr.title.clone()
+    };
+
+    let grid = VolumeGrid::from_disk_f32_le(
+        hdr.dims,
+        hdr.origin,
+        hdr.axis_vectors,
+        backing_path.as_ref().to_path_buf(),
+        0,
+        if min_v.is_infinite() { 0.0 } else { min_v },
+        if max_v.is_infinite() { 0.0 } else { max_v },
+        mean as f32,
+        std_dev,
+        hdr.source_unit,
+        grid_name,
+    )?;
+
+    Ok(CubeData {
+        title: hdr.title,
+        comment: hdr.comment,
+        atoms: hdr.atoms,
+        grid,
+        orbital_index: hdr.orbital_index,
+        orbital_indices: hdr.orbital_indices,
+    })
+}
+
+/// Export VolumeGrid and atoms to Gaussian CUBE format string (written explicitly in Bohr)
 pub fn write_cube(data: &CubeData) -> String {
     let mut out = Vec::new();
     let natoms = data.atoms.len() as i32;
@@ -280,10 +557,9 @@ pub fn write_cube(data: &CubeData) -> String {
         .unwrap();
     }
 
-    // Grid values: 6 floats per line
     let mut col = 0;
     for &v in &data.grid.data {
-        write!(out, " {:13.5E}", v).unwrap();
+        write!(out, " {v:13.5E}").unwrap();
         col += 1;
         if col == 6 {
             writeln!(out).unwrap();
