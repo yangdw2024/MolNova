@@ -1,0 +1,7 @@
+
+running 2 tests
+test trajectory::p5_01_tests::verify_p5_01_0_1_100_frames_random_seek_double_buffer_and_disk_index ... ok
+test trajectory::p5_01_tests::verify_p5_01_topology_mismatch_rejected_and_atom_id_residue_preserved ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+

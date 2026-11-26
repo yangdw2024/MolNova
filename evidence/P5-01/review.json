@@ -1,0 +1,22 @@
+{
+  "task_id": "P5-01",
+  "test_selector": "verify_p5_01",
+  "code_commit": "19d9f7d46a5ce9db42c7f512d47f0d174789aa3a",
+  "checks": [
+    {
+      "name": "verify_p5_01 TrajectoryReader 0/1/100 random frames, double-buffer prefetch, disk offset index, topology mismatch guard",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 trajectory frame render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
