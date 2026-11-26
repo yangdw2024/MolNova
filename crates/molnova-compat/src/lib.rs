@@ -33,7 +33,7 @@ pub use cube::{CubeAtom, CubeData, parse_cube, write_cube};
 pub use dcd::{DcdTrajectory, IndexedDcdReader, read_dcd, write_dcd, write_dcd_with_endian};
 pub use dx::{parse_dx, write_dx};
 pub use error::CompatError;
-pub use lammps::{LammpsTrajectory, read_lammpstrj};
+pub use lammps::{LammpsTrajectory, LammpsTypeMap, read_lammpstrj};
 pub use mol_sdf::{
     SdfRecordPolicy, parse_mol, parse_mol_sdf, parse_mol_sdf_to_sink, parse_sdf_with_policy,
 };
