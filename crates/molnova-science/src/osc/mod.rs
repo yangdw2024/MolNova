@@ -1,4 +1,4 @@
-//! OSC (Organic Solar Cells) Scientific Analysis Module (F6-03)
+//! OSC (Organic Solar Cells) Scientific Analysis Module (F6-03 / P5-10..P5-12)
 
 pub mod classification;
 pub mod endgroup;
@@ -6,8 +6,10 @@ pub mod phase_domain;
 pub mod pi_stacking;
 
 pub use classification::{
-    OscClassificationReport, OscClassificationRule, OscComponentType, OscError,
-    classify_donor_acceptor,
+    OscAtomNameRule, OscClassificationReport, OscClassificationRule, OscComponentType,
+    OscConflictPolicy, OscError, OscLabelMapping, OscLabels, OscRuleConflict, OscRuleImportPreview,
+    VDW_VOLUME_FRACTION_DEFINITION, classify_donor_acceptor, classify_osc_labels,
+    preview_osc_rules_csv, resolve_osc_rules,
 };
 pub use endgroup::{EndgroupPairResult, EndgroupReport, EndgroupTemplate, endgroup_analysis};
 pub use phase_domain::{PhaseDomainParams, PhaseDomainReport, phase_domain_stats};

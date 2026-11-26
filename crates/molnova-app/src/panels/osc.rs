@@ -1,17 +1,26 @@
-//! OSC Panel — 有机太阳能电池相域、端基堆叠与 π–π 科学分析面板 (F6-03)
+//! OSC Panel — 有机太阳能电池给受体标注、相域、端基堆叠与 π–π 科学分析面板 (F6-03 / P5-10)
 
 use molnova_core::molecule::Molecule;
 use molnova_science::osc::{
     AromaticRing, EndgroupReport, OscClassificationReport, OscClassificationRule, OscComponentType,
-    PhaseDomainParams, PhaseDomainReport, PiStackingParams, PiStackingReport,
-    classify_donor_acceptor, phase_domain_stats, pi_stacking,
+    OscConflictPolicy, OscLabelMapping, OscLabels, OscRuleConflict, OscRuleImportPreview,
+    PhaseDomainParams, PhaseDomainReport, PiStackingParams, PiStackingReport, classify_osc_labels,
+    phase_domain_stats, pi_stacking, preview_osc_rules_csv, resolve_osc_rules,
 };
 use molnova_science::xvg::export_report_csv;
+
+/// 未提供标注规则时的面板禁用提示
+pub const OSC_DISABLED_PROMPT: &str = "OSC analysis disabled: provide Donor/Acceptor label mapping rules or import CSV (element-based auto-guessing is prohibited).";
 
 #[derive(Debug, Clone)]
 pub struct OscPanelState {
     pub donor_rules_input: String,
     pub acceptor_rules_input: String,
+    pub solvent_rules_input: String,
+    pub conflict_policy: OscConflictPolicy,
+    pub csv_rules_input: String,
+    pub last_csv_preview: Option<OscRuleImportPreview>,
+    pub last_conflicts: Vec<OscRuleConflict>,
     pub contact_cutoff: f64,
     pub voxel_size: f64,
     pub pi_face_max: f64,
@@ -19,6 +28,7 @@ pub struct OscPanelState {
     pub pi_lateral_max: f64,
 
     // 计算结果缓存
+    pub last_labels: Option<OscLabels>,
     pub last_classification: Option<OscClassificationReport>,
     pub last_phase_domain: Option<PhaseDomainReport>,
     pub last_pi_stacking: Option<PiStackingReport>,
@@ -30,13 +40,20 @@ pub struct OscPanelState {
 impl Default for OscPanelState {
     fn default() -> Self {
         Self {
-            donor_rules_input: "PM6, PTB7, D18".to_string(),
-            acceptor_rules_input: "Y6, PCBM, ITIC, N3".to_string(),
+            // P5-10：默认为空，未提供显式标注规则时禁用 OSC 计算并提示，严禁默认臆断或凭元素猜测
+            donor_rules_input: String::new(),
+            acceptor_rules_input: String::new(),
+            solvent_rules_input: String::new(),
+            conflict_policy: OscConflictPolicy::RejectOnConflict,
+            csv_rules_input: String::new(),
+            last_csv_preview: None,
+            last_conflicts: Vec::new(),
             contact_cutoff: 4.5,
             voxel_size: 2.0,
             pi_face_max: 4.2,
             pi_angle_max_deg: 30.0,
             pi_lateral_max: 2.5,
+            last_labels: None,
             last_classification: None,
             last_phase_domain: None,
             last_pi_stacking: None,
@@ -64,11 +81,8 @@ impl OscPanel {
         }
     }
 
-    /// 执行 OSC 体系完整科学分析
-    pub fn run_analysis(&mut self, mol: &Molecule) {
-        self.state.last_error = None;
-        self.state.exported_csv = None;
-
+    /// 构造当前面板中的用户规则映射对象（可序列化持久化）
+    pub fn current_mapping(&self) -> OscLabelMapping {
         let mut rules = Vec::new();
         for d in self.state.donor_rules_input.split(',') {
             let t = d.trim();
@@ -88,19 +102,117 @@ impl OscPanel {
                 });
             }
         }
+        for s in self.state.solvent_rules_input.split(',') {
+            let t = s.trim();
+            if !t.is_empty() {
+                rules.push(OscClassificationRule {
+                    residue_name: t.to_string(),
+                    component_type: OscComponentType::Solvent,
+                });
+            }
+        }
+        OscLabelMapping {
+            version: 1,
+            conflict_policy: self.state.conflict_policy,
+            rules,
+            atom_name_rules: Vec::new(),
+        }
+    }
 
-        if rules.is_empty() {
-            self.state.last_error = Some(
-                "No donor/acceptor classification rules provided. Strict scientific mode requires rules."
-                    .to_string(),
-            );
+    /// 是否已提供至少一条显式用户标注规则（未提供时禁用 OSC 计算）
+    pub fn has_user_labels(&self) -> bool {
+        !self.current_mapping().is_empty()
+    }
+
+    /// 是否允许执行 OSC 分析（必须同时加载分子且提供显式用户标注规则）
+    pub fn can_run_analysis(&self, molecule: Option<&Molecule>) -> bool {
+        molecule.is_some() && self.has_user_labels()
+    }
+
+    /// 导入 CSV 规则表并预览冲突；根据所选冲突策略拒绝或按显式优先级采纳
+    pub fn import_rules_csv(
+        &mut self,
+        csv: &str,
+        policy: OscConflictPolicy,
+    ) -> Result<OscRuleImportPreview, String> {
+        self.state.conflict_policy = policy;
+        self.state.csv_rules_input = csv.to_string();
+        let preview = preview_osc_rules_csv(csv).map_err(|e| {
+            let msg = format!("CSV import error: {e}");
+            self.state.last_error = Some(msg.clone());
+            msg
+        })?;
+        self.state.last_conflicts = preview.conflicts.clone();
+        self.state.last_csv_preview = Some(preview.clone());
+
+        let (resolved, _) = resolve_osc_rules(&preview.rules, policy).map_err(|e| {
+            let msg = format!("Rule conflict error: {e}");
+            self.state.last_error = Some(msg.clone());
+            msg
+        })?;
+
+        let mut donors = Vec::new();
+        let mut acceptors = Vec::new();
+        let mut solvents = Vec::new();
+        for r in resolved {
+            match r.component_type {
+                OscComponentType::Donor => donors.push(r.residue_name),
+                OscComponentType::Acceptor => acceptors.push(r.residue_name),
+                OscComponentType::Solvent => solvents.push(r.residue_name),
+                OscComponentType::Unknown => {}
+            }
+        }
+        self.state.donor_rules_input = donors.join(", ");
+        self.state.acceptor_rules_input = acceptors.join(", ");
+        self.state.solvent_rules_input = solvents.join(", ");
+        self.state.last_error = None;
+        Ok(preview)
+    }
+
+    /// 将当前用户标注映射持久化为 JSON
+    pub fn export_mapping_json(&self) -> Result<String, String> {
+        self.current_mapping().to_json().map_err(|e| e.to_string())
+    }
+
+    /// 从持久化 JSON 恢复用户标注映射
+    pub fn import_mapping_json(&mut self, json: &str) -> Result<(), String> {
+        let mapping = OscLabelMapping::from_json(json).map_err(|e| e.to_string())?;
+        self.state.conflict_policy = mapping.conflict_policy;
+        let mut donors = Vec::new();
+        let mut acceptors = Vec::new();
+        let mut solvents = Vec::new();
+        for r in mapping.rules {
+            match r.component_type {
+                OscComponentType::Donor => donors.push(r.residue_name),
+                OscComponentType::Acceptor => acceptors.push(r.residue_name),
+                OscComponentType::Solvent => solvents.push(r.residue_name),
+                OscComponentType::Unknown => {}
+            }
+        }
+        self.state.donor_rules_input = donors.join(", ");
+        self.state.acceptor_rules_input = acceptors.join(", ");
+        self.state.solvent_rules_input = solvents.join(", ");
+        Ok(())
+    }
+
+    /// 执行 OSC 体系完整科学分析
+    pub fn run_analysis(&mut self, mol: &Molecule) {
+        self.state.last_error = None;
+        self.state.exported_csv = None;
+        self.state.last_labels = None;
+        self.state.last_classification = None;
+        self.state.last_phase_domain = None;
+        self.state.last_pi_stacking = None;
+
+        let mapping = self.current_mapping();
+        if mapping.is_empty() {
+            self.state.last_error = Some(OSC_DISABLED_PROMPT.to_string());
             return;
         }
 
-        // 1. 分类
-        let class_res = classify_donor_acceptor(mol, &rules);
-        let class_report = match class_res {
-            Ok(r) => r,
+        // 1. 严格分类与冲突校验（严禁凭元素自动推断）
+        let (labels, class_report) = match classify_osc_labels(mol, &mapping) {
+            Ok(pair) => pair,
             Err(e) => {
                 self.state.last_error = Some(format!("Classification error: {}", e));
                 return;
@@ -129,7 +241,6 @@ impl OscPanel {
             max_lateral_offset: self.state.pi_lateral_max,
         };
 
-        // 尝试自动发现简单芳香环（按残基中 5 或 6 个共面共轭碳原子）
         let rings = detect_rings_heuristic(mol, &class_report.atom_labels);
         let pi_report = match pi_stacking(mol, &rings, &pi_params) {
             Ok(r) => r,
@@ -151,6 +262,7 @@ impl OscPanel {
             }
         };
 
+        self.state.last_labels = Some(labels);
         self.state.last_classification = Some(class_report);
         self.state.last_phase_domain = Some(phase_report);
         self.state.last_pi_stacking = Some(pi_report);
@@ -166,6 +278,12 @@ impl OscPanel {
             ("AnalysisType", "Organic Solar Cell Morphology"),
             ("DonorRules", &self.state.donor_rules_input),
             ("AcceptorRules", &self.state.acceptor_rules_input),
+            ("SolventRules", &self.state.solvent_rules_input),
+            (
+                "VolumeFractionDefinition",
+                &class.volume_fraction_definition,
+            ),
+            ("SourceHash", &class.source_hash),
         ];
 
         let headers = vec!["Metric", "Value", "Unit", "Description"];
@@ -190,10 +308,34 @@ impl OscPanel {
             "Acceptor phase atom count".to_string(),
         ]);
         rows.push(vec![
+            "SolventAtoms".to_string(),
+            format!("{}", class.solvent_atom_count),
+            "count".to_string(),
+            "Solvent phase atom count".to_string(),
+        ]);
+        rows.push(vec![
+            "UnknownAtoms".to_string(),
+            format!("{}", class.unknown_atom_count),
+            "count".to_string(),
+            "Unclassified atom count".to_string(),
+        ]);
+        rows.push(vec![
             "DonorFraction".to_string(),
             format!("{:.4}", class.donor_fraction),
             "ratio".to_string(),
-            "Donor atom fraction".to_string(),
+            "Donor atom-count fraction".to_string(),
+        ]);
+        rows.push(vec![
+            "DonorVolumeFraction".to_string(),
+            format!("{:.4}", class.donor_volume_fraction),
+            "ratio".to_string(),
+            "Donor vdW volume fraction proxy".to_string(),
+        ]);
+        rows.push(vec![
+            "AcceptorVolumeFraction".to_string(),
+            format!("{:.4}", class.acceptor_volume_fraction),
+            "ratio".to_string(),
+            "Acceptor vdW volume fraction proxy".to_string(),
         ]);
         rows.push(vec![
             "InterfaceContactPairs".to_string(),
@@ -259,6 +401,32 @@ impl OscPanel {
             ui.label("Acceptor Residues (comma-separated):");
             ui.text_edit_singleline(&mut self.state.acceptor_rules_input);
 
+            ui.label("Solvent Residues (comma-separated, optional):");
+            ui.text_edit_singleline(&mut self.state.solvent_rules_input);
+
+            if !self.has_user_labels() {
+                ui.colored_label(egui::Color32::from_rgb(245, 190, 70), OSC_DISABLED_PROMPT);
+            }
+
+            if !self.state.last_conflicts.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(255, 150, 80),
+                    format!(
+                        "CSV Rule Conflicts Preview ({}):",
+                        self.state.last_conflicts.len()
+                    ),
+                );
+                for c in &self.state.last_conflicts {
+                    ui.label(format!(
+                        "  Line {}: '{}' {} vs {}",
+                        c.line,
+                        c.pattern,
+                        c.existing_type.as_str(),
+                        c.incoming_type.as_str()
+                    ));
+                }
+            }
+
             ui.separator();
             ui.label("Parameters:");
             ui.add(
@@ -276,9 +444,9 @@ impl OscPanel {
 
             ui.separator();
 
-            let mol_loaded = molecule.is_some();
+            let enabled = self.can_run_analysis(molecule);
             if ui
-                .add_enabled(mol_loaded, egui::Button::new("Run OSC Analysis"))
+                .add_enabled(enabled, egui::Button::new("Run OSC Analysis"))
                 .clicked()
                 && let Some(mol) = molecule
             {
@@ -297,14 +465,20 @@ impl OscPanel {
                 ui.heading("Classification:");
                 ui.label(format!("Total atoms: {}", class.total_atom_count));
                 ui.label(format!(
-                    "Donor: {} ({:.1}%)",
+                    "Donor: {} ({:.1}% atoms, {:.1}% vdW vol)",
                     class.donor_atom_count,
-                    class.donor_fraction * 100.0
+                    class.donor_fraction * 100.0,
+                    class.donor_volume_fraction * 100.0
                 ));
                 ui.label(format!(
-                    "Acceptor: {} ({:.1}%)",
+                    "Acceptor: {} ({:.1}% atoms, {:.1}% vdW vol)",
                     class.acceptor_atom_count,
-                    class.acceptor_fraction * 100.0
+                    class.acceptor_fraction * 100.0,
+                    class.acceptor_volume_fraction * 100.0
+                ));
+                ui.label(format!(
+                    "Solvent: {} | Unknown: {}",
+                    class.solvent_atom_count, class.unknown_atom_count
                 ));
             }
 
@@ -365,7 +539,6 @@ fn detect_rings_heuristic(mol: &Molecule, labels: &[OscComponentType]) -> Vec<Ar
         return rings;
     }
 
-    // 按 residue_indices 分组
     let mut residue_groups: std::collections::HashMap<i32, Vec<usize>> =
         std::collections::HashMap::new();
     for i in 0..n {
@@ -376,7 +549,6 @@ fn detect_rings_heuristic(mol: &Molecule, labels: &[OscComponentType]) -> Vec<Ar
     let mut ring_id = 0;
     for (_seq, indices) in residue_groups {
         if indices.len() >= 6 {
-            // 取前 6 个或每 6 个作为环候选
             for chunk in indices.chunks(6) {
                 if chunk.len() >= 5 {
                     let comp_type = if !chunk.is_empty() && chunk[0] < labels.len() {
@@ -394,4 +566,200 @@ fn detect_rings_heuristic(mol: &Molecule, labels: &[OscComponentType]) -> Vec<Ar
     }
 
     rings
+}
+
+#[cfg(test)]
+mod verify_p5_10_tests {
+    use super::*;
+    use molnova_core::atom::{AtomBuffer, ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::UnitCell;
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::{RepresentationMode, SceneRenderer};
+    use molnova_render::screenshot::save_texture_rgba8_png;
+    use molnova_render::upload::GpuScene;
+    use molnova_science::osc::OscError;
+
+    fn build_osc_test_molecule() -> Molecule {
+        let mut mol = Molecule {
+            name: "PM6_Y6_CB_Blend".to_string(),
+            source_sha256: Some("sha256_p5_10_golden_blend".to_string()),
+            ..Default::default()
+        };
+        let ch = mol.chains.intern("A");
+        let r_pm6 = mol.residues.intern(ch, 1, ' ', "PM6");
+        let r_y6 = mol.residues.intern(ch, 2, ' ', "Y6");
+        let r_cb = mol.residues.intern(ch, 3, ' ', "CB");
+        let r_unk = mol.residues.intern(ch, 4, ' ', "UNK");
+
+        let c_name = mol.atom_names.intern("C");
+        let s_name = mol.atom_names.intern("S");
+        let f_name = mol.atom_names.intern("F");
+        let cl_name = mol.atom_names.intern("CL");
+
+        let mut buf = AtomBuffer::new(24);
+        // 8 Donor (PM6)
+        for i in 0..8 {
+            let _ = buf.push(
+                PositionAngstrom([(i % 4) as f64 * 2.5, (i / 4) as f64 * 2.5, 0.0]),
+                ElementIndex::from_symbol("C"),
+                c_name,
+                r_pm6,
+                ch,
+            );
+        }
+        // 8 Acceptor (Y6)
+        for i in 0..8 {
+            let elem = if i % 2 == 0 {
+                ElementIndex::from_symbol("S")
+            } else {
+                ElementIndex::from_symbol("F")
+            };
+            let an = if i % 2 == 0 { s_name } else { f_name };
+            let _ = buf.push(
+                PositionAngstrom([(i % 4) as f64 * 2.5, (i / 4) as f64 * 2.5, 4.0]),
+                elem,
+                an,
+                r_y6,
+                ch,
+            );
+        }
+        // 4 Solvent (CB)
+        for i in 0..4 {
+            let _ = buf.push(
+                PositionAngstrom([12.0 + i as f64 * 2.0, 2.0, 2.0]),
+                ElementIndex::from_symbol("CL"),
+                cl_name,
+                r_cb,
+                ch,
+            );
+        }
+        // 4 Unknown (UNK)
+        for i in 0..4 {
+            let _ = buf.push(
+                PositionAngstrom([12.0 + i as f64 * 2.0, -4.0, 2.0]),
+                ElementIndex::from_symbol("C"),
+                c_name,
+                r_unk,
+                ch,
+            );
+        }
+        mol.atoms = buf;
+        mol.cell = UnitCell::from_pdb_cryst1(30.0, 30.0, 30.0, 90.0, 90.0, 90.0);
+        mol
+    }
+
+    #[test]
+    fn verify_p5_10_disabled_without_labels_no_element_guess_and_csv_conflict_policy() {
+        let mol = build_osc_test_molecule();
+
+        // 1. 反例：未提供标注规则时，面板禁用 OSC 计算并提示，严禁凭元素自动猜测
+        let mut panel = OscPanel::new();
+        assert!(!panel.has_user_labels());
+        assert!(!panel.can_run_analysis(Some(&mol)));
+        panel.run_analysis(&mol);
+        assert!(panel.state.last_classification.is_none());
+        assert!(
+            panel
+                .state
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("OSC analysis disabled")
+        );
+
+        let empty_mapping = OscLabelMapping::default();
+        let err = classify_osc_labels(&mol, &empty_mapping).unwrap_err();
+        assert!(matches!(err, OscError::MissingRules(_)));
+
+        // 2. 边界：CSV 冲突预览与严格策略 RejectOnConflict 必须报错，显式优先级 FirstWins/LastWins 可确定性解决
+        let conflicting_csv = "\
+residue_name,component_type
+PM6,Donor
+Y6,Acceptor
+PM6,Acceptor
+CB,Solvent
+";
+        let preview = preview_osc_rules_csv(conflicting_csv).expect("preview must parse");
+        assert_eq!(preview.conflicts.len(), 1);
+        assert_eq!(preview.conflicts[0].pattern, "PM6");
+        assert_eq!(preview.conflicts[0].existing_type, OscComponentType::Donor);
+        assert_eq!(
+            preview.conflicts[0].incoming_type,
+            OscComponentType::Acceptor
+        );
+
+        // RejectOnConflict 报错
+        let rej = panel.import_rules_csv(conflicting_csv, OscConflictPolicy::RejectOnConflict);
+        assert!(
+            rej.is_err(),
+            "RejectOnConflict must reject duplicate conflict"
+        );
+        assert_eq!(panel.state.last_conflicts.len(), 1);
+
+        // FirstWins 明确以首条规则 PM6=Donor 生效
+        let ok_first = panel
+            .import_rules_csv(conflicting_csv, OscConflictPolicy::FirstWins)
+            .expect("FirstWins must resolve conflict deterministically");
+        assert_eq!(ok_first.conflicts.len(), 1);
+        assert!(panel.can_run_analysis(Some(&mol)));
+        panel.run_analysis(&mol);
+
+        let labels = panel
+            .state
+            .last_labels
+            .as_ref()
+            .expect("OscLabels populated");
+        assert_eq!(labels.donor.len(), 8);
+        assert_eq!(labels.acceptor.len(), 8);
+        assert_eq!(labels.solvent.len(), 4);
+        assert_eq!(labels.unknown.len(), 4);
+        let sum_vf = labels.donor_vdw_volume_fraction
+            + labels.acceptor_vdw_volume_fraction
+            + labels.solvent_vdw_volume_fraction
+            + labels.unknown_vdw_volume_fraction;
+        assert!((sum_vf - 1.0).abs() < 1e-9);
+        assert!(labels.volume_fraction_definition.contains("vdW"));
+
+        // 3. 持久化往返：保存 JSON 并在新面板恢复得到完全一致的映射与标注
+        let json = panel.export_mapping_json().expect("export mapping json");
+        let mut restored_panel = OscPanel::new();
+        restored_panel
+            .import_mapping_json(&json)
+            .expect("import mapping json");
+        restored_panel.run_analysis(&mol);
+        assert_eq!(
+            restored_panel.state.last_labels.as_ref().unwrap().donor,
+            labels.donor
+        );
+        assert_eq!(
+            restored_panel.state.last_labels.as_ref().unwrap().acceptor,
+            labels.acceptor
+        );
+        assert_eq!(
+            restored_panel.state.last_labels.as_ref().unwrap().solvent,
+            labels.solvent
+        );
+        assert_eq!(
+            restored_panel.state.last_labels.as_ref().unwrap().unknown,
+            labels.unknown
+        );
+
+        // 4. 真实 GPU 960x540 渲染截图
+        let ctx = RenderContext::probe_headless().expect("GPU headless context");
+        let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload OSC blend");
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.set_representation(RepresentationMode::BallStick);
+        renderer
+            .camera
+            .fit_bounds([-2.0, -6.0, -2.0], [20.0, 6.0, 6.0]);
+        renderer.camera.orbit(0.4, 0.25);
+        renderer.sync_camera_uniforms(&ctx.queue);
+        let tex = renderer
+            .render_scene_offscreen_with_bonds(&ctx, &gpu_scene, None, (960, 540), None)
+            .expect("render OSC scene");
+        let out_path = std::env::temp_dir().join("molnova_p5_10_scene.png");
+        save_texture_rgba8_png(&ctx.device, &ctx.queue, &tex, 960, 540, &out_path)
+            .expect("save P5-10 GPU screenshot");
+        assert!(out_path.exists());
+    }
 }

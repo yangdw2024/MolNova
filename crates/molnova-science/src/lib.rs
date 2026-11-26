@@ -18,10 +18,12 @@ pub mod xvg;
 
 pub use gro_trajectory::{GroFrameIndexEntry, GroFrameReader, GroTrajectory};
 pub use osc::{
-    AromaticRing, EndgroupPairResult, EndgroupReport, EndgroupTemplate, OscClassificationReport,
-    OscClassificationRule, OscComponentType, OscError, PhaseDomainParams, PhaseDomainReport,
-    PiStackingPair, PiStackingParams, PiStackingReport, PiStackingType, classify_donor_acceptor,
-    endgroup_analysis, phase_domain_stats, pi_stacking,
+    AromaticRing, EndgroupPairResult, EndgroupReport, EndgroupTemplate, OscAtomNameRule,
+    OscClassificationReport, OscClassificationRule, OscComponentType, OscConflictPolicy, OscError,
+    OscLabelMapping, OscLabels, OscRuleConflict, OscRuleImportPreview, PhaseDomainParams,
+    PhaseDomainReport, PiStackingPair, PiStackingParams, PiStackingReport, PiStackingType,
+    VDW_VOLUME_FRACTION_DEFINITION, classify_donor_acceptor, classify_osc_labels,
+    endgroup_analysis, phase_domain_stats, pi_stacking, preview_osc_rules_csv, resolve_osc_rules,
 };
 pub use secondary_structure::{
     PdbSecondaryStructureAnnotation, ProteinChainStructure, ResidueStructure,
