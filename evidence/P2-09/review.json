@@ -1,0 +1,17 @@
+{
+  "task_id": "P2-09",
+  "test_selector": "verify_p2_09",
+  "code_commit": "a2aa6069dcfe2d6aac3899d18e3e91bc5963b89b",
+  "checks": [
+    {
+      "name": "verify_p2_09 camera interaction frame rendering scheduling verification",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

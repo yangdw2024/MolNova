@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p2_09_repeat_resize_50_times_no_panic ... ok
+test verify_p2_09_pipeline_caching_and_camera_interaction_scheduling ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+
