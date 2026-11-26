@@ -30,7 +30,7 @@ pub mod xdatcar;
 pub mod xyz;
 
 pub use cube::{CubeAtom, CubeData, parse_cube, write_cube};
-pub use dcd::{DcdTrajectory, read_dcd, write_dcd};
+pub use dcd::{DcdTrajectory, IndexedDcdReader, read_dcd, write_dcd, write_dcd_with_endian};
 pub use dx::{parse_dx, write_dx};
 pub use error::CompatError;
 pub use lammps::{LammpsTrajectory, read_lammpstrj};
@@ -51,7 +51,9 @@ pub use registry::{
 pub use selection_dsl::{
     Axis, CompOp, SelectionAst, SelectionError, evaluate_selection, parse_selection_expr,
 };
-pub use trr::{TrrTrajectory, read_trr, write_trr_frame};
+pub use trr::{
+    IndexedTrrReader, TrrTrajectory, read_trr, validate_trajectory_topology, write_trr_frame,
+};
 pub use vasp::{
     VaspCoordMode, VaspData, VaspScaleSemantics, VaspVersion, parse_vasp, parse_vasp_with_species,
     unit_cell_from_lattice_angstrom,

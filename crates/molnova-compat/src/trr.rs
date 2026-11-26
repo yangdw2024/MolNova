@@ -1,20 +1,27 @@
-//! GROMACS TRR Full-Precision Trajectory Parser (F7-02)
+//! GROMACS TRR Full-Precision Trajectory Parser & Indexed Random-Access Reader (F7-02 / P6-05)
 //!
-//! 支持 GROMACS TRR (XDR Big-Endian) 全精度轨迹流：
-//! - 完整解析 TRR 头部：Magic (1993)、版本字符串、Step、Time (ps)、Box 矩阵、坐标向量
+//! 支持 GROMACS TRR (XDR Big-Endian) 全精度轨迹流与文件级偏移索引随机访问：
+//! - 完整解析标准 GROMACS/MDAnalysis TRR 头部（Magic 1993、XDR `slen + xdr_string` 版本串、块长度校验）
 //! - 自动处理单精度 (float32) 与双精度 (float64) 浮点数，单位规约至 Å (nm -> Å, x10)
-//! - 严格帧边界与截断安全防御，实现 `molnova_science::Trajectory` 统一接口
+//! - 保留完整 3×3（含非正交/三斜）晶胞矩阵、步数 (`step`) 与时间 (`time_ps`)
+//! - 提供 [`IndexedTrrReader`] O(1) 随机帧寻址与拓扑原子数一致性校验
 
 use crate::error::CompatError;
-use molnova_core::molecule::UnitCell;
+use crate::vasp::unit_cell_from_lattice_angstrom;
 use molnova_science::trajectory::{Trajectory, TrajectoryError, TrajectoryFrame};
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::path::Path;
 
 const TRR_MAGIC: i32 = 1993;
 
+/// 内存态 TRR 轨迹（兼容 F7-02 `read_trr` 契约）
+#[derive(Debug)]
 pub struct TrrTrajectory {
     frames: Vec<TrajectoryFrame>,
     atom_count: usize,
     title: String,
+    frame_offsets: Vec<u64>,
 }
 
 impl TrrTrajectory {
@@ -23,7 +30,31 @@ impl TrrTrajectory {
             frames,
             atom_count,
             title,
+            frame_offsets: Vec::new(),
         }
+    }
+
+    pub fn with_offsets(
+        frames: Vec<TrajectoryFrame>,
+        atom_count: usize,
+        title: String,
+        frame_offsets: Vec<u64>,
+    ) -> Self {
+        Self {
+            frames,
+            atom_count,
+            title,
+            frame_offsets,
+        }
+    }
+
+    pub fn frame_offsets(&self) -> &[u64] {
+        &self.frame_offsets
+    }
+
+    /// 校验轨迹原子数与已加载拓扑原子数一致，否则拒绝播放
+    pub fn validate_topology(&self, topology_atom_count: usize) -> Result<(), CompatError> {
+        validate_trajectory_topology(self, topology_atom_count)
     }
 }
 
@@ -51,273 +82,544 @@ impl Trajectory for TrrTrajectory {
     }
 }
 
-/// 解析 TRR 二进制流（F7-02 契约公开函数）
-pub fn read_trr(data: &[u8]) -> Result<TrrTrajectory, CompatError> {
-    if data.is_empty() {
-        return Err(CompatError::EmptyContent);
+/// 公共拓扑原子数一致性校验（轨迹原子数 != 拓扑原子数时明确拒绝播放）
+pub fn validate_trajectory_topology(
+    traj: &dyn Trajectory,
+    topology_atom_count: usize,
+) -> Result<(), CompatError> {
+    let traj_atoms = traj.atom_count();
+    if traj_atoms != topology_atom_count {
+        return Err(CompatError::InvalidFormat {
+            format: "Trajectory",
+            line: 0,
+            message: format!(
+                "Trajectory '{}' atom count mismatch: trajectory has {} atoms, but topology has {} atoms; playback rejected",
+                traj.title(),
+                traj_atoms,
+                topology_atom_count
+            ),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrrFrameHeader {
+    box_size: usize,
+    vir_size: usize,
+    pres_size: usize,
+    natoms: usize,
+    step: i32,
+    is_double: bool,
+    time_ps: f64,
+    payload_offset: u64,
+    next_frame_offset: u64,
+}
+
+/// 基于帧字节偏移索引的 TRR 随机访问读取器（P6-05 契约）
+///
+/// 打开时仅扫描帧头建立 `frame_offsets`，随机访问 `frame(i)` 直接 `seek` 到对应字节偏移并解码该单帧。
+pub struct IndexedTrrReader<R: Read + Seek> {
+    reader: R,
+    frame_offsets: Vec<u64>,
+    atom_count: usize,
+    title: String,
+}
+
+impl IndexedTrrReader<BufReader<File>> {
+    /// 从磁盘文件打开 TRR 并建立帧偏移索引
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, CompatError> {
+        let p = path.as_ref();
+        let file = File::open(p).map_err(|e| CompatError::InvalidFormat {
+            format: "TRR",
+            line: 0,
+            message: format!("Failed to open TRR file '{}': {e}", p.display()),
+        })?;
+        let title = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("GROMACS TRR Trajectory")
+            .to_string();
+        Self::from_reader(BufReader::new(file), title)
+    }
+}
+
+impl IndexedTrrReader<Cursor<Vec<u8>>> {
+    /// 从字节缓冲创建带偏移索引的 TRR 读取器
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CompatError> {
+        Self::from_reader(Cursor::new(bytes), "GROMACS TRR Trajectory".to_string())
+    }
+}
+
+impl<R: Read + Seek + Send> IndexedTrrReader<R> {
+    pub fn from_reader(mut reader: R, title: String) -> Result<Self, CompatError> {
+        let file_len = reader
+            .seek(SeekFrom::End(0))
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "TRR",
+                line: 0,
+                message: format!("Failed to determine TRR stream length: {e}"),
+            })?;
+        if file_len == 0 {
+            return Err(CompatError::EmptyContent);
+        }
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "TRR",
+                line: 0,
+                message: format!("Failed to rewind TRR stream: {e}"),
+            })?;
+
+        let mut frame_offsets = Vec::new();
+        let mut system_atom_count: Option<usize> = None;
+        let mut pos = 0u64;
+
+        while pos < file_len {
+            let hdr = parse_trr_header_at(&mut reader, pos, file_len, frame_offsets.len())?;
+            if let Some(expected) = system_atom_count {
+                if hdr.natoms != expected {
+                    return Err(CompatError::InvalidFormat {
+                        format: "TRR",
+                        line: frame_offsets.len() + 1,
+                        message: format!(
+                            "Inconsistent atom count in frame {}: expected {}, found {}",
+                            frame_offsets.len(),
+                            expected,
+                            hdr.natoms
+                        ),
+                    });
+                }
+            } else {
+                system_atom_count = Some(hdr.natoms);
+            }
+            frame_offsets.push(pos);
+            pos = hdr.next_frame_offset;
+        }
+
+        if frame_offsets.is_empty() {
+            return Err(CompatError::EmptyContent);
+        }
+
+        Ok(Self {
+            reader,
+            frame_offsets,
+            atom_count: system_atom_count.unwrap_or(0),
+            title,
+        })
     }
 
-    let mut cursor = 0;
-    let mut frames = Vec::new();
-    let mut system_atom_count = None;
+    pub fn frame_offsets(&self) -> &[u64] {
+        &self.frame_offsets
+    }
 
-    while cursor < data.len() {
-        // 读取 Magic
-        if cursor + 4 > data.len() {
-            if frames.is_empty() {
-                return Err(CompatError::TruncatedData {
-                    format: "TRR",
-                    expected: "At least 4 bytes for TRR magic".to_string(),
-                    found: format!("{} bytes", data.len() - cursor),
-                });
-            }
-            break;
-        }
+    pub fn validate_topology(&self, topology_atom_count: usize) -> Result<(), CompatError> {
+        validate_trajectory_topology(self, topology_atom_count)
+    }
 
-        let magic = read_i32_be(data, &mut cursor);
-        if magic != TRR_MAGIC {
-            return Err(CompatError::InvalidFormat {
+    fn read_frame_internal(&mut self, index: usize) -> Result<TrajectoryFrame, CompatError> {
+        let offset = *self
+            .frame_offsets
+            .get(index)
+            .ok_or_else(|| CompatError::InvalidFormat {
                 format: "TRR",
-                line: frames.len() + 1,
+                line: index + 1,
                 message: format!(
-                    "Invalid TRR magic number: expected {}, got {}",
-                    TRR_MAGIC, magic
+                    "Frame index {index} out of bounds (total {})",
+                    self.frame_offsets.len()
                 ),
-            });
-        }
-
-        // 版本字符串
-        if cursor + 4 > data.len() {
-            return Err(CompatError::TruncatedData {
-                format: "TRR",
-                expected: "Version length header".to_string(),
-                found: "EOF".to_string(),
-            });
-        }
-        let ver_len = read_i32_be(data, &mut cursor) as usize;
-        let ver_padded = (ver_len + 3) & !3;
-        if cursor + ver_padded > data.len() {
-            return Err(CompatError::TruncatedData {
-                format: "TRR",
-                expected: format!("{} version string bytes", ver_padded),
-                found: format!("{} bytes", data.len() - cursor),
-            });
-        }
-        cursor += ver_padded;
-
-        // 头部字段
-        if cursor + 48 > data.len() {
-            return Err(CompatError::TruncatedData {
-                format: "TRR",
-                expected: "48 bytes TRR block sizes header".to_string(),
-                found: format!("{} bytes", data.len() - cursor),
-            });
-        }
-
-        let _ir_size = read_i32_be(data, &mut cursor);
-        let _e_size = read_i32_be(data, &mut cursor);
-        let box_size = read_i32_be(data, &mut cursor) as usize;
-        let vir_size = read_i32_be(data, &mut cursor) as usize;
-        let pres_size = read_i32_be(data, &mut cursor) as usize;
-        let _top_size = read_i32_be(data, &mut cursor);
-        let _sym_size = read_i32_be(data, &mut cursor);
-        let x_size = read_i32_be(data, &mut cursor) as usize;
-        let v_size = read_i32_be(data, &mut cursor) as usize;
-        let f_size = read_i32_be(data, &mut cursor) as usize;
-        let natoms = read_i32_be(data, &mut cursor) as usize;
-        let step = read_i32_be(data, &mut cursor);
-        let _nre = read_i32_be(data, &mut cursor);
-
-        if natoms == 0 {
-            return Err(CompatError::InvalidFormat {
-                format: "TRR",
-                line: frames.len() + 1,
-                message: "TRR frame specifies 0 atoms".to_string(),
-            });
-        }
-
-        if let Some(expected_natoms) = system_atom_count {
-            if natoms != expected_natoms {
-                return Err(CompatError::InvalidFormat {
+            })?;
+        let file_len =
+            self.reader
+                .seek(SeekFrom::End(0))
+                .map_err(|e| CompatError::InvalidFormat {
                     format: "TRR",
-                    line: frames.len() + 1,
-                    message: format!(
-                        "Inconsistent atom count in frame {}: expected {}, found {}",
-                        frames.len(),
-                        expected_natoms,
-                        natoms
-                    ),
-                });
-            }
-        } else {
-            system_atom_count = Some(natoms);
-        }
+                    line: index + 1,
+                    message: format!("Seek error: {e}"),
+                })?;
+        let hdr = parse_trr_header_at(&mut self.reader, offset, file_len, index)?;
+        self.reader
+            .seek(SeekFrom::Start(hdr.payload_offset))
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "TRR",
+                line: index + 1,
+                message: format!("Seek to TRR frame payload failed: {e}"),
+            })?;
 
-        let is_double = if box_size > 0 {
-            box_size == 72
-        } else if x_size > 0 {
-            x_size == natoms * 3 * 8
-        } else {
-            false
-        };
-
-        // 读取 time 与 lambda
-        let time_ps = if is_double {
-            if cursor + 16 > data.len() {
-                return Err(CompatError::TruncatedData {
-                    format: "TRR",
-                    expected: "16 bytes double time/lambda".to_string(),
-                    found: "EOF".to_string(),
-                });
-            }
-            let t = read_f64_be(data, &mut cursor);
-            let _lambda = read_f64_be(data, &mut cursor);
-            t
-        } else {
-            if cursor + 8 > data.len() {
-                return Err(CompatError::TruncatedData {
-                    format: "TRR",
-                    expected: "8 bytes float time/lambda".to_string(),
-                    found: "EOF".to_string(),
-                });
-            }
-            let t = read_f32_be(data, &mut cursor) as f64;
-            let _lambda = read_f32_be(data, &mut cursor);
-            t
-        };
-
-        // 读取 Box 矩阵 (3x3, nm -> Å)
+        // 1. Box 3x3 (nm -> Å, 支持正交与三斜)
         let mut unit_cell = None;
-        if box_size > 0 {
-            if cursor + box_size > data.len() {
-                return Err(CompatError::TruncatedData {
+        if hdr.box_size > 0 {
+            let mut m = [[0.0f64; 3]; 3];
+            for row in &mut m {
+                for cell_val in row.iter_mut() {
+                    *cell_val = if hdr.is_double {
+                        read_f64_be_stream(&mut self.reader)? * 10.0
+                    } else {
+                        read_f32_be_stream(&mut self.reader)? as f64 * 10.0
+                    };
+                }
+            }
+            unit_cell = unit_cell_from_lattice_angstrom(m);
+        }
+
+        // 2. Skip virial & pressure
+        let skip_vp = (hdr.vir_size + hdr.pres_size) as i64;
+        if skip_vp > 0 {
+            self.reader.seek(SeekFrom::Current(skip_vp)).map_err(|e| {
+                CompatError::InvalidFormat {
                     format: "TRR",
-                    expected: format!("{} box bytes", box_size),
-                    found: format!("{} bytes", data.len() - cursor),
-                });
-            }
-            let mut box_matrix = [0.0f64; 9];
-            for val in &mut box_matrix {
-                *val = if is_double {
-                    read_f64_be(data, &mut cursor) * 10.0
-                } else {
-                    read_f32_be(data, &mut cursor) as f64 * 10.0
-                };
-            }
-            // box_matrix: [v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z]
-            let a = box_matrix[0];
-            let b = box_matrix[4];
-            let c = box_matrix[8];
-            if a > 0.0 && b > 0.0 && c > 0.0 {
-                unit_cell = UnitCell::from_pdb_cryst1(a, b, c, 90.0, 90.0, 90.0);
-            }
+                    line: index + 1,
+                    message: format!("Failed to skip virial/pressure: {e}"),
+                }
+            })?;
         }
 
-        // 跳过 virial 与 pressure
-        if cursor + vir_size + pres_size > data.len() {
-            return Err(CompatError::TruncatedData {
-                format: "TRR",
-                expected: format!("Virial/Pressure blocks ({} bytes)", vir_size + pres_size),
-                found: "EOF".to_string(),
-            });
-        }
-        cursor += vir_size + pres_size;
-
-        // 读取坐标 (x_size)
-        if x_size == 0 {
-            return Err(CompatError::InvalidFormat {
-                format: "TRR",
-                line: frames.len() + 1,
-                message: "TRR frame contains no coordinates (x_size == 0)".to_string(),
-            });
-        }
-        if cursor + x_size > data.len() {
-            return Err(CompatError::TruncatedData {
-                format: "TRR",
-                expected: format!("Coordinates block ({} bytes)", x_size),
-                found: "EOF".to_string(),
-            });
-        }
-
-        let mut positions = Vec::with_capacity(natoms);
-        for _ in 0..natoms {
-            let (x, y, z) = if is_double {
+        // 3. Coordinates (nm -> Å)
+        let mut positions = Vec::with_capacity(hdr.natoms);
+        for _ in 0..hdr.natoms {
+            let (x, y, z) = if hdr.is_double {
                 (
-                    (read_f64_be(data, &mut cursor) * 10.0) as f32,
-                    (read_f64_be(data, &mut cursor) * 10.0) as f32,
-                    (read_f64_be(data, &mut cursor) * 10.0) as f32,
+                    (read_f64_be_stream(&mut self.reader)? * 10.0) as f32,
+                    (read_f64_be_stream(&mut self.reader)? * 10.0) as f32,
+                    (read_f64_be_stream(&mut self.reader)? * 10.0) as f32,
                 )
             } else {
                 (
-                    read_f32_be(data, &mut cursor) * 10.0,
-                    read_f32_be(data, &mut cursor) * 10.0,
-                    read_f32_be(data, &mut cursor) * 10.0,
+                    read_f32_be_stream(&mut self.reader)? * 10.0,
+                    read_f32_be_stream(&mut self.reader)? * 10.0,
+                    read_f32_be_stream(&mut self.reader)? * 10.0,
                 )
             };
             positions.push([x, y, z]);
         }
 
-        // 跳过速度与力
-        if cursor + v_size + f_size > data.len() {
+        Ok(TrajectoryFrame::new(
+            hdr.step,
+            hdr.time_ps,
+            positions,
+            unit_cell,
+        ))
+    }
+}
+
+impl<R: Read + Seek + Send> Trajectory for IndexedTrrReader<R> {
+    fn frame_count(&self) -> usize {
+        self.frame_offsets.len()
+    }
+
+    fn atom_count(&self) -> usize {
+        self.atom_count
+    }
+
+    fn frame(&mut self, index: usize) -> Result<TrajectoryFrame, TrajectoryError> {
+        if index >= self.frame_offsets.len() {
+            return Err(TrajectoryError::FrameOutOfBounds {
+                index,
+                total: self.frame_offsets.len(),
+            });
+        }
+        self.read_frame_internal(index)
+            .map_err(|e| TrajectoryError::Io(e.to_string()))
+    }
+
+    fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+fn parse_trr_header_at<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    file_len: u64,
+    frame_idx: usize,
+) -> Result<TrrFrameHeader, CompatError> {
+    if offset + 4 > file_len {
+        return Err(CompatError::TruncatedData {
+            format: "TRR",
+            expected: "At least 4 bytes for TRR magic".to_string(),
+            found: format!("{} bytes", file_len.saturating_sub(offset)),
+        });
+    }
+    reader
+        .seek(SeekFrom::Start(offset))
+        .map_err(|e| CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: format!("Failed to seek to offset {offset}: {e}"),
+        })?;
+
+    let magic = read_i32_be_stream(reader)?;
+    if magic != TRR_MAGIC {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: format!(
+                "Invalid TRR magic number: expected {TRR_MAGIC}, got {magic} (check endianness/corruption)"
+            ),
+        });
+    }
+
+    let mut cur = offset + 4;
+    if cur + 4 > file_len {
+        return Err(CompatError::TruncatedData {
+            format: "TRR",
+            expected: "Version length header".to_string(),
+            found: "EOF".to_string(),
+        });
+    }
+    let ver_slen = read_i32_be_stream(reader)?;
+    cur += 4;
+    if !(0..=4096).contains(&ver_slen) {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: format!("Invalid TRR version string length {ver_slen}"),
+        });
+    }
+
+    // 标准 GROMACS XDR TRR 写 slen = strlen + 1 后再由 xdr_string 写 strlen + 4字节对齐串；
+    // 若 ver_slen == 0 则无后续字符串（兼容简化单帧写入）
+    if ver_slen > 0 {
+        if cur + 4 > file_len {
             return Err(CompatError::TruncatedData {
                 format: "TRR",
-                expected: format!("Velocities/Forces blocks ({} bytes)", v_size + f_size),
+                expected: "TRR XDR version string".to_string(),
                 found: "EOF".to_string(),
             });
         }
-        cursor += v_size + f_size;
-
-        let frame = TrajectoryFrame::new(step, time_ps, positions, unit_cell);
-        frames.push(frame);
+        let next_word = read_i32_be_stream(reader)?;
+        let (str_bytes_padded, consumed_extra) =
+            if next_word == ver_slen - 1 || next_word == ver_slen {
+                (((next_word as usize) + 3) & !3, 4u64)
+            } else {
+                // 回退 4 字节，按单长度字段格式解析
+                reader
+                    .seek(SeekFrom::Start(cur))
+                    .map_err(|e| CompatError::InvalidFormat {
+                        format: "TRR",
+                        line: frame_idx + 1,
+                        message: format!("Seek rollback failed: {e}"),
+                    })?;
+                (((ver_slen as usize) + 3) & !3, 0u64)
+            };
+        cur += consumed_extra;
+        if cur + (str_bytes_padded as u64) > file_len {
+            return Err(CompatError::TruncatedData {
+                format: "TRR",
+                expected: format!("{str_bytes_padded} version string bytes"),
+                found: format!("{} bytes", file_len.saturating_sub(cur)),
+            });
+        }
+        reader
+            .seek(SeekFrom::Current(str_bytes_padded as i64))
+            .map_err(|e| CompatError::InvalidFormat {
+                format: "TRR",
+                line: frame_idx + 1,
+                message: format!("Failed to skip version string: {e}"),
+            })?;
+        cur += str_bytes_padded as u64;
     }
 
-    if frames.is_empty() {
+    // 13 * 4 = 52 bytes block size header
+    if cur + 52 > file_len {
+        return Err(CompatError::TruncatedData {
+            format: "TRR",
+            expected: "52 bytes TRR block sizes header".to_string(),
+            found: format!("{} bytes", file_len.saturating_sub(cur)),
+        });
+    }
+
+    let ir_size = read_nonneg_i32(reader, frame_idx + 1, "ir_size")?;
+    let e_size = read_nonneg_i32(reader, frame_idx + 1, "e_size")?;
+    let box_size = read_nonneg_i32(reader, frame_idx + 1, "box_size")?;
+    let vir_size = read_nonneg_i32(reader, frame_idx + 1, "vir_size")?;
+    let pres_size = read_nonneg_i32(reader, frame_idx + 1, "pres_size")?;
+    let top_size = read_nonneg_i32(reader, frame_idx + 1, "top_size")?;
+    let sym_size = read_nonneg_i32(reader, frame_idx + 1, "sym_size")?;
+    let x_size = read_nonneg_i32(reader, frame_idx + 1, "x_size")?;
+    let v_size = read_nonneg_i32(reader, frame_idx + 1, "v_size")?;
+    let f_size = read_nonneg_i32(reader, frame_idx + 1, "f_size")?;
+    let natoms = read_nonneg_i32(reader, frame_idx + 1, "natoms")?;
+    let step = read_i32_be_stream(reader)?;
+    let _nre = read_i32_be_stream(reader)?;
+    cur += 52;
+    let _ = (ir_size, e_size, top_size, sym_size);
+
+    if natoms == 0 {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: "TRR frame specifies 0 atoms".to_string(),
+        });
+    }
+    if x_size == 0 {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: "TRR frame contains no coordinates (x_size == 0)".to_string(),
+        });
+    }
+    if box_size != 0 && box_size != 36 && box_size != 72 {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: format!("Invalid TRR box_size {box_size} (expected 0, 36, or 72)"),
+        });
+    }
+
+    let is_double = if box_size > 0 {
+        box_size == 72
+    } else {
+        x_size == natoms.saturating_mul(24)
+    };
+    let expected_x_size = natoms
+        .checked_mul(if is_double { 24 } else { 12 })
+        .ok_or_else(|| CompatError::SecurityLimitExceeded("TRR x_size overflow".to_string()))?;
+    if x_size != expected_x_size {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_idx + 1,
+            message: format!(
+                "Bad TRR coordinate block length: expected {expected_x_size} bytes for {natoms} atoms, got {x_size}"
+            ),
+        });
+    }
+
+    // Time & lambda
+    let time_ps = if is_double {
+        if cur + 16 > file_len {
+            return Err(CompatError::TruncatedData {
+                format: "TRR",
+                expected: "16 bytes double time/lambda".to_string(),
+                found: "EOF".to_string(),
+            });
+        }
+        let t = read_f64_be_stream(reader)?;
+        let _lambda = read_f64_be_stream(reader)?;
+        cur += 16;
+        t
+    } else {
+        if cur + 8 > file_len {
+            return Err(CompatError::TruncatedData {
+                format: "TRR",
+                expected: "8 bytes float time/lambda".to_string(),
+                found: "EOF".to_string(),
+            });
+        }
+        let t = read_f32_be_stream(reader)? as f64;
+        let _lambda = read_f32_be_stream(reader)?;
+        cur += 8;
+        t
+    };
+
+    let payload_offset = cur;
+    let payload_len = (box_size as u64)
+        .checked_add(vir_size as u64)
+        .and_then(|s| s.checked_add(pres_size as u64))
+        .and_then(|s| s.checked_add(x_size as u64))
+        .and_then(|s| s.checked_add(v_size as u64))
+        .and_then(|s| s.checked_add(f_size as u64))
+        .ok_or_else(|| {
+            CompatError::SecurityLimitExceeded("TRR payload size overflow".to_string())
+        })?;
+    let next_frame_offset = payload_offset.checked_add(payload_len).ok_or_else(|| {
+        CompatError::SecurityLimitExceeded("TRR frame offset overflow".to_string())
+    })?;
+    if next_frame_offset > file_len {
+        return Err(CompatError::TruncatedData {
+            format: "TRR",
+            expected: format!("Frame payload ({payload_len} bytes)"),
+            found: format!(
+                "{} bytes before EOF",
+                file_len.saturating_sub(payload_offset)
+            ),
+        });
+    }
+
+    Ok(TrrFrameHeader {
+        box_size,
+        vir_size,
+        pres_size,
+        natoms,
+        step,
+        is_double,
+        time_ps,
+        payload_offset,
+        next_frame_offset,
+    })
+}
+
+fn read_nonneg_i32<R: Read>(
+    reader: &mut R,
+    frame_no: usize,
+    field: &str,
+) -> Result<usize, CompatError> {
+    let val = read_i32_be_stream(reader)?;
+    if val < 0 {
+        return Err(CompatError::InvalidFormat {
+            format: "TRR",
+            line: frame_no,
+            message: format!("Negative TRR block size {field}={val}"),
+        });
+    }
+    Ok(val as usize)
+}
+
+fn read_i32_be_stream<R: Read>(reader: &mut R) -> Result<i32, CompatError> {
+    let mut b = [0u8; 4];
+    reader
+        .read_exact(&mut b)
+        .map_err(|_| CompatError::TruncatedData {
+            format: "TRR",
+            expected: "4 bytes i32".to_string(),
+            found: "EOF".to_string(),
+        })?;
+    Ok(i32::from_be_bytes(b))
+}
+
+fn read_f32_be_stream<R: Read>(reader: &mut R) -> Result<f32, CompatError> {
+    let mut b = [0u8; 4];
+    reader
+        .read_exact(&mut b)
+        .map_err(|_| CompatError::TruncatedData {
+            format: "TRR",
+            expected: "4 bytes f32".to_string(),
+            found: "EOF".to_string(),
+        })?;
+    Ok(f32::from_be_bytes(b))
+}
+
+fn read_f64_be_stream<R: Read>(reader: &mut R) -> Result<f64, CompatError> {
+    let mut b = [0u8; 8];
+    reader
+        .read_exact(&mut b)
+        .map_err(|_| CompatError::TruncatedData {
+            format: "TRR",
+            expected: "8 bytes f64".to_string(),
+            found: "EOF".to_string(),
+        })?;
+    Ok(f64::from_be_bytes(b))
+}
+
+/// 解析 TRR 二进制流（F7-02 / P6-05 契约公开函数）
+pub fn read_trr(data: &[u8]) -> Result<TrrTrajectory, CompatError> {
+    if data.is_empty() {
         return Err(CompatError::EmptyContent);
     }
-
-    let atom_count = system_atom_count.unwrap_or(0);
-    Ok(TrrTrajectory::new(
+    let mut indexed = IndexedTrrReader::from_bytes(data.to_vec())?;
+    let nframes = indexed.frame_count();
+    let natoms = indexed.atom_count();
+    let offsets = indexed.frame_offsets().to_vec();
+    let mut frames = Vec::with_capacity(nframes);
+    for i in 0..nframes {
+        frames.push(indexed.read_frame_internal(i)?);
+    }
+    Ok(TrrTrajectory::with_offsets(
         frames,
-        atom_count,
+        natoms,
         "GROMACS TRR Trajectory".to_string(),
+        offsets,
     ))
-}
-
-fn read_i32_be(data: &[u8], cursor: &mut usize) -> i32 {
-    let bytes = [
-        data[*cursor],
-        data[*cursor + 1],
-        data[*cursor + 2],
-        data[*cursor + 3],
-    ];
-    *cursor += 4;
-    i32::from_be_bytes(bytes)
-}
-
-fn read_f32_be(data: &[u8], cursor: &mut usize) -> f32 {
-    let bytes = [
-        data[*cursor],
-        data[*cursor + 1],
-        data[*cursor + 2],
-        data[*cursor + 3],
-    ];
-    *cursor += 4;
-    f32::from_be_bytes(bytes)
-}
-
-fn read_f64_be(data: &[u8], cursor: &mut usize) -> f64 {
-    let bytes = [
-        data[*cursor],
-        data[*cursor + 1],
-        data[*cursor + 2],
-        data[*cursor + 3],
-        data[*cursor + 4],
-        data[*cursor + 5],
-        data[*cursor + 6],
-        data[*cursor + 7],
-    ];
-    *cursor += 8;
-    f64::from_be_bytes(bytes)
 }
 
 /// 构造标准的 GROMACS 单精度 TRR 帧二进制流（辅助函数 / Golden 测试）
@@ -333,8 +635,11 @@ pub fn write_trr_frame(
     // Magic (1993)
     out.extend_from_slice(&TRR_MAGIC.to_be_bytes());
 
-    // Version length = 0
-    out.extend_from_slice(&0i32.to_be_bytes());
+    // Standard GROMACS XDR version string: slen=13, xdr_string len=12, "GMX_trn_file"
+    let ver = b"GMX_trn_file";
+    out.extend_from_slice(&((ver.len() + 1) as i32).to_be_bytes());
+    out.extend_from_slice(&(ver.len() as i32).to_be_bytes());
+    out.extend_from_slice(ver);
 
     let box_size = if box_nm.is_some() { 36i32 } else { 0i32 };
     let x_size = natoms * 3 * 4;
