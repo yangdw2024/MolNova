@@ -1,0 +1,7 @@
+
+running 2 tests
+test panels::timeline::p5_04_tests::verify_p5_04_100m_slow_frame_cancel_nonblocking_and_zero_frame_boundaries ... ok
+test panels::timeline::p5_04_tests::verify_p5_04_rapid_scrub_latest_only_loop_bounds_and_project_persistence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.87s
+

@@ -1,0 +1,22 @@
+{
+  "task_id": "P5-04",
+  "test_selector": "verify_p5_04",
+  "code_commit": "56881e5ca58f65a9f3341f27d26e4c72756767f1",
+  "checks": [
+    {
+      "name": "verify_p5_04 Timeline play/pause/seek/loop/speed/fps, rapid scrub latest-only, project persistence, cancel non-blocking",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 1280x720 composite GUI timeline + 3D render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}
