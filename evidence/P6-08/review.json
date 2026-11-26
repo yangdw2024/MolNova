@@ -1,0 +1,22 @@
+{
+    "task_id":  "P6-08",
+    "test_selector":  "verify_p6_08",
+    "code_commit":  "f219e73c3dcdcab57b192b6a5bcbf0f0bd676e10",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "MRC LE/BE + MAPC/MAPR/MAPS axis permutations + NaN/Inf resilience + DelPhi PHI LE/BE \u0026 unknown variant rejection + XSF/AXSF",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real GPU offscreen render of XSF crystal structure",
+                       "passed":  true
+                   }
+               ]
+}
