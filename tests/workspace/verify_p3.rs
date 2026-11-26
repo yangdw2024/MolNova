@@ -1374,3 +1374,110 @@ fn verify_p3_09_soft_delete_requires_confirmation_is_undoable_and_export_only() 
     assert!(restored.is_soft_deleted(AtomId(1)));
     assert!(restored.is_soft_deleted(AtomId(4)));
 }
+
+// ============================================================================
+// P3-10 · 状态栏、进度和诊断通知
+// ============================================================================
+
+#[test]
+fn verify_p3_10_status_alerts_proxy_view_progress_and_privacy_redaction() {
+    use molnova_app::diagnostics::Diagnostics;
+    use molnova_app::panels::diagnostics::DeviceDiagnosticsPanel;
+    use molnova_app::panels::status::{
+        LoadProgress, LoadStage, StatusAlertKind, StatusBarPanel, StatusSnapshot,
+    };
+
+    // 1. 正例：Loading 阶段百分比估算（含字节数、阶段与原子数）
+    let prog = LoadProgress {
+        stage: LoadStage::ParsingRecords,
+        bytes_read: 64 * 1024 * 1024,
+        total_bytes: 128 * 1024 * 1024,
+        loaded_atoms: 250_000,
+    };
+    assert!((prog.percent() - 50.0).abs() < 1e-3);
+    let summary = prog.summary();
+    assert!(summary.contains("Parsing"));
+    assert!(summary.contains("50.0%"));
+    assert!(summary.contains("MiB"));
+    assert!(summary.contains("250000 atoms"));
+
+    // 边界：total_bytes == 0 时不除零
+    let zero_prog = LoadProgress {
+        stage: LoadStage::Opening,
+        bytes_read: 0,
+        total_bytes: 0,
+        loaded_atoms: 0,
+    };
+    assert_eq!(zero_prog.percent(), 0.0);
+
+    // 2. 反例与边界告警：无显卡 / 内存不足 / 无键 / 代理视图 LOD 全部明确提示
+    let alerts = StatusSnapshot::collect_alerts(false, 128 * 1024 * 1024, 500_000, 0, true);
+    let kinds: Vec<StatusAlertKind> = alerts.iter().map(|a| a.kind).collect();
+    assert!(kinds.contains(&StatusAlertKind::NoGpu));
+    assert!(kinds.contains(&StatusAlertKind::LowMemory));
+    assert!(kinds.contains(&StatusAlertKind::NoBonds));
+    assert!(kinds.contains(&StatusAlertKind::ProxyViewLod));
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a.kind == StatusAlertKind::ProxyViewLod && a.message.contains("代理视图")),
+        "Performance alert must explicitly disclose proxy view instead of pretending full atoms"
+    );
+
+    // 3. 诊断导出包含版本、adapter、异常上下文，并严格脱敏含本地用户名的绝对路径
+    let mut diag = Diagnostics::new();
+    diag.error(
+        "Failed to open C:\\Users\\SecretScientist\\Desktop\\private_drug.pdb",
+        Some("Path /home/bob/secret/ligand.gro unreadable".to_string()),
+    );
+    let out_path = std::env::temp_dir().join("molnova_p3_10_diag_bundle.json");
+    let _ = std::fs::remove_file(&out_path);
+    let bundle = DeviceDiagnosticsPanel::export_diagnostic_bundle("4.0.0", None, &diag, &out_path)
+        .expect("export diagnostic bundle");
+
+    assert_eq!(bundle["app_version"], "4.0.0");
+    assert!(bundle.get("adapter").is_some());
+    assert_eq!(bundle["error_count"], 1);
+    let dumped = std::fs::read_to_string(&out_path).expect("read diagnostic bundle");
+    assert!(
+        !dumped.contains("SecretScientist"),
+        "Diagnostics must redact local Windows username path"
+    );
+    assert!(
+        !dumped.contains("/home/bob"),
+        "Diagnostics must redact local Linux username path"
+    );
+    assert!(dumped.contains("private_drug.pdb"));
+    let _ = std::fs::remove_file(&out_path);
+
+    // 4. 加载中窗体与状态栏仍可无阻塞响应 UI 操作
+    let ctx = egui::Context::default();
+    let mut bar = StatusBarPanel::new();
+    let snap = StatusSnapshot {
+        atoms: 321_554,
+        visible: 100_000,
+        selected: 42,
+        bonds: 0,
+        frame_time_ms: 4.2,
+        backend: "Vulkan".to_string(),
+        load_progress: Some(prog),
+        lod_mode: "Proxy View (Points)".to_string(),
+        alerts,
+    };
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        bar.ui(ui, &snap);
+    });
+    out.textures_delta.clear();
+    assert_eq!(bar.last_snapshot.as_ref().unwrap().atoms, 321_554);
+
+    // 在 Loading 状态下分发命令（例如 ResetView / ToggleLocale）仍即时响应
+    let mut app = AppState::new();
+    app.load_status = LoadStatus::Loading {
+        loaded_atoms: 10_000,
+        path: PathBuf::from("big.pdb"),
+    };
+    assert_eq!(app.lifecycle_state(), AppStateKind::Loading);
+    assert!(app.dispatch(Command::ResetView).applied);
+    assert!(app.dispatch(Command::CancelLoad).applied);
+    assert_eq!(app.lifecycle_state(), AppStateKind::NoFile);
+}

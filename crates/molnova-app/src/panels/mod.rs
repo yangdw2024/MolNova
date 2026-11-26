@@ -7,6 +7,7 @@ pub mod measurement;
 pub mod osc;
 pub mod rendering;
 pub mod selection;
+pub mod status;
 pub mod structure;
 pub mod timeline;
 pub mod volume;
@@ -18,6 +19,9 @@ pub use measurement::{MeasureKind, MeasurementPanel, MeasurementRecord};
 pub use osc::{OscPanel, OscPanelState};
 pub use rendering::{ColorScheme, RenderPanel};
 pub use selection::SelectionPanel;
+pub use status::{
+    LoadProgress, LoadStage, StatusAlert, StatusAlertKind, StatusBarPanel, StatusSnapshot,
+};
 pub use structure::{StructureTree, TreeRow};
 pub use timeline::{TimelineAction, TimelinePanel};
 pub use volume::VolumePanel;

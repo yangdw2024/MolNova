@@ -155,4 +155,71 @@ impl DeviceDiagnosticsPanel {
         }
         std::fs::write(path, report.to_json())
     }
+
+    /// 导出完整诊断上下文包（含应用版本、GPU adapter 信息、脱敏后的异常与警告上下文，P3-10 契约）
+    pub fn export_diagnostic_bundle(
+        app_version: &str,
+        report: Option<&DeviceReport>,
+        diag: &Diagnostics,
+        path: &Path,
+    ) -> std::io::Result<serde_json::Value> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let errors: Vec<serde_json::Value> = diag
+            .errors
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "level": e.level.to_string(),
+                    "message": crate::panels::status::StatusSnapshot::redact_error_message(&e.message),
+                    "context": e.context.as_deref().map(crate::panels::status::StatusSnapshot::redact_error_message),
+                    "timestamp": e.timestamp,
+                })
+            })
+            .collect();
+        let warnings: Vec<serde_json::Value> = diag
+            .warnings
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "level": w.level.to_string(),
+                    "message": crate::panels::status::StatusSnapshot::redact_error_message(&w.message),
+                    "context": w.context.as_deref().map(crate::panels::status::StatusSnapshot::redact_error_message),
+                    "timestamp": w.timestamp,
+                })
+            })
+            .collect();
+        let adapter_json = match report {
+            Some(r) => serde_json::json!({
+                "adapter_name": r.adapter_name,
+                "backend": r.backend,
+                "device_type": r.device_type,
+                "driver": r.driver,
+                "driver_info": r.driver_info,
+                "gpu_tier": format!("{:?}", r.gpu_tier),
+                "limits_summary": r.limits_summary,
+            }),
+            None => serde_json::json!({
+                "adapter_name": "NONE",
+                "backend": "Unavailable",
+                "status": "NO_GPU_ADAPTER"
+            }),
+        };
+        let bundle = serde_json::json!({
+            "app_version": app_version,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "adapter": adapter_json,
+            "error_count": errors.len(),
+            "warning_count": warnings.len(),
+            "errors": errors,
+            "warnings": warnings,
+        });
+        let text = serde_json::to_string_pretty(&bundle).unwrap_or_default();
+        std::fs::write(path, text)?;
+        Ok(bundle)
+    }
 }
