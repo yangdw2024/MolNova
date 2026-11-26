@@ -26,8 +26,10 @@ pub use capture::{
     validate_export_dimensions,
 };
 pub use cartoon::{
-    CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
-    CartoonVertex, build_cartoon_mesh, draw_cartoon,
+    CartoonBackboneNode, CartoonLod, CartoonMesh, CartoonPipeline, CartoonPoint, CartoonRoiBounds,
+    CartoonSegment, CartoonStructureType, CartoonVertex, DEFAULT_MAX_CA_GAP_ANGSTROM,
+    LARGE_SCENE_CARTOON_ROI_ATOM_LIMIT, build_cartoon_mesh, build_cartoon_mesh_for_scene,
+    build_cartoon_mesh_lod, build_trace_mesh, draw_cartoon, segment_backbone_nodes,
 };
 pub use colors::{
     AtomStyle, AtomStyleMap, ColorScheme, FALLBACK_CHAIN_COLOR, FALLBACK_RESIDUE_COLOR,
