@@ -1,0 +1,6 @@
+
+running 1 test
+test vasp::verify_p6_04_tests::verify_p6_04_vasp_poscar_nonorthogonal_direct_scale_and_vasp4_boundary ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.64s
+
