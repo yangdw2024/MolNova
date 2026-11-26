@@ -1,0 +1,22 @@
+{
+  "task_id": "P5-02",
+  "test_selector": "verify_p5_02",
+  "code_commit": "1145423dd304ce283e74d320bb5e462cdb19e636",
+  "checks": [
+    {
+      "name": "verify_p5_02 pure-Rust XTC compressed bitstream decoder vs MDAnalysis libxdrfile oracle, 0/9/10/11 boundaries, and corrupt guards",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 decoded compressed XTC frame render",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

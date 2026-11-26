@@ -1,0 +1,7 @@
+
+running 2 tests
+test xtc::p5_02_tests::verify_p5_02_truncated_and_corrupt_bitstream_never_panic ... ok
+test xtc::p5_02_tests::verify_p5_02_compressed_and_uncompressed_boundaries_0_9_10_11_vs_independent_oracle ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.66s
+
