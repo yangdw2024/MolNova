@@ -1,0 +1,6 @@
+
+running 1 test
+test panels::osc::verify_p5_10_tests::verify_p5_13_xvg_parsing_multi_series_excel_csv_and_mixed_column_rejection ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.82s
+
