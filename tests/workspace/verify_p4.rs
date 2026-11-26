@@ -1,5 +1,8 @@
 //! Phase P4 独立验收测试套件（通过 `verify_p4_XX` 测试名前缀独立门控）
 
+#[path = "../integration/tile_quantization.rs"]
+mod tile_quantization;
+
 use molnova_core::atom::{ElementIndex, PositionAngstrom};
 use molnova_core::molecule::Molecule;
 use molnova_core::storage::format::{
