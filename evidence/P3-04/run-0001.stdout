@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p3_04_mouse_orbit_pan_zoom_space_hand_and_shift_right_pan ... ok
+test verify_p3_04_rapid_r_p_toggle_no_false_box_select_and_focus_isolation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
