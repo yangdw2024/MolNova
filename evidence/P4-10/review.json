@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-10",
+  "test_selector": "verify_p4_10",
+  "code_commit": "e938e6e6b1543f5dbef718b2b9ce4507b80b4f75",
+  "checks": [
+    {
+      "name": "verify_p4_10 streaming generator 0/1/65536/65537/100M oracle, chunk CRC32 replay, and BLOCKED_DISK guard",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
