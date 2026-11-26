@@ -1,0 +1,7 @@
+
+running 2 tests
+test input::verify_p5_09_tests::verify_p5_09_focus_mouse_capture_and_ctrl_text_suppression ... ok
+test input::verify_p5_09_tests::verify_p5_09_freefly_orbit_seamless_switch_speed_scale_and_no_nan ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.54s
+
