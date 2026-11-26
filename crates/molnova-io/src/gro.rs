@@ -48,7 +48,7 @@ pub fn parse_gro_title_metadata(title: &str) -> (Option<f64>, Option<i32>) {
     let mut step = None;
 
     let tokens: Vec<&str> = title
-        .split([' ', '\t', ','])
+        .split([' ', '\t', ',', '\r', '\n'])
         .filter(|s| !s.is_empty())
         .collect();
     let mut i = 0usize;
