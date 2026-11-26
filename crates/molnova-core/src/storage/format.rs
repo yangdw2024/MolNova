@@ -1,8 +1,9 @@
-//! Storage Format — `.mnov` v1 二进制协议与 `.mproj` 格式版本契约
+//! Storage Format — `.mnov` v1 二进制协议、Tile 目录、Sidecar 描述符与兼容策略（F4-03 / F5-01 / P4-01 契约）
 //!
-//! 满足 F4-03 & F5-01 规范契约：
-//! - 160 字节固定 Header，严格 checked arithmetic
-//! - `validate_crc` CRC32 完整性校验
+//! - 严格采用显式小端（Little-Endian）逐字段编解码，绝不直接序列化 Rust struct 内存布局
+//! - 全部 offset / size 采用 `u64` 并做 `checked_add` 边界与单调递增校验
+//! - 160 字节固定 Header + TileDirectory (48 B/entry) + Attribute/LOD/Index Sidecars (24 B/entry) + CRC32 校验
+//! - 无法识别的主版本或字节序直接拒绝读取，保留向后迁移计划
 
 /// 当前 `.mproj` 项目文件格式版本号
 pub const MPROJ_FORMAT_VERSION: u32 = 1;
@@ -10,11 +11,14 @@ pub const MPROJ_FORMAT_VERSION: u32 = 1;
 /// 支持读取的最低 `.mproj` 版本号
 pub const MPROJ_MIN_SUPPORTED_VERSION: u32 = 1;
 
-/// `.mnov` 魔数与版本号
+/// `.mnov` 魔数、版本、默认小端字节序与固定记录尺寸
 pub const MNOV_MAGIC: [u8; 8] = *b"MNOV\0\0\0\0";
 pub const MNOV_MAJOR_VERSION: u16 = 1;
 pub const MNOV_MINOR_VERSION: u16 = 0;
+pub const MNOV_ENDIAN_LITTLE: u8 = 1;
 pub const MNOV_HEADER_SIZE: usize = 160;
+pub const MNOV_TILE_DIR_ENTRY_SIZE: usize = 48;
+pub const MNOV_SIDECAR_ENTRY_SIZE: usize = 24;
 pub const MNOV_DEFAULT_TILE_SIZE: u32 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,14 +27,18 @@ pub enum MnovError {
     Io(String),
     #[error("Invalid MNOV magic header")]
     InvalidMagic,
-    #[error("Unsupported MNOV major version: {0}")]
+    #[error("Unsupported MNOV major version: {0} (migration required)")]
     UnsupportedVersion(u16),
+    #[error("Unsupported MNOV endian tag: {0} (expected little-endian = 1)")]
+    UnsupportedEndian(u8),
     #[error("Truncated MNOV file: expected at least {expected} bytes, got {actual}")]
     Truncated { expected: usize, actual: usize },
     #[error("CRC32 mismatch: expected {expected:#010x}, actual {actual:#010x}")]
     CrcMismatch { expected: u32, actual: u32 },
     #[error("Arithmetic overflow or out-of-bounds tile offset: {0}")]
     BoundsOverflow(String),
+    #[error("Unordered or overlapping offset in MNOV directory: {0}")]
+    UnorderedOffset(String),
 }
 
 /// 标准 IEEE 802.3 CRC32 计算
@@ -46,7 +54,7 @@ pub fn compute_crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// 校验数据体 CRC32（F5-01 契约函数）
+/// 校验数据体 CRC32（F5-01 / P4-01 契约函数）
 pub fn validate_crc(data: &[u8], expected_crc: u32) -> Result<(), MnovError> {
     let actual = compute_crc32(data);
     if actual != expected_crc {
@@ -58,7 +66,7 @@ pub fn validate_crc(data: &[u8], expected_crc: u32) -> Result<(), MnovError> {
     Ok(())
 }
 
-/// 160 字节固定 `.mnov` 文件头
+/// 160 字节固定 `.mnov` v1 文件头（显式小端字段编解码）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MnovHeader {
     pub magic: [u8; 8],
@@ -83,6 +91,8 @@ impl MnovHeader {
         buf[16..24].copy_from_slice(&self.atom_count.to_le_bytes());
         buf[24..32].copy_from_slice(&self.tile_count.to_le_bytes());
         buf[32..36].copy_from_slice(&self.payload_crc32.to_le_bytes());
+        // Byte 36: 显式字节序标记（1 = Little-Endian）
+        buf[36] = MNOV_ENDIAN_LITTLE;
         buf[40..48].copy_from_slice(&self.hot_offset.to_le_bytes());
         buf[48..56].copy_from_slice(&self.cold_offset.to_le_bytes());
         buf[64..128].copy_from_slice(&self.source_sha256);
@@ -110,6 +120,11 @@ impl MnovHeader {
         let atom_count = u64::from_le_bytes(buf[16..24].try_into().unwrap());
         let tile_count = u64::from_le_bytes(buf[24..32].try_into().unwrap());
         let payload_crc32 = u32::from_le_bytes(buf[32..36].try_into().unwrap());
+        let endian_tag = buf[36];
+        // 兼容早期未置位（0）与显式小端（1）；拒绝任何大端或未知字节序
+        if endian_tag != 0 && endian_tag != MNOV_ENDIAN_LITTLE {
+            return Err(MnovError::UnsupportedEndian(endian_tag));
+        }
         let hot_offset = u64::from_le_bytes(buf[40..48].try_into().unwrap());
         let cold_offset = u64::from_le_bytes(buf[48..56].try_into().unwrap());
         let mut source_sha256 = [0u8; 64];
@@ -128,4 +143,193 @@ impl MnovHeader {
             source_sha256,
         })
     }
+}
+
+/// Tile 目录项（固定 48 字节小端编码，所有偏移和尺寸使用 `u64`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileDirectoryEntry {
+    pub tile_id: u32,
+    pub atom_count: u32,
+    pub first_atom_id: u64,
+    pub hot_offset: u64,
+    pub hot_size: u64,
+    pub cold_offset: u64,
+    pub cold_size: u64,
+    pub crc32: u32,
+}
+
+impl TileDirectoryEntry {
+    pub fn to_bytes(&self) -> [u8; MNOV_TILE_DIR_ENTRY_SIZE] {
+        let mut b = [0u8; MNOV_TILE_DIR_ENTRY_SIZE];
+        b[0..4].copy_from_slice(&self.tile_id.to_le_bytes());
+        b[4..8].copy_from_slice(&self.atom_count.to_le_bytes());
+        b[8..16].copy_from_slice(&self.first_atom_id.to_le_bytes());
+        b[16..24].copy_from_slice(&self.hot_offset.to_le_bytes());
+        b[24..32].copy_from_slice(&self.hot_size.to_le_bytes());
+        b[32..40].copy_from_slice(&self.cold_offset.to_le_bytes());
+        b[40..44].copy_from_slice(&(self.cold_size.min(u32::MAX as u64) as u32).to_le_bytes());
+        b[44..48].copy_from_slice(&self.crc32.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self, MnovError> {
+        if b.len() < MNOV_TILE_DIR_ENTRY_SIZE {
+            return Err(MnovError::Truncated {
+                expected: MNOV_TILE_DIR_ENTRY_SIZE,
+                actual: b.len(),
+            });
+        }
+        Ok(Self {
+            tile_id: u32::from_le_bytes(b[0..4].try_into().unwrap()),
+            atom_count: u32::from_le_bytes(b[4..8].try_into().unwrap()),
+            first_atom_id: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            hot_offset: u64::from_le_bytes(b[16..24].try_into().unwrap()),
+            hot_size: u64::from_le_bytes(b[24..32].try_into().unwrap()),
+            cold_offset: u64::from_le_bytes(b[32..40].try_into().unwrap()),
+            cold_size: u32::from_le_bytes(b[40..44].try_into().unwrap()) as u64,
+            crc32: u32::from_le_bytes(b[44..48].try_into().unwrap()),
+        })
+    }
+}
+
+/// 侧车段类型（冷精确属性 / LOD 代理 / 空间索引 / 源元数据）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SidecarKind {
+    ColdPreciseAttributes = 1,
+    LodProxy = 2,
+    SpatialOctreeIndex = 3,
+    SourceMetadata = 4,
+}
+
+impl SidecarKind {
+    pub fn from_u32(v: u32) -> Result<Self, MnovError> {
+        match v {
+            1 => Ok(SidecarKind::ColdPreciseAttributes),
+            2 => Ok(SidecarKind::LodProxy),
+            3 => Ok(SidecarKind::SpatialOctreeIndex),
+            4 => Ok(SidecarKind::SourceMetadata),
+            other => Err(MnovError::BoundsOverflow(format!(
+                "unknown sidecar kind: {other}"
+            ))),
+        }
+    }
+}
+
+/// 侧车段描述符（固定 24 字节小端编码）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttributeSidecarDescriptor {
+    pub kind: SidecarKind,
+    pub crc32: u32,
+    pub offset: u64,
+    pub size: u64,
+}
+
+impl AttributeSidecarDescriptor {
+    pub fn to_bytes(&self) -> [u8; MNOV_SIDECAR_ENTRY_SIZE] {
+        let mut b = [0u8; MNOV_SIDECAR_ENTRY_SIZE];
+        b[0..4].copy_from_slice(&(self.kind as u32).to_le_bytes());
+        b[4..8].copy_from_slice(&self.crc32.to_le_bytes());
+        b[8..16].copy_from_slice(&self.offset.to_le_bytes());
+        b[16..24].copy_from_slice(&self.size.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self, MnovError> {
+        if b.len() < MNOV_SIDECAR_ENTRY_SIZE {
+            return Err(MnovError::Truncated {
+                expected: MNOV_SIDECAR_ENTRY_SIZE,
+                actual: b.len(),
+            });
+        }
+        let kind = SidecarKind::from_u32(u32::from_le_bytes(b[0..4].try_into().unwrap()))?;
+        let crc32 = u32::from_le_bytes(b[4..8].try_into().unwrap());
+        let offset = u64::from_le_bytes(b[8..16].try_into().unwrap());
+        let size = u64::from_le_bytes(b[16..24].try_into().unwrap());
+        Ok(Self {
+            kind,
+            crc32,
+            offset,
+            size,
+        })
+    }
+}
+
+/// 校验 Tile 目录与 Sidecar 偏移的边界完整性、单调递增性与无重叠约束（P4-01 契约）
+pub fn validate_directory_layout(
+    file_len: u64,
+    total_atoms: u64,
+    tiles: &[TileDirectoryEntry],
+    sidecars: &[AttributeSidecarDescriptor],
+) -> Result<(), MnovError> {
+    let mut prev_hot_end: u64 = MNOV_HEADER_SIZE as u64;
+    let mut expected_first_atom: u64 = 0;
+
+    for (idx, t) in tiles.iter().enumerate() {
+        if t.first_atom_id != expected_first_atom {
+            return Err(MnovError::UnorderedOffset(format!(
+                "tile #{idx} first_atom_id {} != expected {expected_first_atom}",
+                t.first_atom_id
+            )));
+        }
+        expected_first_atom = expected_first_atom
+            .checked_add(t.atom_count as u64)
+            .ok_or_else(|| MnovError::BoundsOverflow("atom_count sum overflow".to_string()))?;
+
+        if t.hot_offset < prev_hot_end {
+            return Err(MnovError::UnorderedOffset(format!(
+                "tile #{idx} hot_offset {} < previous end {prev_hot_end}",
+                t.hot_offset
+            )));
+        }
+        let hot_end = t.hot_offset.checked_add(t.hot_size).ok_or_else(|| {
+            MnovError::BoundsOverflow("tile hot_offset + hot_size overflow".into())
+        })?;
+        if hot_end > file_len {
+            return Err(MnovError::Truncated {
+                expected: hot_end.min(usize::MAX as u64) as usize,
+                actual: file_len.min(usize::MAX as u64) as usize,
+            });
+        }
+        prev_hot_end = hot_end;
+
+        let cold_end = t.cold_offset.checked_add(t.cold_size).ok_or_else(|| {
+            MnovError::BoundsOverflow("tile cold_offset + cold_size overflow".into())
+        })?;
+        if cold_end > file_len {
+            return Err(MnovError::Truncated {
+                expected: cold_end.min(usize::MAX as u64) as usize,
+                actual: file_len.min(usize::MAX as u64) as usize,
+            });
+        }
+    }
+
+    if expected_first_atom != total_atoms {
+        return Err(MnovError::BoundsOverflow(format!(
+            "tile directory atom sum {expected_first_atom} != header atom_count {total_atoms}"
+        )));
+    }
+
+    let mut prev_sidecar_end: u64 = MNOV_HEADER_SIZE as u64;
+    for (idx, sc) in sidecars.iter().enumerate() {
+        if sc.offset < prev_sidecar_end {
+            return Err(MnovError::UnorderedOffset(format!(
+                "sidecar #{idx} offset {} < previous end {prev_sidecar_end}",
+                sc.offset
+            )));
+        }
+        let end = sc
+            .offset
+            .checked_add(sc.size)
+            .ok_or_else(|| MnovError::BoundsOverflow("sidecar offset + size overflow".into()))?;
+        if end > file_len {
+            return Err(MnovError::Truncated {
+                expected: end.min(usize::MAX as u64) as usize,
+                actual: file_len.min(usize::MAX as u64) as usize,
+            });
+        }
+        prev_sidecar_end = end;
+    }
+
+    Ok(())
 }

@@ -10,3 +10,7 @@ serde.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
 tracing.workspace = true
+
+[[test]]
+name = "verify_p4"
+path = "../../tests/workspace/verify_p4.rs"
