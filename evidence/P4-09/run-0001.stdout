@@ -1,0 +1,7 @@
+
+running 2 tests
+test upload::p4_09_tests::verify_p4_09_device_lost_rebuild_from_disk_and_negative_binding_limit_guards ... ok
+test upload::p4_09_tests::verify_p4_09_256mib_limit_100_camera_moves_bounded_vram_and_frame_upload_budget ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 1.49s
+

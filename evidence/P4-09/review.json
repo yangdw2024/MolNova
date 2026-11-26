@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-09",
+  "test_selector": "verify_p4_09",
+  "code_commit": "91314c92f301397480bb56f2746dbfdfbf7fee8a",
+  "checks": [
+    {
+      "name": "verify_p4_09 GpuTileCache ensure_visible/evict, 256MiB binding guard, 100 camera moves bounded VRAM, device-lost rebuild",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
