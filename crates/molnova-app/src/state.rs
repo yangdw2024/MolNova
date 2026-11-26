@@ -517,6 +517,24 @@ impl AppState {
                     ("ToggleSsao", false, format!("ssao unchanged ({enabled})"))
                 }
             }
+            Command::TimelinePlay => ("TimelinePlay", true, "timeline playing".to_string()),
+            Command::TimelinePause => ("TimelinePause", true, "timeline paused".to_string()),
+            Command::TimelineSeek(idx) => {
+                ("TimelineSeek", true, format!("timeline seek frame {idx}"))
+            }
+            Command::TimelineSetLoop(lp) => {
+                ("TimelineSetLoop", true, format!("timeline loop={lp}"))
+            }
+            Command::TimelineSetSpeed(spd) => (
+                "TimelineSetSpeed",
+                true,
+                format!("timeline speed={spd:.2}x"),
+            ),
+            Command::TimelineCancelPending => (
+                "TimelineCancelPending",
+                true,
+                "cancelled pending timeline frame load".to_string(),
+            ),
             Command::Undo => {
                 let ok = self.undo_action();
                 (
@@ -686,6 +704,9 @@ impl AppState {
                 }
                 TimelineAction::SpeedChanged(s) => traj.set_speed(s),
                 TimelineAction::LoopChanged(l) => traj.set_loop(l),
+                TimelineAction::CancelPendingLoad => {
+                    self.timeline_panel.loading_in_flight = false;
+                }
             }
             self.timeline_panel.sync_from_cache(traj);
             self.apply_trajectory_frame();

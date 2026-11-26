@@ -53,6 +53,13 @@ pub enum Command {
     /// 取消待确认的软删除对话框
     CancelPendingDelete,
     ToggleSsao(bool),
+    /// P5-04 时间轴播放/暂停/跳转/循环/速率/取消命令
+    TimelinePlay,
+    TimelinePause,
+    TimelineSeek(usize),
+    TimelineSetLoop(bool),
+    TimelineSetSpeed(f32),
+    TimelineCancelPending,
     Undo,
     Redo,
 }
