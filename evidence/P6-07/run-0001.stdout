@@ -1,0 +1,6 @@
+
+running 1 test
+test dx::verify_p6_07_tests::verify_p6_07_cube_dx_sampling_units_negative_step_and_disk_streaming ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.62s
+

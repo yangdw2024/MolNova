@@ -1,0 +1,22 @@
+{
+    "task_id":  "P6-07",
+    "test_selector":  "verify_p6_07",
+    "code_commit":  "484837d5829e0297d7b13d5afc10878e39d2e8ba",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "VolumeGrid{origin,basis,dims,value_source} + explicit Bohr/Angstrom CUBE/DX + negative step + disk-backed streaming",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real GPU offscreen render of CUBE molecule \u0026 2x2x2 negative-step grid",
+                       "passed":  true
+                   }
+               ]
+}
