@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p2_10_consistent_selection_hidden_and_large_system_lod ... ok
+test verify_p2_10_distinct_elements_and_fallback_palettes ... ok
+test verify_p2_10_four_representation_switch_no_state_leak_gpu ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+

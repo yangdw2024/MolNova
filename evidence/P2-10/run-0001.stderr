@@ -1,0 +1,3 @@
+   Compiling molnova-app v4.0.0 (E:\YDW\Trae_VMD\work\MolNova\crates\molnova-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.97s
+     Running ..\..\tests\workspace\verify_p2_10.rs (target\debug\deps\verify_p2_10-7662bc6e9fb0054f.exe)
