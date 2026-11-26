@@ -1,0 +1,43 @@
+{
+  "poses": [
+    {
+      "name": "front_default",
+      "eye": [0.0, 0.0, 12.0],
+      "target": [0.0, 0.0, 0.0],
+      "up": [0.0, 1.0, 0.0],
+      "fov_y_deg": 45.0,
+      "representation": "ballstick",
+      "color_scheme": "element",
+      "hidden_atom_indices": [],
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "min_non_bg_pixels": 16
+    },
+    {
+      "name": "side_vdw_chain",
+      "eye": [12.0, 0.0, 0.0],
+      "target": [0.0, 0.0, 0.0],
+      "up": [0.0, 1.0, 0.0],
+      "fov_y_deg": 45.0,
+      "representation": "vdw",
+      "color_scheme": "chain",
+      "hidden_atom_indices": [],
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "min_non_bg_pixels": 16
+    },
+    {
+      "name": "top_boundary_hidden_residue",
+      "eye": [0.0, 12.0, 0.001],
+      "target": [0.0, 0.0, 0.0],
+      "up": [0.0, 0.0, -1.0],
+      "fov_y_deg": 50.0,
+      "representation": "points",
+      "color_scheme": "residue",
+      "hidden_atom_indices": [0],
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "min_non_bg_pixels": 8
+    }
+  ]
+}

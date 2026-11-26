@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "task_id": "P2-11",
+  "fixture": "tests/fixtures/minimal.pdb",
+  "resolution": [320, 240],
+  "references": [
+    {
+      "id": "front_default",
+      "category": "canonical_camera_element",
+      "camera_json": "tests/golden/render/camera_presets.json",
+      "preset": "front_default",
+      "expected_representation": "BallStick",
+      "expected_color_scheme": "Element",
+      "expected_hidden_atoms": 0,
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "forbid_black_screen": true
+    },
+    {
+      "id": "side_vdw_chain",
+      "category": "side_camera_vdw_chain_color",
+      "camera_json": "tests/golden/render/camera_presets.json",
+      "preset": "side_vdw_chain",
+      "expected_representation": "Vdw",
+      "expected_color_scheme": "Chain",
+      "expected_hidden_atoms": 0,
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "forbid_black_screen": true
+    },
+    {
+      "id": "top_boundary_hidden_residue",
+      "category": "boundary_camera_hidden_residue_color",
+      "camera_json": "tests/golden/render/camera_presets.json",
+      "preset": "top_boundary_hidden_residue",
+      "expected_representation": "Points",
+      "expected_color_scheme": "Residue",
+      "expected_hidden_atoms": 1,
+      "channel_tolerance": 12,
+      "max_diff_ratio": 0.03,
+      "forbid_black_screen": true
+    }
+  ]
+}

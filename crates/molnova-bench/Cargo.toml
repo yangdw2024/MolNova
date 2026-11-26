@@ -17,6 +17,7 @@ molnova-core = { path = "../molnova-core" }
 molnova-io = { path = "../molnova-io" }
 molnova-render = { path = "../molnova-render" }
 wgpu.workspace = true
+nalgebra.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json = "1.0"
@@ -26,3 +27,7 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "verify_f5_04_million"
 path = "../../tests/stress/million_atoms.rs"
+
+[[test]]
+name = "verify_p2_11"
+path = "../../tests/workspace/verify_p2_11.rs"

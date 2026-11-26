@@ -78,6 +78,7 @@ fn run(args: &[String]) -> Result<()> {
         "verify" => cmd_verify(&args[1..]),
         "generate" => cmd_generate(&args[1..]),
         "render" => cmd_render(&args[1..]),
+        "render-bench" => cmd_render_bench(&args[1..]),
         "memory" => cmd_memory(&args[1..]),
         "stress" => cmd_unimplemented("stress", &args[1..]),
         other => bail!("unknown subcommand: '{other}'"),
@@ -315,6 +316,27 @@ fn cmd_render(args: &[String]) -> Result<()> {
             stats.backend
         );
     }
+    Ok(())
+}
+
+fn cmd_render_bench(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "mnbench render-bench - Reproducible static-camera GPU render benchmark (P2-11)\n\n\
+             OPTIONS:\n\
+               --fixture <PATH>       Input molecular file (PDB/GRO)\n\
+               --camera-json <PATH>   Camera pose preset JSON path\n\
+               --resolution <WxH>     Viewport resolution (e.g. 1280x720, default: 640x480)\n\
+               --preset <NAME>        Preset name (default: front_default)\n\
+               --output-json <PATH>   Write full JSON benchmark report to file\n\
+               --screenshot <PATH>    Save final rendered frame PNG\n\
+               --frames <N>           Number of timed frames (default: 10)"
+        );
+        return Ok(());
+    }
+    let parsed = molnova_bench::render::RenderBenchArgs::parse(args)?;
+    let (report, _pixels) = molnova_bench::render::run_reproducible_render_bench(&parsed)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
