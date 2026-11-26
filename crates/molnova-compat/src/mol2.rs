@@ -1,11 +1,11 @@
-//! Tripos Sybyl MOL2 File Parser (F7-01)
+//! Tripos Sybyl MOL2 File Parser (F7-01 / P6-03)
 //!
-//! 支持完整的 Tripos 记录块解析：
+//! 支持完整的 Tripos 记录块解析与键级/部分电荷保真：
 //! - `@<TRIPOS>MOLECULE`: 分子名、原子数、键数、电荷模式
-//! - `@<TRIPOS>ATOM`: 坐标 (Å)、Sybyl 原子类型 (如 C.3, C.ar, O.2)、残基子结构 (Substructure)、部分电荷
-//! - `@<TRIPOS>BOND`: 键连接与键型 (1, 2, 3, ar, am)
+//! - `@<TRIPOS>ATOM`: 坐标 (Å)、Sybyl 原子类型 (如 C.3, C.ar, O.2)、残基子结构、部分电荷 (`partial_charges`)
+//! - `@<TRIPOS>BOND`: 键连接与键型 (1, 2, 3, ar, am)，无向去重
 //! - `@<TRIPOS>CRYSIN`: 晶胞尺寸与夹角 (a, b, c, α, β, γ)
-//! - 严格防止自环键、悬空键、无效原子 ID 与畸变浮点数
+//! - 严格防止自环键、悬空键、无效原子 ID、非有限部分电荷与畸变浮点数
 
 use crate::error::CompatError;
 use molnova_core::atom::{AtomBuffer, ElementIndex};
@@ -13,10 +13,36 @@ use molnova_core::bond::{BondBuffer, BondOrder, BondOrigin};
 use molnova_core::element::ELEMENTS;
 use molnova_core::molecule::{Molecule, UnitCell};
 use molnova_core::sha256::Sha256;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
-/// 解析 Tripos MOL2 文本为 Molecule（F7-01 契约公开函数）
+/// 完整 MOL2 解析结果（含逐原子部分电荷与 Sybyl 类型保真）
+#[derive(Debug, Clone)]
+pub struct Mol2Data {
+    pub molecule: Molecule,
+    pub partial_charges: Vec<Option<f64>>,
+    pub sybyl_types: Vec<String>,
+    pub bond_orders: Vec<Mol2BondOrder>,
+}
+
+/// MOL2 原始键级枚举（区分单/双/三/芳香/酰胺键）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mol2BondOrder {
+    Single,
+    Double,
+    Triple,
+    Aromatic,
+    Amide,
+    Unknown,
+}
+
+/// 解析 Tripos MOL2 文本为 Molecule（F7-01 兼容契约公开函数）
 pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
+    parse_mol2_detailed(content).map(|d| d.molecule)
+}
+
+/// 解析 Tripos MOL2 文本为完整 `Mol2Data`（P6-03 契约：保真 bond order 与部分电荷）
+pub fn parse_mol2_detailed(content: &str) -> Result<Mol2Data, CompatError> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Err(CompatError::EmptyContent);
@@ -40,9 +66,9 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
     let mut bond_lines = Vec::new();
     let mut crysin_line = None;
 
-    for (line_idx, line) in trimmed.lines().enumerate() {
-        let t = line.trim();
-        if t.is_empty() {
+    for (line_idx, line) in content.lines().enumerate() {
+        let t = line.trim().trim_start_matches('\u{feff}');
+        if t.is_empty() || t.starts_with('#') {
             continue;
         }
 
@@ -94,8 +120,8 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
     {
         return Err(CompatError::TruncatedData {
             format: "MOL2",
-            expected: format!("{} atoms as specified in MOLECULE header", na),
-            found: format!("{} atom records in ATOM block", atom_count),
+            expected: format!("{na} atoms as specified in MOLECULE header"),
+            found: format!("{atom_count} atom records in ATOM block"),
         });
     }
 
@@ -111,8 +137,9 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
 
     let chain_idx = mol.chains.intern("A");
     let mut atom_buf = AtomBuffer::new(atom_count);
+    let mut partial_charges = Vec::with_capacity(atom_count);
+    let mut sybyl_types = Vec::with_capacity(atom_count);
 
-    // 记录 atom_id (1-based 或任意整数) 到 SOA 0-based 连续索引的映射
     let mut id_to_idx = HashMap::new();
 
     for (soa_idx, &(line_num, line)) in atom_lines.iter().enumerate() {
@@ -148,10 +175,16 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
             1
         };
 
+        // 第 9 列（索引 8）为可选部分电荷，出现时必须为有限实数
+        let charge = if tokens.len() >= 9 {
+            Some(parse_f64_token(tokens[8], line_num, "charge")?)
+        } else {
+            None
+        };
+
         let res_idx = mol.residues.intern(chain_idx, subst_id, ' ', subst_name);
         let name_idx = mol.atom_names.intern(atom_name);
 
-        // 提取 Sybyl 元素符号 (如 C.3 -> C, Fe -> Fe, N.am -> N)
         let elem_sym = atom_type.split('.').next().unwrap_or(atom_type);
         let elem_idx = match_element_symbol(elem_sym);
 
@@ -161,11 +194,12 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
         atom_buf.residue_indices.push(res_idx);
         atom_buf.chain_indices.push(chain_idx);
 
+        partial_charges.push(charge);
+        sybyl_types.push(atom_type.to_string());
         id_to_idx.insert(raw_id, soa_idx);
     }
     mol.atoms = atom_buf;
 
-    // 解析键块
     let bond_count = bond_lines.len();
     if let Some(nb) = num_bonds_header
         && nb != bond_count
@@ -178,6 +212,9 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
     }
 
     let mut bond_buf = BondBuffer::new(bond_count);
+    let mut bond_orders = Vec::with_capacity(bond_count);
+    let mut seen_bonds: HashSet<(usize, usize)> = HashSet::with_capacity(bond_count);
+
     for &(line_num, line) in &bond_lines {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if tokens.len() < 4 {
@@ -206,7 +243,7 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
             return Err(CompatError::InvalidFormat {
                 format: "MOL2",
                 line: line_num,
-                message: format!("Self-loop bond rejected for atom ID {}", origin_id),
+                message: format!("Self-loop bond rejected for atom ID {origin_id}"),
             });
         }
 
@@ -215,33 +252,43 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
             .ok_or_else(|| CompatError::InvalidFormat {
                 format: "MOL2",
                 line: line_num,
-                message: format!("Bond references non-existent origin atom ID {}", origin_id),
+                message: format!("Bond references non-existent origin atom ID {origin_id}"),
             })?;
         let &soa_b = id_to_idx
             .get(&target_id)
             .ok_or_else(|| CompatError::InvalidFormat {
                 format: "MOL2",
                 line: line_num,
-                message: format!("Bond references non-existent target atom ID {}", target_id),
+                message: format!("Bond references non-existent target atom ID {target_id}"),
             })?;
 
+        let canonical = if soa_a < soa_b {
+            (soa_a, soa_b)
+        } else {
+            (soa_b, soa_a)
+        };
+        if !seen_bonds.insert(canonical) {
+            continue;
+        }
+
         let btype = tokens[3].to_ascii_lowercase();
-        let order = match btype.as_str() {
-            "1" | "am" => BondOrder::Single,
-            "2" => BondOrder::Double,
-            "3" => BondOrder::Triple,
-            "ar" => BondOrder::Aromatic,
-            _ => BondOrder::Unknown,
+        let (order, mol2_order) = match btype.as_str() {
+            "1" => (BondOrder::Single, Mol2BondOrder::Single),
+            "am" => (BondOrder::Single, Mol2BondOrder::Amide),
+            "2" => (BondOrder::Double, Mol2BondOrder::Double),
+            "3" => (BondOrder::Triple, Mol2BondOrder::Triple),
+            "ar" => (BondOrder::Aromatic, Mol2BondOrder::Aromatic),
+            _ => (BondOrder::Unknown, Mol2BondOrder::Unknown),
         };
 
         let id_a = molnova_core::atom::AtomId::from_index(soa_a)?;
         let id_b = molnova_core::atom::AtomId::from_index(soa_b)?;
 
         bond_buf.push(id_a, id_b, order, BondOrigin::SourceUnambiguous)?;
+        bond_orders.push(mol2_order);
     }
     mol.bonds = bond_buf;
 
-    // 解析晶胞
     if let Some((line_num, line)) = crysin_line {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 6
@@ -260,14 +307,18 @@ pub fn parse_mol2(content: &str) -> Result<Molecule, CompatError> {
         }
     }
 
-    Ok(mol)
+    Ok(Mol2Data {
+        molecule: mol,
+        partial_charges,
+        sybyl_types,
+        bond_orders,
+    })
 }
 
 fn parse_f64_token(token: &str, line: usize, name: &str) -> Result<f64, CompatError> {
     if token.len() > 64 {
         return Err(CompatError::SecurityLimitExceeded(format!(
-            "Token '{}' on line {} too long",
-            token, line
+            "Token '{token}' on line {line} too long"
         )));
     }
     let val = token
@@ -275,13 +326,13 @@ fn parse_f64_token(token: &str, line: usize, name: &str) -> Result<f64, CompatEr
         .map_err(|e| CompatError::InvalidFormat {
             format: "MOL2",
             line,
-            message: format!("Failed to parse {} coordinate '{}': {}", name, token, e),
+            message: format!("Failed to parse {name} '{token}': {e}"),
         })?;
     if !val.is_finite() {
         return Err(CompatError::InvalidFormat {
             format: "MOL2",
             line,
-            message: format!("Non-finite {} coordinate '{}'", name, token),
+            message: format!("Non-finite {name} '{token}'"),
         });
     }
     Ok(val)

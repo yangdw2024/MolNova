@@ -20,6 +20,8 @@ pub mod lammps;
 pub mod mol2;
 pub mod mol_sdf;
 pub mod mrc;
+pub mod pqr;
+pub mod psf;
 pub mod registry;
 pub mod selection_dsl;
 pub mod trr;
@@ -34,8 +36,13 @@ pub use lammps::{LammpsTrajectory, read_lammpstrj};
 pub use mol_sdf::{
     SdfRecordPolicy, parse_mol, parse_mol_sdf, parse_mol_sdf_to_sink, parse_sdf_with_policy,
 };
-pub use mol2::parse_mol2;
+pub use mol2::{Mol2BondOrder, Mol2Data, parse_mol2, parse_mol2_detailed};
 pub use mrc::{parse_mrc, write_mrc};
+pub use pqr::{PqrData, parse_pqr};
+pub use psf::{
+    PsfAtomRecord, PsfTopology, apply_psf_topology_to_structure, load_psf_standalone,
+    parse_psf_topology,
+};
 pub use registry::{
     FormatCapability, FormatDescriptor, FormatId, FormatRegistry, FormatSupportStatus, ImportError,
     SupportedFormat, feed_molecule_to_sink, import_to_atom_batch_sink,
