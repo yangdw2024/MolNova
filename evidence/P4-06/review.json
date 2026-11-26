@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-06",
+  "test_selector": "verify_p4_06",
+  "code_commit": "abe4ac6127eea87a484384819a8f1660aa5d3025",
+  "checks": [
+    {
+      "name": "verify_p4_06 OctreeNode tile_ranges/lod_proxy, plane-radius culling 500 random scenes zero false-negatives, deterministic order",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

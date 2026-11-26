@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p4_06_boundaries_straddling_near_far_inside_bbox_zero_extent_and_invalid ... ok
+test verify_p4_06_500_random_scenes_zero_false_negatives_and_deterministic_order ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.05s
+
