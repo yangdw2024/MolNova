@@ -1,0 +1,17 @@
+{
+  "task_id": "P4-05",
+  "test_selector": "verify_p4_05",
+  "code_commit": "ec03617a6cc443a62f2601a637fb02cce0ea98c4",
+  "checks": [
+    {
+      "name": "verify_p4_05 CacheBudget 512MiB/256MiB defaults, pinned ROI LRU, 1M-10M Private Bytes bound, cancel/reopen release",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

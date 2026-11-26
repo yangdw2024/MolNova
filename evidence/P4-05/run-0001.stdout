@@ -1,0 +1,7 @@
+
+running 2 tests
+test diagnostics::p4_05_tests::verify_p4_05_cancel_reopen_release_and_negative_budget_guards ... ok
+test diagnostics::p4_05_tests::verify_p4_05_budget_defaults_pinned_roi_and_1m_to_10m_bounded_pressure ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.57s
+
