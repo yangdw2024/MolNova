@@ -321,3 +321,160 @@ fn verify_p3_02_long_error_wraps_without_truncating_file_path() {
     assert_eq!(rejoined, msg);
     assert!(rejoined.contains(long_path));
 }
+
+// ============================================================================
+// P3-03 · 文件菜单与恢复工作流
+// ============================================================================
+
+#[test]
+fn verify_p3_03_unicode_chinese_space_path_open_and_restart_restore() {
+    use molnova_app::recent::RecentFilesStore;
+    use std::time::{Duration, Instant};
+
+    let tmp_base = std::env::temp_dir().join("molnova_p3_03_中文 目录 测试");
+    let _ = std::fs::remove_dir_all(&tmp_base);
+    std::fs::create_dir_all(&tmp_base).expect("create unicode dir");
+
+    let pdb_path = tmp_base.join("测试 分子 01.pdb");
+    let src_pdb = repo_root().join("tests/fixtures/minimal.pdb");
+    std::fs::copy(&src_pdb, &pdb_path).expect("copy minimal pdb to unicode path");
+
+    // 1. UTF-16 往返及引号规范化无损保留中文与空格
+    let utf16 = RecentFilesStore::to_utf16_units(&pdb_path);
+    let roundtrip = RecentFilesStore::from_utf16_units(&utf16).expect("UTF-16 roundtrip");
+    assert_eq!(roundtrip, pdb_path);
+    let quoted = format!("\"{}\"", pdb_path.display());
+    assert_eq!(RecentFilesStore::normalize_dialog_path(&quoted), pdb_path);
+
+    // 2. 在 AppState 中打开中文+空格路径并完成后台加载
+    let mut app = AppState::new();
+    app.open_file(&pdb_path);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.active_job.is_some() && Instant::now() < deadline {
+        app.poll_load();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.lifecycle_state(), AppStateKind::Ready);
+    assert_eq!(app.atom_count(), 2);
+    assert_eq!(app.recent_store.entries.len(), 1);
+    assert_eq!(app.recent_store.entries[0].as_path(), pdb_path);
+
+    // 3. 原子保存 recent store -> 模拟重启 -> 恢复后再次打开仍成功
+    let recent_json = tmp_base.join("recent_files.json");
+    app.recent_store
+        .save_atomic(&recent_json)
+        .expect("atomic save recent store");
+
+    let restored_store = RecentFilesStore::load(&recent_json).expect("reload recent store");
+    let mut restarted_app = AppState::new();
+    restarted_app.restore_recent_store(restored_store);
+    assert_eq!(restarted_app.recent_files.len(), 1);
+    let restored_path = restarted_app.recent_files[0].clone();
+    assert_eq!(restored_path, pdb_path);
+
+    restarted_app.open_file(&restored_path);
+    let deadline2 = Instant::now() + Duration::from_secs(10);
+    while restarted_app.active_job.is_some() && Instant::now() < deadline2 {
+        restarted_app.poll_load();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(restarted_app.lifecycle_state(), AppStateKind::Ready);
+    assert_eq!(restarted_app.atom_count(), 2);
+
+    let _ = std::fs::remove_dir_all(&tmp_base);
+}
+
+#[test]
+fn verify_p3_03_missing_recent_clearable_error_and_retry() {
+    use molnova_app::recent::RecentFilesStore;
+
+    let missing_path = std::env::temp_dir().join("molnova_p3_03_缺失_does_not_exist.pdb");
+    let _ = std::fs::remove_file(&missing_path);
+
+    let mut store = RecentFilesStore::default();
+    store.record(&missing_path);
+    let missing = store.refresh_existence();
+    assert_eq!(missing.len(), 1);
+    assert!(!store.entries[0].exists_last_check);
+
+    // 反例：打开不存在的 recent 文件给出可读且可清除的错误
+    let mut app = AppState::new();
+    app.restore_recent_store(store);
+    app.open_file(&missing_path);
+    assert_eq!(app.lifecycle_state(), AppStateKind::Error);
+    assert!(app.error_dialog.is_some());
+
+    // 清除错误后状态安全恢复到 NoFile
+    app.dismiss_error();
+    assert!(app.error_dialog.is_none());
+    assert_eq!(app.lifecycle_state(), AppStateKind::NoFile);
+
+    // 若随后恢复了文件，失败重试应立即可成功打开
+    let src_pdb = repo_root().join("tests/fixtures/minimal.pdb");
+    std::fs::copy(&src_pdb, &missing_path).expect("restore missing file");
+    assert!(app.retry_last_open());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.active_job.is_some() && std::time::Instant::now() < deadline {
+        app.poll_load();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.lifecycle_state(), AppStateKind::Ready);
+
+    // 清理测试文件后再验证 prune_missing
+    let _ = std::fs::remove_file(&missing_path);
+    assert_eq!(app.recent_store.prune_missing(), 1);
+    assert!(app.recent_store.entries.is_empty());
+}
+
+#[test]
+fn verify_p3_03_overwrite_confirm_atomic_save_and_large_file_cache_prompt() {
+    use molnova_app::panels::file_menu::save_with_overwrite_confirmation;
+    use molnova_app::recent::{SaveOutcome, estimate_large_file_cache_prompt};
+
+    let tmp_dir = std::env::temp_dir().join("molnova_p3_03_save_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let target = tmp_dir.join("会话 保存.mproj");
+
+    // 1. 首次写入直接原子保存
+    let first = save_with_overwrite_confirmation(&target, b"{\"v\":1}", false)
+        .expect("initial atomic save");
+    assert_eq!(first, SaveOutcome::Saved);
+    assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}");
+
+    // 2. 目标已存在且未确认覆盖：返回 NeedsOverwriteConfirm 且不破坏原文件
+    let second =
+        save_with_overwrite_confirmation(&target, b"{\"v\":2}", false).expect("overwrite check");
+    assert_eq!(
+        second,
+        SaveOutcome::NeedsOverwriteConfirm {
+            target: target.clone()
+        }
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}");
+
+    // 3. 确认覆盖后通过临时文件原子替换成功
+    let third = save_with_overwrite_confirmation(&target, b"{\"v\":2}", true)
+        .expect("confirmed overwrite save");
+    assert_eq!(third, SaveOutcome::Saved);
+    assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2}");
+
+    // 4. 边界：打开 100M 原子文件先提示预计缓存磁盘需求，拒绝静默全量属性加载
+    let prompt_100m = estimate_large_file_cache_prompt(4_000_000_000, 100_000_000);
+    assert!(prompt_100m.requires_confirmation);
+    assert!(!prompt_100m.full_attribute_autoload);
+    assert!(prompt_100m.estimated_cache_bytes >= 3_200_000_000);
+    assert!(
+        prompt_100m
+            .warning_message
+            .as_deref()
+            .is_some_and(|s| s.contains("100000000") && s.contains("disk cache"))
+    );
+
+    // 常规小文件无需弹窗
+    let prompt_small = estimate_large_file_cache_prompt(1024, 50);
+    assert!(!prompt_small.requires_confirmation);
+    assert!(prompt_small.full_attribute_autoload);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

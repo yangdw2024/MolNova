@@ -83,6 +83,10 @@ pub struct AppState {
     pub commands: CommandDispatcher,
     pub load_generation: u64,
     pub i18n: I18n,
+    pub recent_store: crate::recent::RecentFilesStore,
+    pub last_attempted_path: Option<PathBuf>,
+    pub pending_large_file_prompt: Option<crate::recent::LargeFileCachePrompt>,
+    pub pending_overwrite_path: Option<PathBuf>,
 }
 
 impl Default for AppState {
@@ -120,7 +124,41 @@ impl AppState {
             commands: CommandDispatcher::new(),
             load_generation: 0,
             i18n: I18n::default(),
+            recent_store: crate::recent::RecentFilesStore::default(),
+            last_attempted_path: None,
+            pending_large_file_prompt: None,
+            pending_overwrite_path: None,
         }
+    }
+
+    /// 清除当前错误提示框并将 Error 状态恢复至有效场景状态或 NoFile
+    pub fn dismiss_error(&mut self) {
+        self.error_dialog = None;
+        if matches!(self.load_status, LoadStatus::Error(_)) {
+            self.load_status = if self.active_scene.is_some() {
+                LoadStatus::Ready
+            } else {
+                LoadStatus::Empty
+            };
+        }
+    }
+
+    /// 重试上一次尝试打开的文件路径
+    pub fn retry_last_open(&mut self) -> bool {
+        let Some(last) = self.last_attempted_path.clone() else {
+            return false;
+        };
+        self.open_file(last);
+        true
+    }
+
+    /// 从持久化的最近文件存储恢复最近文件队列
+    pub fn restore_recent_store(&mut self, store: crate::recent::RecentFilesStore) {
+        self.recent_files.clear();
+        for entry in &store.entries {
+            self.recent_files.push_back(entry.as_path());
+        }
+        self.recent_store = store;
     }
 
     /// 切换界面语言（默认简体中文 zh-CN，可切换至 en-US）
@@ -464,20 +502,25 @@ impl AppState {
     pub fn open_file(&mut self, path: impl AsRef<Path>) {
         let path = path.as_ref();
         let path_buf = path.to_path_buf();
+        self.last_attempted_path = Some(path_buf.clone());
 
         if !path.is_file() {
-            let msg = format!("File not found: {}", path.display());
+            let msg = self.tr(
+                "error.file_not_found",
+                &[("path", &path.display().to_string())],
+            );
             self.load_status = LoadStatus::Error(msg.clone());
             self.error_dialog = Some(msg);
             return;
         }
 
-        // 维护最近文件列表（去重并保留最多 MAX_RECENT_FILES 条）
+        // 维护最近文件列表（去重并保留最多 MAX_RECENT_FILES 条，同时同步到 Unicode 持久化存储）
         self.recent_files.retain(|p| p != &path_buf);
         self.recent_files.push_front(path_buf.clone());
         if self.recent_files.len() > MAX_RECENT_FILES {
             self.recent_files.truncate(MAX_RECENT_FILES);
         }
+        self.recent_store.record(&path_buf);
 
         // 若已有后台加载任务，先请求取消旧任务
         if let Some(old) = self.active_job.take() {

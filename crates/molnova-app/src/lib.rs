@@ -16,6 +16,7 @@ pub mod load_job;
 pub mod panels;
 pub mod preferences;
 pub mod project;
+pub mod recent;
 pub mod state;
 
 pub use app::MolNovaApp;
@@ -27,6 +28,10 @@ pub use events::InputRouter;
 pub use i18n::{CjkFontReport, I18n, I18nCatalog, Locale, install_cjk_fallback_fonts, tr};
 pub use input::{DragMode, InputState, ViewportAction};
 pub use load_job::{LoadJob, LoadJobPoll};
+pub use recent::{
+    LargeFileCachePrompt, RecentFileEntry, RecentFilesStore, SaveOutcome, atomic_save_bytes,
+    estimate_large_file_cache_prompt,
+};
 pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 
 pub type App = MolNovaWindowApp;

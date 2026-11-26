@@ -1,8 +1,10 @@
-//! File Menu — 顶部文件菜单与打开/最近文件/取消加载交互
+//! File Menu — 顶部文件菜单与打开/最近文件/保存/导出/恢复工作流（P3-03 契约）
 
+use crate::recent::{RecentFilesStore, SaveOutcome, atomic_save_bytes};
 use crate::state::AppState;
+use std::path::Path;
 
-/// 渲染顶部菜单栏中的 "File" 下拉菜单及模态对话框
+/// 渲染顶部菜单栏中的 "File / 文件" 下拉菜单及模态对话框
 pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
     ui.menu_button(state.tr("menu.file", &[]), |ui| {
         if ui.button(state.tr("menu.file.open", &[])).clicked() {
@@ -19,8 +21,9 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("unknown");
+                    let missing_mark = if path.is_file() { "" } else { " [Missing]" };
                     if ui
-                        .button(display_name)
+                        .button(format!("{display_name}{missing_mark}"))
                         .on_hover_text(path.display().to_string())
                         .clicked()
                     {
@@ -29,6 +32,29 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         });
+
+        ui.separator();
+
+        if ui
+            .add_enabled(
+                state.active_scene.is_some(),
+                egui::Button::new(state.tr("menu.file.save_project", &[])),
+            )
+            .clicked()
+        {
+            // 保存工程入口由上层项目会话或原子保存工作流接管
+            state.pending_overwrite_path = state.last_attempted_path.clone();
+        }
+
+        if ui
+            .add_enabled(
+                state.active_scene.is_some(),
+                egui::Button::new(state.tr("menu.file.export", &[])),
+            )
+            .clicked()
+        {
+            state.pending_upload = true;
+        }
 
         ui.separator();
 
@@ -47,7 +73,7 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
 
-    // 模态对话框：手动输入/打开文件路径
+    // 模态对话框：手动输入/打开文件路径（支持中文、空格与引号路径规范化）
     if state.open_dialog_open {
         egui::Window::new("Open Molecular File (PDB / GRO)")
             .collapsible(false)
@@ -56,14 +82,14 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui.ctx(), |ui| {
                 ui.label("Enter absolute or relative path to .pdb or .gro file:");
                 let text_edit = egui::TextEdit::singleline(&mut state.open_path_input)
-                    .hint_text("e.g. data/protein.pdb")
+                    .hint_text("e.g. data/蛋白 结构.pdb")
                     .desired_width(360.0);
                 ui.add(text_edit);
 
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Open").clicked() {
-                        let path = std::path::PathBuf::from(state.open_path_input.trim());
+                        let path = RecentFilesStore::normalize_dialog_path(&state.open_path_input);
                         state.open_file(path);
                         state.open_dialog_open = false;
                     }
@@ -74,20 +100,55 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
             });
     }
 
-    // 模态对话框：文件加载/校验失败错误提示
+    // 模态对话框：大文件（例如 100M 原子）缓存磁盘需求提示
+    if let Some(prompt) = state.pending_large_file_prompt.clone()
+        && let Some(msg) = prompt.warning_message
+    {
+        egui::Window::new("Large Dataset Cache Notice")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ui.ctx(), |ui| {
+                ui.add(egui::Label::new(msg).wrap());
+                ui.separator();
+                if ui.button("Acknowledge").clicked() {
+                    state.pending_large_file_prompt = None;
+                }
+            });
+    }
+
+    // 模态对话框：文件加载/校验失败错误提示（支持失败重试与可清除关闭）
     if let Some(err) = state.error_dialog.clone() {
+        let wrapped = crate::i18n::wrap_error_preserving_path(&err, 64).join("\n");
         egui::Window::new("File Load Error")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
-                ui.colored_label(egui::Color32::RED, format!("⚠️ {err}"));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("⚠ {wrapped}")).color(egui::Color32::RED),
+                    )
+                    .wrap(),
+                );
                 ui.separator();
                 ui.horizontal(|ui| {
+                    if state.last_attempted_path.is_some() && ui.button("Retry").clicked() {
+                        state.retry_last_open();
+                    }
                     if ui.button("Dismiss").clicked() {
-                        state.error_dialog = None;
+                        state.dismiss_error();
                     }
                 });
             });
     }
+}
+
+/// 供保存/导出菜单调用的带覆盖确认原子保存入口
+pub fn save_with_overwrite_confirmation(
+    target: &Path,
+    payload: &[u8],
+    confirmed_overwrite: bool,
+) -> Result<SaveOutcome, String> {
+    atomic_save_bytes(target, payload, confirmed_overwrite)
 }
