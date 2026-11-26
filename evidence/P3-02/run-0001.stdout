@@ -1,0 +1,8 @@
+
+running 3 tests
+test verify_p3_02_long_error_wraps_without_truncating_file_path ... ok
+test verify_p3_02_default_zh_and_bilingual_key_parity ... ok
+test verify_p3_02_cjk_system_font_fallback_and_layout_switch ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.06s
+

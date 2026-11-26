@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-02",
+  "test_selector": "verify_p3_02",
+  "code_commit": "69dea65783462591e968c2923f36030dc343c411",
+  "checks": [
+    {
+      "name": "verify_p3_02 default zh-CN/en-US i18n, system CJK font fallback, and path-preserving wrap",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}
