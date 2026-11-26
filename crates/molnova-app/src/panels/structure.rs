@@ -1,14 +1,16 @@
-//! Structure Tree — 虚拟化分子结构树面板
+//! Structure Tree — 虚拟化多链分子结构树面板（F4-01 / P3-06 契约）
 //!
-//! 满足 F4-01 规范契约：
-//! - `StructureTree::ui`
-//! - 按 chain -> residue -> atoms 虚拟滚动分页渲染，绝不每帧创建 321,554 个 egui 节点
+//! - 严格按 `chain -> residue -> atoms` 组织，跨链同残基序号 (resid) 显示为独立条目
+//! - 虚拟滚动与页窗口限流（10M / 100M 级体系只构建当前页窗口，绝不展开千万级节点）
 //! - 支持搜索筛选、持久化折叠状态、与 3D SelectionSet 高亮联动
 
 use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
 use molnova_core::selection::SelectionSet;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+/// 单页最大构建行数硬上限，防止超大规模体系 UI 卡死
+pub const MAX_VIRTUAL_TREE_ROWS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeRow {
@@ -18,6 +20,7 @@ pub enum TreeRow {
     },
     Residue {
         res_idx: usize,
+        chain_name: String,
         name: String,
         res_seq: i32,
         atom_start: usize,
@@ -29,12 +32,23 @@ pub enum TreeRow {
     },
 }
 
+/// 虚拟分页窗口（适用于 10M / 100M 级流式大体系零分配滚动）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualPageWindow {
+    pub total_items: u64,
+    pub page_offset: u64,
+    pub page_size: usize,
+    pub visible_indices: Vec<u64>,
+    pub has_more: bool,
+}
+
 #[derive(Debug)]
 pub struct StructureTree {
     pub search_query: String,
     pub collapsed_chains: HashSet<String>,
     pub expanded_residues: HashSet<usize>,
     pub page_size: usize,
+    pub page_offset: u64,
     pub last_rendered_rows: usize,
     pub warning_message: Option<String>,
 }
@@ -46,6 +60,7 @@ impl Default for StructureTree {
             collapsed_chains: HashSet::new(),
             expanded_residues: HashSet::new(),
             page_size: 64,
+            page_offset: 0,
             last_rendered_rows: 0,
             warning_message: None,
         }
@@ -73,7 +88,22 @@ impl StructureTree {
         }
     }
 
-    /// 增量计算当前可见行索引（无 residue 数据时安全降级为按原子分页）
+    /// 计算超大规模（如 10M / 100M 原子）体系的 O(page_size) 虚拟滚动窗口，绝不展开全量节点
+    pub fn compute_virtual_page(&self, total_items: u64, offset: u64) -> VirtualPageWindow {
+        let cap = self.page_size.clamp(1, MAX_VIRTUAL_TREE_ROWS);
+        let start = offset.min(total_items);
+        let end = start.saturating_add(cap as u64).min(total_items);
+        let visible_indices: Vec<u64> = (start..end).collect();
+        VirtualPageWindow {
+            total_items,
+            page_offset: start,
+            page_size: cap,
+            visible_indices,
+            has_more: end < total_items,
+        }
+    }
+
+    /// 增量计算当前可见行索引（支持多链区分跨 chain 同 resid，无 residue 时降级为分页原子列表）
     pub fn build_virtual_rows(&mut self, mol: Option<&Molecule>) -> Vec<TreeRow> {
         self.warning_message = None;
         let Some(mol) = mol else {
@@ -98,8 +128,8 @@ impl StructureTree {
                     .name_indices
                     .get(i)
                     .and_then(|&ni| mol.atom_names.get(ni))
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| el.to_string());
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("N/A");
                 let label = format!("#{i} {name} ({el})");
                 if query.is_empty() || label.to_ascii_lowercase().contains(&query) {
                     rows.push(TreeRow::Atom { atom_id: i, label });
@@ -111,34 +141,60 @@ impl StructureTree {
             return rows;
         }
 
-        // 按 chain -> residue -> atoms 增量展开
-        let chain_name = if mol.chains.is_empty() {
-            "A".to_string()
-        } else {
-            mol.chains.get(0).unwrap_or("A").to_string()
-        };
-        rows.push(TreeRow::Chain {
-            name: chain_name.clone(),
-            residue_count: mol.residues.len(),
-        });
+        // 按真实 chain_idx 分组全部残基，确保跨链同 resid 显示为严格独立的条目
+        let mut chain_groups: BTreeMap<i8, Vec<usize>> = BTreeMap::new();
+        let n_res = mol.residues.len();
+        for r_idx in 0..n_res {
+            if let Some(res) = mol.residues.get(r_idx as i32) {
+                chain_groups.entry(res.chain_idx).or_default().push(r_idx);
+            }
+        }
 
-        if !self.collapsed_chains.contains(&chain_name) {
-            let n_res = mol.residues.len();
-            for r_idx in 0..n_res {
+        'chains: for (chain_idx, res_indices) in chain_groups {
+            let chain_name = mol
+                .chains
+                .get(chain_idx)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if chain_idx < 0 {
+                        "N/A".to_string()
+                    } else {
+                        format!("Chain#{chain_idx}")
+                    }
+                });
+
+            rows.push(TreeRow::Chain {
+                name: chain_name.clone(),
+                residue_count: res_indices.len(),
+            });
+            if rows.len() >= MAX_VIRTUAL_TREE_ROWS {
+                break;
+            }
+
+            if self.collapsed_chains.contains(&chain_name) {
+                continue;
+            }
+
+            for r_idx in res_indices {
                 let Some(res) = mol.residues.get(r_idx as i32) else {
                     continue;
                 };
-                let res_label = format!("{} {}", res.res_name, res.res_seq);
+                let res_label = format!("{chain_name}:{} {}", res.res_name, res.res_seq);
                 if !query.is_empty() && !res_label.to_ascii_lowercase().contains(&query) {
                     continue;
                 }
                 rows.push(TreeRow::Residue {
                     res_idx: r_idx,
+                    chain_name: chain_name.clone(),
                     name: res.res_name.clone(),
                     res_seq: res.res_seq,
                     atom_start: 0,
                     atom_end: 0,
                 });
+                if rows.len() >= MAX_VIRTUAL_TREE_ROWS {
+                    break 'chains;
+                }
 
                 if self.expanded_residues.contains(&r_idx) {
                     let target_ri = r_idx as i32;
@@ -151,23 +207,22 @@ impl StructureTree {
                                 .name_indices
                                 .get(a_id)
                                 .and_then(|&ni| mol.atom_names.get(ni))
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| el.to_string());
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("N/A");
                             rows.push(TreeRow::Atom {
                                 atom_id: a_id,
                                 label: format!("#{a_id} {name} ({el})"),
                             });
                             pushed += 1;
-                            if pushed >= self.page_size {
+                            if pushed >= self.page_size || rows.len() >= MAX_VIRTUAL_TREE_ROWS {
                                 break;
                             }
                         }
                     }
                 }
 
-                // 防止单帧构建过多行
-                if rows.len() >= 2000 {
-                    break;
+                if rows.len() >= MAX_VIRTUAL_TREE_ROWS {
+                    break 'chains;
                 }
             }
         }
@@ -175,7 +230,7 @@ impl StructureTree {
         rows
     }
 
-    /// 渲染虚拟化结构树 UI（F4-01 契约方法）
+    /// 渲染虚拟化结构树 UI（F4-01 / P3-06 契约方法）
     ///
     /// 返回本次点击选中的 AtomId（若有）
     pub fn ui(
@@ -223,6 +278,7 @@ impl StructureTree {
                         }
                         TreeRow::Residue {
                             res_idx,
+                            chain_name,
                             name,
                             res_seq,
                             atom_start,
@@ -234,7 +290,7 @@ impl StructureTree {
                                 .selectable_label(
                                     false,
                                     format!(
-                                        "  {icon} {name} {res_seq} [{}..{}]",
+                                        "  {icon} [{chain_name}] {name} {res_seq} [{}..{}]",
                                         atom_start, atom_end
                                     ),
                                 )

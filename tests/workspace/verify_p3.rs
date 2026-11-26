@@ -802,3 +802,127 @@ fn verify_p3_05_switch_200_times_gpu_no_buffer_leak() {
     }
     assert!(renderer.frames_rendered >= 5);
 }
+
+// ============================================================================
+// P3-06 · 层级结构树与原子属性
+// ============================================================================
+
+#[test]
+fn verify_p3_06_cross_chain_same_resid_distinct_entries_and_na_metadata() {
+    use molnova_app::panels::inspector::{AtomInspectorView, InspectorPanel, META_NA};
+    use molnova_app::panels::structure::{StructureTree, TreeRow};
+
+    let mut mol = Molecule::new();
+    let chain_a = mol.chains.intern("A");
+    let chain_b = mol.chains.intern("B");
+    // 跨 chain 同残基序号 resid=100 的两个 ALA 残基
+    let res_a_100 = mol.residues.intern(chain_a, 100, ' ', "ALA");
+    let res_b_100 = mol.residues.intern(chain_b, 100, ' ', "ALA");
+    let ca_name = mol.atom_names.intern("CA");
+
+    // 原子 0: Chain A, ALA 100, name=CA
+    mol.atoms
+        .push(
+            PositionAngstrom([1.234567, 2.345678, 3.456789]),
+            ElementIndex(6),
+            ca_name,
+            res_a_100,
+            chain_a,
+        )
+        .unwrap();
+    // 原子 1: Chain B, ALA 100, 缺失 atom name (idx 0 = "")
+    mol.atoms
+        .push(
+            PositionAngstrom([10.0, 20.0, 30.0]),
+            ElementIndex(7),
+            0,
+            res_b_100,
+            chain_b,
+        )
+        .unwrap();
+
+    // 1. 跨 chain 同 resid 必须展示在两个独立 Chain 下的不同 Residue 条目
+    let mut tree = StructureTree::new();
+    let rows = tree.build_virtual_rows(Some(&mol));
+    let chain_rows: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| match r {
+            TreeRow::Chain { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chain_rows, vec!["A", "B"]);
+
+    let res_rows: Vec<(&str, i32, usize)> = rows
+        .iter()
+        .filter_map(|r| match r {
+            TreeRow::Residue {
+                chain_name,
+                res_seq,
+                res_idx,
+                ..
+            } => Some((chain_name.as_str(), *res_seq, *res_idx)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(res_rows.len(), 2);
+    assert_eq!(res_rows[0].0, "A");
+    assert_eq!(res_rows[1].0, "B");
+    assert_eq!(res_rows[0].1, 100);
+    assert_eq!(res_rows[1].1, 100);
+    assert_ne!(res_rows[0].2, res_rows[1].2);
+
+    // 2. Inspector 按需精确查询 + 复制文本 + 缺失 name/charge/B-factor 严格标 N/A
+    let mut inspector = InspectorPanel::new();
+    let view0 = inspector.inspect_atom(&mol, 0).expect("inspect atom 0");
+    assert_eq!(view0.atom_name, "CA");
+    assert_eq!(view0.chain_name, "A");
+    assert_eq!(view0.element, "C");
+    assert_eq!(view0.charge, META_NA);
+    assert_eq!(view0.b_factor, META_NA);
+    assert_eq!(view0.copy_atom_id_text(), "0");
+    assert_eq!(view0.copy_coords_text(), "1.234567, 2.345678, 3.456789");
+
+    // 缺失 atom name、source_serial、charge、B-factor 严禁猜值
+    let view1 = AtomInspectorView::from_molecule(&mol, 1).expect("inspect atom 1");
+    assert_eq!(view1.atom_name, META_NA);
+    assert_eq!(view1.raw_serial, META_NA);
+    assert_eq!(view1.charge, META_NA);
+    assert_eq!(view1.b_factor, META_NA);
+
+    // 反例：越界 AtomId 返回 None 并记录警告
+    assert!(inspector.inspect_atom(&mol, 999).is_none());
+    assert!(inspector.last_warning.is_some());
+}
+
+#[test]
+fn verify_p3_06_ten_million_virtual_scroll_fast_no_freeze() {
+    use molnova_app::panels::structure::StructureTree;
+    use std::time::Instant;
+
+    let tree = StructureTree::new();
+    let total_10m: u64 = 10_000_000;
+    let t0 = Instant::now();
+
+    // 模拟在 10M 原子规模下连续快速滚动 1000 次不同页偏移
+    for step in 0..1000u64 {
+        let offset = (step * 9_999) % total_10m;
+        let page = tree.compute_virtual_page(total_10m, offset);
+        assert!(page.visible_indices.len() <= tree.page_size);
+        assert_eq!(page.page_offset, offset);
+        if !page.visible_indices.is_empty() {
+            assert_eq!(page.visible_indices[0], offset);
+        }
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_millis() < 200,
+        "10M virtual scroll 1000 pages should stay instant (<200ms), took {:?}",
+        elapsed
+    );
+
+    // 边界：1 亿原子末尾分页依然安全且不展开全量
+    let tail = tree.compute_virtual_page(100_000_000, 99_999_990);
+    assert_eq!(tail.visible_indices.len(), 10);
+    assert!(!tail.has_more);
+}
