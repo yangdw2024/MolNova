@@ -2,6 +2,7 @@
 
 pub mod classification;
 pub mod endgroup;
+pub mod phase;
 pub mod phase_domain;
 pub mod pi_stacking;
 
@@ -12,6 +13,10 @@ pub use classification::{
     preview_osc_rules_csv, resolve_osc_rules,
 };
 pub use endgroup::{EndgroupPairResult, EndgroupReport, EndgroupTemplate, endgroup_analysis};
+pub use phase::{
+    InterfaceMetric, PhaseDomainSizes, PhaseMetricsReport, PhaseMetricsStatus,
+    STREAMING_BLOCK_ATOMS, phase_metrics, phase_metrics_with_pbc,
+};
 pub use phase_domain::{PhaseDomainParams, PhaseDomainReport, phase_domain_stats};
 pub use pi_stacking::{
     AromaticRing, PiStackingPair, PiStackingParams, PiStackingReport, PiStackingType, pi_stacking,
