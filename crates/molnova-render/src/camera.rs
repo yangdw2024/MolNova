@@ -3,7 +3,8 @@
 //! 支持轨道相机（orbit）和漫游相机（walk），
 //! 用于分子可视化的 3D 视图变换。
 
-use nalgebra::{Matrix4, Point3, Vector3};
+use nalgebra::{Matrix3, Matrix4, Point3, Quaternion, Rotation3, UnitQuaternion, Vector3};
+use serde::{Deserialize, Serialize};
 
 /// WebGPU 坐标系适配矩阵（将 OpenGL [-1, 1] 深度映射至 WebGPU [0, 1] 深度）
 #[rustfmt::skip]
@@ -47,7 +48,7 @@ pub enum CameraMode {
 }
 
 /// 预设观察视角
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresetView {
     /// 正视图 (Z+ 观察)
     Front,
@@ -55,6 +56,32 @@ pub enum PresetView {
     Side,
     /// 俯视图 (Y+ 观察)
     Top,
+}
+
+/// 可序列化的相机书签（P3-11 契约：保存四元数 / target / distance / FOV / near / far）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraBookmark {
+    pub name: String,
+    /// 相机朝向单位四元数 `[x, y, z, w]`
+    pub orientation_xyzw: [f32; 4],
+    pub target: [f32; 3],
+    pub distance: f32,
+    pub fov_y_rad: f32,
+    pub near: f32,
+    pub far: f32,
+    /// PBC 模型跨盒边界居中策略显式标注：默认不做自动 unwrap
+    #[serde(default)]
+    pub pbc_auto_unwrap: bool,
+}
+
+/// 可序列化的视口状态（P3-11 契约）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewportState {
+    pub width: u32,
+    pub height: u32,
+    pub camera: CameraBookmark,
+    pub active_preset: Option<PresetView>,
+    pub pbc_centering_note: String,
 }
 
 /// 轨道相机状态
@@ -213,6 +240,117 @@ impl Camera {
         }
         self.near = (dist * 0.1).max(0.1);
         self.far = (dist * 10.0).max(100.0);
+    }
+
+    /// 基于真实场景包围盒应用 Front / Side / Top 预设（始终居中于实际 bbox，而非硬编码原点）
+    ///
+    /// 若场景为空 (`None`) 或包围盒非有限，安全恢复默认相机而不崩溃。
+    pub fn apply_preset_for_bbox(&mut self, view: PresetView, bbox: Option<([f32; 3], [f32; 3])>) {
+        let Some((min, max)) = bbox else {
+            *self = Self::new();
+            return;
+        };
+        if !min.iter().chain(max.iter()).all(|v| v.is_finite()) {
+            *self = Self::new();
+            return;
+        }
+        let center = Point3::new(
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        );
+        let dx = (max[0] - min[0]).abs();
+        let dy = (max[1] - min[1]).abs();
+        let dz = (max[2] - min[2]).abs();
+        let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(1.0);
+        let half_fov = (self.fov_y * 0.5).clamp(0.05, 1.5);
+        let distance = (radius / half_fov.sin()) * 1.35;
+        self.set_preset_view(view, center, distance);
+        self.near = (distance - radius * 1.5).max(0.1).min(distance * 0.5);
+        self.far = (distance + radius * 4.0).max(self.near + 10.0);
+    }
+
+    /// 导出当前相机为可序列化书签（包含单位四元数、target、distance、FOV、near、far）
+    pub fn to_bookmark(&self, name: impl Into<String>) -> CameraBookmark {
+        let offset = self.eye - self.target;
+        let distance = offset.norm().max(0.1);
+        let back = if offset.norm() > 1e-5 {
+            offset / offset.norm()
+        } else {
+            Vector3::z()
+        };
+        let mut right = self.up.cross(&back);
+        if right.norm() < 1e-5 {
+            right = Vector3::y().cross(&back);
+        }
+        if right.norm() < 1e-5 {
+            right = Vector3::x().cross(&back);
+        }
+        let right = right.normalize();
+        let ortho_up = back.cross(&right).normalize();
+
+        let rot_mat = Matrix3::from_columns(&[right, ortho_up, back]);
+        let rot = Rotation3::from_matrix_unchecked(rot_mat);
+        let q = UnitQuaternion::from_rotation_matrix(&rot);
+        let coords = q.quaternion().coords;
+
+        CameraBookmark {
+            name: name.into(),
+            orientation_xyzw: [coords.x, coords.y, coords.z, coords.w],
+            target: [self.target.x, self.target.y, self.target.z],
+            distance,
+            fov_y_rad: self.fov_y,
+            near: self.near,
+            far: self.far,
+            pbc_auto_unwrap: false,
+        }
+    }
+
+    /// 从书签精确恢复相机姿态，并在视口宽高改变时同步更新 aspect 防止拉伸畸变
+    pub fn apply_bookmark(
+        &mut self,
+        bm: &CameraBookmark,
+        viewport_size: Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        if !bm.orientation_xyzw.iter().all(|v| v.is_finite())
+            || !bm.target.iter().all(|v| v.is_finite())
+            || !bm.distance.is_finite()
+            || bm.distance <= 0.0
+            || !bm.fov_y_rad.is_finite()
+            || !bm.near.is_finite()
+            || !bm.far.is_finite()
+            || bm.near <= 0.0
+            || bm.far <= bm.near
+        {
+            return Err("Invalid camera bookmark numeric parameters".to_string());
+        }
+        let raw_q = Quaternion::new(
+            bm.orientation_xyzw[3],
+            bm.orientation_xyzw[0],
+            bm.orientation_xyzw[1],
+            bm.orientation_xyzw[2],
+        );
+        let Some(unit_q) = UnitQuaternion::try_new(raw_q, 1e-6) else {
+            return Err("Zero-norm quaternion in camera bookmark".to_string());
+        };
+        let back = unit_q.transform_vector(&Vector3::z()).normalize();
+        let up = unit_q.transform_vector(&Vector3::y()).normalize();
+        let target = Point3::new(bm.target[0], bm.target[1], bm.target[2]);
+
+        self.target = target;
+        self.eye = target + back * bm.distance.clamp(0.1, 100_000.0);
+        self.up = up;
+        self.fov_y = bm.fov_y_rad.clamp(0.1, 2.5);
+        self.near = bm.near;
+        self.far = bm.far;
+
+        if let Some((w, h)) = viewport_size
+            && w > 0
+            && h > 0
+        {
+            self.aspect = w as f32 / h as f32;
+        }
+        Ok(())
     }
 
     /// 将世界三维坐标投影为屏幕像素坐标 (x, y)

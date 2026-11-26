@@ -10,6 +10,7 @@ pub mod selection;
 pub mod status;
 pub mod structure;
 pub mod timeline;
+pub mod view;
 pub mod volume;
 
 pub use diagnostics::DeviceDiagnosticsPanel;
@@ -24,4 +25,5 @@ pub use status::{
 };
 pub use structure::{StructureTree, TreeRow};
 pub use timeline::{TimelineAction, TimelinePanel};
+pub use view::{PBC_NO_AUTO_UNWRAP_NOTE, ViewPanel};
 pub use volume::VolumePanel;

@@ -1481,3 +1481,162 @@ fn verify_p3_10_status_alerts_proxy_view_progress_and_privacy_redaction() {
     assert!(app.dispatch(Command::CancelLoad).applied);
     assert_eq!(app.lifecycle_state(), AppStateKind::NoFile);
 }
+
+// ============================================================================
+// P3-11 · 视图预设与相机书签
+// ============================================================================
+
+#[test]
+fn verify_p3_11_empty_fit_and_large_coord_sphere_centering() {
+    use molnova_app::panels::view::ViewPanel;
+    use molnova_render::camera::{Camera, PresetView};
+
+    let mut panel = ViewPanel::new();
+    let mut cam = Camera::new();
+
+    // 1. 边界：空分子 Fit 与全部预设视图均不崩溃且不产生 NaN
+    let empty_mol = Molecule::new();
+    panel.apply_fit(&mut cam, Some(&empty_mol));
+    assert!(cam.eye.coords.iter().all(|v| v.is_finite()));
+    assert!(cam.near > 0.0 && cam.far > cam.near);
+
+    for preset in [PresetView::Front, PresetView::Side, PresetView::Top] {
+        panel.apply_preset(&mut cam, preset, Some(&empty_mol));
+        assert!(cam.eye.coords.iter().all(|v| v.is_finite()));
+    }
+
+    // 2. 正例：远离原点的大坐标球仍围绕真实 scene bbox 完整居中（而非硬编码原点）
+    let center = [50_000.0f64, -25_000.0, 12_000.0];
+    let mut far_mol = Molecule::new();
+    for (dx, dy, dz) in [
+        (-5.0, 0.0, 0.0),
+        (5.0, 0.0, 0.0),
+        (0.0, -5.0, 0.0),
+        (0.0, 5.0, 0.0),
+        (0.0, 0.0, -5.0),
+        (0.0, 0.0, 5.0),
+    ] {
+        far_mol
+            .atoms
+            .push(
+                PositionAngstrom([center[0] + dx, center[1] + dy, center[2] + dz]),
+                ElementIndex(6),
+                0,
+                -1,
+                -1,
+            )
+            .unwrap();
+    }
+
+    cam.aspect = 1280.0 / 720.0;
+    panel.apply_fit(&mut cam, Some(&far_mol));
+    assert!((cam.target.x - center[0] as f32).abs() < 1e-2);
+    assert!((cam.target.y - center[1] as f32).abs() < 1e-2);
+    assert!((cam.target.z - center[2] as f32).abs() < 1e-2);
+
+    // 验证球心投影落在视口中心附近，且 6 个球面极点全部在可见视口内
+    let screen_c = cam
+        .world_to_screen(
+            [center[0] as f32, center[1] as f32, center[2] as f32],
+            1280,
+            720,
+        )
+        .expect("far sphere center must project inside viewport");
+    assert!((screen_c.0 as i32 - 640).abs() <= 2);
+    assert!((screen_c.1 as i32 - 360).abs() <= 2);
+
+    for i in 0..far_mol.atoms.len() {
+        let p = [
+            far_mol.atoms.positions[i * 3] as f32,
+            far_mol.atoms.positions[i * 3 + 1] as f32,
+            far_mol.atoms.positions[i * 3 + 2] as f32,
+        ];
+        assert!(
+            cam.world_to_screen(p, 1280, 720).is_some(),
+            "Far sphere atom #{i} must remain completely inside viewport after Fit"
+        );
+    }
+
+    // 侧视/俯视同样居中于真实 scene bbox
+    panel.apply_preset(&mut cam, PresetView::Side, Some(&far_mol));
+    assert!((cam.target.x - center[0] as f32).abs() < 1e-2);
+    assert!(cam.eye.x > cam.target.x);
+}
+
+#[test]
+fn verify_p3_11_bookmarks_quaternion_aspect_restore_and_pbc_policy() {
+    use molnova_app::panels::view::{PBC_NO_AUTO_UNWRAP_NOTE, ViewPanel};
+    use molnova_core::molecule::UnitCell;
+    use molnova_render::camera::{Camera, CameraBookmark, PresetView, ViewportState};
+
+    let mut mol = sample_molecule("pbc_view");
+    mol.cell = UnitCell::from_pdb_cryst1(20.0, 20.0, 20.0, 90.0, 90.0, 90.0);
+
+    let mut panel = ViewPanel::new();
+    let mut cam = Camera::new();
+    cam.aspect = 1920.0 / 1080.0;
+    panel.apply_preset(&mut cam, PresetView::Front, Some(&mol));
+    cam.orbit(0.45, 0.25);
+    cam.zoom_factor(1.2);
+
+    // 1. 保存书签并导出 JSON，验证四元数/target/distance/FOV/near/far 全部落盘
+    let bm = panel
+        .save_bookmark("active_site", &cam)
+        .expect("save bookmark");
+    assert!(!bm.pbc_auto_unwrap);
+    let q_norm = (bm.orientation_xyzw[0].powi(2)
+        + bm.orientation_xyzw[1].powi(2)
+        + bm.orientation_xyzw[2].powi(2)
+        + bm.orientation_xyzw[3].powi(2))
+    .sqrt();
+    assert!(
+        (q_norm - 1.0).abs() < 1e-4,
+        "Bookmark quaternion must be unit length"
+    );
+
+    let json = panel.export_bookmarks_json().expect("export json");
+    let mut restored_panel = ViewPanel::new();
+    assert_eq!(restored_panel.import_bookmarks_json(&json).unwrap(), 1);
+
+    // 2. 视口宽高比改变（1920x1080 -> 1024x720）后恢复书签，相机姿态精确一致且 aspect 更新
+    let mut cam2 = Camera::new();
+    restored_panel
+        .restore_bookmark("active_site", &mut cam2, (1024, 720))
+        .expect("restore bookmark on resized viewport");
+    assert!((cam2.aspect - (1024.0 / 720.0)).abs() < 1e-5);
+    assert!((cam2.target - cam.target).norm() < 1e-3);
+    assert!((cam2.eye - cam.eye).norm() < 1e-3);
+    assert!(
+        (cam2.view_matrix() - cam.view_matrix()).norm() < 1e-3,
+        "Restored quaternion bookmark must reproduce identical camera view matrix"
+    );
+    assert!((cam2.fov_y - cam.fov_y).abs() < 1e-5);
+    assert!((cam2.near - cam.near).abs() < 1e-5);
+    assert!((cam2.far - cam.far).abs() < 1e-5);
+
+    // 3. ViewportState 序列化与 PBC 不自动 unwrap 居中策略标注
+    let vp_state = restored_panel.capture_viewport_state(&cam2, (1024, 720), Some(&mol));
+    assert_eq!(vp_state.pbc_centering_note, PBC_NO_AUTO_UNWRAP_NOTE);
+    let vp_json = serde_json::to_string(&vp_state).expect("serialize ViewportState");
+    let vp_back: ViewportState = serde_json::from_str(&vp_json).expect("deserialize ViewportState");
+    assert_eq!(vp_back, vp_state);
+
+    // 4. 反例：空书签名、不存在书签、零范数四元数书签安全返回 Err
+    assert!(panel.save_bookmark("   ", &cam).is_err());
+    assert!(
+        panel
+            .restore_bookmark("missing", &mut cam2, (800, 600))
+            .is_err()
+    );
+    let bad_bm = CameraBookmark {
+        name: "bad".to_string(),
+        orientation_xyzw: [0.0, 0.0, 0.0, 0.0],
+        target: [0.0; 3],
+        distance: 10.0,
+        fov_y_rad: 0.8,
+        near: 0.1,
+        far: 100.0,
+        pbc_auto_unwrap: false,
+    };
+    assert!(cam2.apply_bookmark(&bad_bm, Some((800, 600))).is_err());
+}

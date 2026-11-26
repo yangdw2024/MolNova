@@ -20,7 +20,7 @@ pub mod visibility;
 pub mod volume;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
-pub use camera::{Camera, CameraMode, CameraUniforms, PresetView};
+pub use camera::{Camera, CameraBookmark, CameraMode, CameraUniforms, PresetView, ViewportState};
 pub use capture::capture_viewport_png;
 pub use cartoon::{
     CartoonMesh, CartoonPipeline, CartoonPoint, CartoonSegment, CartoonStructureType,
