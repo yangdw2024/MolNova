@@ -1,0 +1,27 @@
+{
+  "task_id": "P5-12",
+  "test_selector": "verify_p5_12",
+  "code_commit": "d311fdbfe9d280350fb78c9ec1761de4b90efafa",
+  "checks": [
+    {
+      "name": "verify_p5_12 parallel 3.5A direct & PBC rings detected via user RingTemplate and spatial neighbor grid, logged cutoffs, degenerate ring error",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "verify_p5_12 user EndgroupAtomTemplate PBC spatial grid analysis and configurable cutoffs logged in report",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 pi-pi stacked rings render screenshot",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

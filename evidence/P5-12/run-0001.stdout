@@ -1,0 +1,7 @@
+
+running 2 tests
+test osc::endgroups::verify_p5_12_endgroup_tests::verify_p5_12_endgroup_templates_pbc_grid_and_custom_cutoffs ... ok
+test osc::stacking::verify_p5_12_stacking_tests::verify_p5_12_parallel_rings_3_5a_pbc_templates_and_degenerate_error ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.55s
+
