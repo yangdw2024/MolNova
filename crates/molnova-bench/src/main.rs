@@ -11,12 +11,13 @@ fn print_root_help() {
     println!(
         "mnbench - MolNova benchmark & diagnostics\n\n\
          SUBCOMMANDS:\n\
-           inspect    Inspect molecular file metadata, SHA-256, and statistics\n\
-           verify     Verify molecular file against frozen golden reference JSON\n\
-           generate   Generate synthetic large-scale molecular dataset (pending P4)\n\
-           render     Run headless GPU render benchmark (pending F2/P7)\n\
-           memory     Measure CPU PrivateBytes & GPU cache footprint (pending F4)\n\
-           stress     Run 10M/100M out-of-core stress test (pending F4)\n\n\
+           inspect       Inspect molecular file metadata, SHA-256, and statistics\n\
+           verify        Verify molecular file against golden reference JSON or seed oracle\n\
+           generate      Generate deterministic streaming .mnov / .mnov_stream dataset (up to 100M)\n\
+           render        Run headless GPU render benchmark\n\
+           render-bench  Run reproducible static-camera GPU render benchmark\n\
+           memory        Measure CPU PrivateBytes & WorkingSet footprint\n\
+           stress        Run 10M/100M out-of-core stress test (pending P4-12)\n\n\
          Run `mnbench <subcommand> --help` for subcommand options."
     );
 }
@@ -344,17 +345,19 @@ fn cmd_generate(args: &[String]) -> Result<()> {
     let mut atoms: u64 = 1_000_000;
     let mut seed: u64 = 42;
     let mut out: Option<String> = None;
+    let mut available_disk_bytes: Option<u64> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "mnbench generate - Generate deterministic streaming dataset\n\n\
+                    "mnbench generate - Generate deterministic streaming .mnov / .mnov_stream dataset\n\n\
                      OPTIONS:\n\
-                       --atoms <N>     Number of atoms (e.g. 1000000, 10000000, 100000000)\n\
-                       --seed <S>      Deterministic PRNG seed (default: 42)\n\
-                       --out <PATH>    Output .mnov_stream path"
+                       --atoms <N>                 Number of atoms (0, 1, 65536, 65537, 100000000)\n\
+                       --seed <S>                  Deterministic PRNG seed (default: 42)\n\
+                       --out <PATH>                Output *.mnov or *.mnov_stream path\n\
+                       --available-disk-bytes <B>  Optional disk space cap (returns BLOCKED_DISK if insufficient)"
                 );
                 return Ok(());
             }
@@ -378,14 +381,30 @@ fn cmd_generate(args: &[String]) -> Result<()> {
                 i += 1;
                 out = Some(args.get(i).context("missing value for --out")?.clone());
             }
+            "--available-disk-bytes" => {
+                i += 1;
+                available_disk_bytes = Some(
+                    args.get(i)
+                        .context("missing value for --available-disk-bytes")?
+                        .parse()
+                        .context("invalid --available-disk-bytes")?,
+                );
+            }
             unknown => bail!("unknown option for generate: '{unknown}'"),
         }
         i += 1;
     }
 
     let out_path = out.context("missing required --out <PATH>")?;
-    let manifest =
-        molnova_bench::fixtures::generate_streaming_dataset(Path::new(&out_path), atoms, seed)?;
+    let path = Path::new(&out_path);
+    if let Some(avail) = available_disk_bytes {
+        let tiled = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mnov"));
+        molnova_bench::fixtures::check_disk_budget(atoms, tiled, avail)?;
+    }
+    let manifest = molnova_bench::fixtures::generate_streaming_dataset(path, atoms, seed)?;
     println!("{}", serde_json::to_string_pretty(&manifest)?);
     Ok(())
 }
