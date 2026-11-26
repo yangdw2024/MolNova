@@ -91,6 +91,15 @@ impl InputRouter {
             ViewportAction::ToggleFullscreen => {
                 self.fullscreen_requested = !self.fullscreen_requested;
             }
+            ViewportAction::ToggleCameraMode => {
+                let next = if camera.mode == molnova_render::camera::CameraMode::FreeFly {
+                    molnova_render::camera::CameraMode::Orbit
+                } else {
+                    molnova_render::camera::CameraMode::FreeFly
+                };
+                camera.set_mode(next);
+                self.state.set_camera_mode(next);
+            }
             ViewportAction::OpenFile | ViewportAction::None => {}
         }
         action

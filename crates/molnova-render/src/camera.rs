@@ -37,14 +37,20 @@ pub struct CameraUniforms {
 }
 
 /// 相机模式
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
     /// 轨道相机（围绕目标旋转）
     Orbit,
-    /// 漫游相机
+    /// 自由飞行漫游相机（WASD + 鼠标视角控制）
+    FreeFly,
+    /// 兼容旧漫游模式
     Walk,
-    /// 自由飞行漫游相机
-    Freefly,
+}
+
+impl CameraMode {
+    /// 向后兼容旧版 `CameraMode::Freefly` 拼写别名
+    #[allow(non_upper_case_globals)]
+    pub const Freefly: Self = Self::FreeFly;
 }
 
 /// 预设观察视角
@@ -446,6 +452,54 @@ impl Camera {
         self.eye += delta;
     }
 
+    /// 平滑切换相机导航模式（`Orbit` <-> `FreeFly`），保证视图矩阵完全连续、零瞬移
+    pub fn set_mode(&mut self, mode: CameraMode) {
+        let forward_raw = self.target - self.eye;
+        let dist = forward_raw.norm();
+        let forward = if dist.is_finite() && dist > 1e-4 {
+            forward_raw / dist
+        } else {
+            Vector3::new(0.0, 0.0, -1.0)
+        };
+        let safe_dist = if dist.is_finite() {
+            dist.clamp(0.1, 100_000.0)
+        } else {
+            10.0
+        };
+        // 保持 eye、forward 与 up 完全不变，仅确保 target 位于有效正距离处，绝不产生视角瞬移
+        self.target = self.eye + forward * safe_dist;
+        if !self.up.iter().all(|v| v.is_finite()) || self.up.norm() < 1e-4 {
+            self.up = Vector3::y();
+        }
+        self.mode = mode;
+    }
+
+    /// 根据场景包围盒对角线尺度自适应计算自由飞行速度 (Å/s)，避免固定速度在小分子/超大体系失调
+    pub fn adaptive_freefly_speed(
+        bbox_min: [f32; 3],
+        bbox_max: [f32; 3],
+        speed_multiplier: f32,
+    ) -> f32 {
+        let mult = if speed_multiplier.is_finite() {
+            speed_multiplier.clamp(0.05, 20.0)
+        } else {
+            1.0
+        };
+        let valid = bbox_min
+            .iter()
+            .chain(bbox_max.iter())
+            .all(|v| v.is_finite());
+        let diag = if valid {
+            let dx = bbox_max[0] - bbox_min[0];
+            let dy = bbox_max[1] - bbox_min[1];
+            let dz = bbox_max[2] - bbox_min[2];
+            (dx * dx + dy * dy + dz * dz).sqrt().clamp(1.0, 1_000_000.0)
+        } else {
+            20.0
+        };
+        (diag * 0.25 * mult).clamp(0.5, 50_000.0)
+    }
+
     /// 自由漫游相机飞行控制（WASD 前后左右平移，QE 上下飞行，鼠标自由偏航与俯仰转向）
     ///
     /// - `move_forward`: 沿视线前进/后退增量（正前负后，单位 Å）
@@ -461,12 +515,38 @@ impl Camera {
         delta_yaw: f32,
         delta_pitch: f32,
     ) {
-        self.mode = CameraMode::Freefly;
+        self.mode = CameraMode::FreeFly;
+
+        let mf = if move_forward.is_finite() {
+            move_forward
+        } else {
+            0.0
+        };
+        let mr = if move_right.is_finite() {
+            move_right
+        } else {
+            0.0
+        };
+        let mu = if move_up.is_finite() { move_up } else { 0.0 };
+        let dyaw = if delta_yaw.is_finite() {
+            delta_yaw
+        } else {
+            0.0
+        };
+        let dpitch = if delta_pitch.is_finite() {
+            delta_pitch
+        } else {
+            0.0
+        };
 
         // 计算当前视线方向与当前注视点距离
         let forward = self.target - self.eye;
-        let dist = forward.norm().clamp(0.1, 100_000.0);
-        let forward_dir = if forward.norm() > 1e-4 {
+        let dist = if forward.norm().is_finite() {
+            forward.norm().clamp(0.1, 100_000.0)
+        } else {
+            10.0
+        };
+        let forward_dir = if forward.norm().is_finite() && forward.norm() > 1e-4 {
             forward.normalize()
         } else {
             Vector3::new(0.0, 0.0, -1.0)
@@ -476,8 +556,8 @@ impl Camera {
         let current_yaw = forward_dir.z.atan2(forward_dir.x);
         let current_pitch = forward_dir.y.clamp(-0.999, 0.999).asin();
 
-        let new_yaw = current_yaw + delta_yaw;
-        let new_pitch = (current_pitch + delta_pitch).clamp(-1.55, 1.55);
+        let new_yaw = current_yaw + dyaw;
+        let new_pitch = (current_pitch + dpitch).clamp(-1.55, 1.55);
 
         // 计算旋转后的新前向向量
         let new_forward = Vector3::new(
@@ -500,11 +580,53 @@ impl Camera {
 
         let up_dir = Vector3::y();
 
-        // 应用位置位移
-        let displacement = new_forward * move_forward + right_dir * move_right + up_dir * move_up;
+        // 应用位置位移并保持 near/far 有效正值，杜绝近距离穿模或 near-plane NaN
+        let displacement = new_forward * mf + right_dir * mr + up_dir * mu;
         self.eye += displacement;
         self.target = self.eye + new_forward * dist;
         self.up = Vector3::y();
+        self.near = self.near.clamp(0.01, 50.0);
+        if !self.far.is_finite() || self.far <= self.near + 1.0 {
+            self.far = (self.near + 1000.0).max(100.0);
+        }
+    }
+
+    /// 结合时间步长与场景包围盒自适应速度执行一帧 FreeFly 步进
+    #[allow(clippy::too_many_arguments)]
+    pub fn freefly_step(
+        &mut self,
+        forward_axis: f32,
+        right_axis: f32,
+        up_axis: f32,
+        dt_sec: f32,
+        bbox: Option<([f32; 3], [f32; 3])>,
+        speed_multiplier: f32,
+        delta_yaw: f32,
+        delta_pitch: f32,
+    ) {
+        let dt = if dt_sec.is_finite() {
+            dt_sec.clamp(0.0, 0.25)
+        } else {
+            0.0
+        };
+        let speed = match bbox {
+            Some((min, max)) => Self::adaptive_freefly_speed(min, max, speed_multiplier),
+            None => 10.0 * speed_multiplier.clamp(0.05, 20.0),
+        };
+        let step = speed * dt;
+        self.freefly(
+            forward_axis * step,
+            right_axis * step,
+            up_axis * step,
+            delta_yaw,
+            delta_pitch,
+        );
+    }
+
+    /// 从任意自由飞行位置一键回到包围盒完整 Fit 视角
+    pub fn return_to_fit(&mut self, min: [f32; 3], max: [f32; 3]) {
+        self.up = Vector3::y();
+        self.fit_bounds(min, max);
     }
 }
 
