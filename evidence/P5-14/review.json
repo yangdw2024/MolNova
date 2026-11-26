@@ -1,0 +1,27 @@
+{
+  "task_id": "P5-14",
+  "test_selector": "verify_p5_14",
+  "code_commit": "95570904c2a65dc88a1ae9456febf41a69a7742e",
+  "checks": [
+    {
+      "name": "verify_p5_14 real GRO + 4-frame MDAnalysis/libxdrfile XTC oracle match (<=0.002A) -> Timeline -> Selection -> Kabsch RMSD/Welford RMSF -> OSC -> CSV + PNG preserving source_hash",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "verify_p5_14 negative mismatched XTC atom count and unlabeled OSC rejection guards",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    },
+    {
+      "name": "real GPU 960x540 end-to-end science validation PNG with embedded tEXt source_hash",
+      "passed": true,
+      "evidence": "scene.png"
+    }
+  ]
+}

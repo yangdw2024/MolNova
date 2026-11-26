@@ -1,0 +1,7 @@
+
+running 2 tests
+test science_end_to_end_tests::verify_p5_14_negative_mismatched_xtc_and_unlabeled_osc_guard ... ok
+test science_end_to_end_tests::verify_p5_14_gro_xtc_timeline_selection_rmsd_osc_csv_png_e2e ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.59s
+
