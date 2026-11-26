@@ -1,0 +1,17 @@
+{
+  "task_id": "P3-13",
+  "test_selector": "verify_p3_13",
+  "code_commit": "22fe02cd84a20e407986a097906b7431c560e468",
+  "checks": [
+    {
+      "name": "verify_p3_13 transparent/opaque offscreen PNG, precision/BOM CSV, camera JSON, and max-dim guard",
+      "passed": true,
+      "evidence": "run-0001.stdout"
+    },
+    {
+      "name": "cargo test --workspace full test suite pass",
+      "passed": true,
+      "evidence": "run-0002.stdout"
+    }
+  ]
+}

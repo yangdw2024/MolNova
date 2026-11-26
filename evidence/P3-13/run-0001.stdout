@@ -1,0 +1,7 @@
+
+running 2 tests
+test verify_p3_13_selection_csv_precision_bom_bilingual_and_camera_json ... ok
+test verify_p3_13_offscreen_png_transparent_opaque_and_max_dimension_guard ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.95s
+
