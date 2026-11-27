@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-09",
+    "test_selector":  "verify_p7_09",
+    "code_commit":  "b07f53dfaa8c2748baacc9cb342514cbb04a9f2b",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Audited real review.json \u0026 zero-exit run logs across P0..P7 milestones, verified zero open Blocker/Critical/High defects, single-page coverage matrix \u0026 user-visible warning disclosures in docs/qa/FINAL_GATE.md, and verified red-gate enforcement policy",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
