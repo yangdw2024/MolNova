@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-06",
+    "test_selector":  "verify_p7_06",
+    "code_commit":  "f863b34ffe60928d0a304b1171a530a2dd44caf5",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Reproducible 1080p \u003e=3-rep hardware matrix (cpu/ram/gpu/vram/driver/dpi/res/active_visible_instances/p50/p95/LOD) traceable 1:1 to final_benchmarks_raw.json \u0026 .csv, with honest BLOCKED_EXTERNAL for untested devices and gap attribution validator",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

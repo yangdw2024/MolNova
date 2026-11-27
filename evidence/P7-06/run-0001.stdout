@@ -1,0 +1,7 @@
+
+running 2 tests
+test metrics::p4_11_tests::verify_p7_06_negative_untested_device_pass_and_gap_rejection ... ok
+test metrics::p4_11_tests::verify_p7_06_reproducible_hardware_matrix_csv_json_traceability_and_gap_attribution ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.68s
+
