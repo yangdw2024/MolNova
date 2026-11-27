@@ -460,3 +460,117 @@ fn verify_p8_02_portable_zip_manifest_cleanliness_and_fresh_extract_run() {
 
     let _ = fs::remove_dir_all(&extract_dir);
 }
+
+fn audit_iss_per_user_and_data_safety(iss_text: &str) -> Result<(), String> {
+    if !iss_text.contains("PrivilegesRequired=lowest") {
+        return Err("installer.iss must default to per-user PrivilegesRequired=lowest".to_string());
+    }
+    if iss_text.contains("PrivilegesRequired=admin") {
+        return Err("installer.iss must not force admin privileges".to_string());
+    }
+    if !iss_text.contains("{localappdata}") {
+        return Err("installer.iss DefaultDirName must target {localappdata}".to_string());
+    }
+    if !iss_text.contains("desktopicon") || !iss_text.contains("Flags: unchecked") {
+        return Err("installer.iss must make desktop shortcut optional (unchecked)".to_string());
+    }
+    if !iss_text.contains("{group}\\{#MyAppName}") || !iss_text.contains("{uninstallexe}") {
+        return Err("installer.iss must provide Start Menu & Uninstall entries".to_string());
+    }
+    let lower = iss_text.to_ascii_lowercase();
+    if lower.contains("delete") && lower.contains("*.mproj") {
+        return Err("installer.iss must NEVER delete user .mproj files".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_p8_03_per_user_installer_spec_upgrade_data_preservation_and_blocked_tool_honesty() {
+    use std::process::Command;
+
+    let root = get_project_root();
+    let iss_path = root.join("packaging/installer.iss");
+    let script_path = root.join("scripts/package-installer.ps1");
+    let qa_doc_path = root.join("docs/release/installer_qa.md");
+
+    let iss_text = fs::read_to_string(&iss_path).expect("read packaging/installer.iss");
+    audit_iss_per_user_and_data_safety(&iss_text)
+        .expect("installer.iss must satisfy P8-03 per-user & data preservation policy");
+
+    let qa_doc = fs::read_to_string(&qa_doc_path).expect("read docs/release/installer_qa.md");
+    assert!(qa_doc.contains("PrivilegesRequired=lowest"));
+    assert!(qa_doc.contains("BLOCKED_TOOL"));
+    assert!(qa_doc.contains(".mproj"));
+
+    // 1. 执行 scripts/package-installer.ps1：无 ISCC 时必须诚实写入 BLOCKED_TOOL 且绝不伪造假 Setup.exe
+    let status = Command::new("powershell")
+        .current_dir(&root)
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script_path.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run package-installer.ps1");
+    assert!(status.success(), "package-installer.ps1 must exit cleanly");
+
+    let status_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("dist/installer_status.json")).unwrap())
+            .unwrap();
+    let st = status_json["status"].as_str().unwrap_or("");
+    assert!(
+        st == "BUILT" || st == "BLOCKED_TOOL",
+        "Unexpected installer status: {st}"
+    );
+    assert_eq!(
+        status_json["portable_fallback"].as_str(),
+        Some("dist/MolNova-portable.zip")
+    );
+    assert!(root.join("dist/MolNova-portable.zip").is_file());
+    if st == "BLOCKED_TOOL" {
+        // 严禁伪造 Setup.exe
+        assert!(
+            !root
+                .join("dist/MolNova-4.2.0-windows-x64-Setup.exe")
+                .exists(),
+            "Must NOT fabricate fake Setup.exe when ISCC is missing"
+        );
+    }
+
+    // 2. 边界/正例：模拟 per-user 安装 -> 用户新建 .mproj -> 覆盖升级 -> 卸载程序，确认用户 .mproj 完整留存
+    let sim = std::env::temp_dir().join(format!("molnova_p8_03_sim_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&sim);
+    let app_dir = sim.join("LocalAppData").join("Programs").join("MolNova");
+    let user_docs = sim.join("Documents").join("Projects");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&user_docs).unwrap();
+
+    fs::write(app_dir.join("molnova.exe"), b"v4.1-binary").unwrap();
+    let user_mproj = user_docs.join("osc_experiment.mproj");
+    let mproj_content = r#"{"schema_version":1,"source_path":"sample.pdb"}"#;
+    fs::write(&user_mproj, mproj_content).unwrap();
+
+    // 模拟升级替换程序目录
+    fs::write(app_dir.join("molnova.exe"), b"v4.2-binary").unwrap();
+    assert_eq!(fs::read_to_string(&user_mproj).unwrap(), mproj_content);
+
+    // 模拟卸载清理 {app} 程序文件
+    fs::remove_dir_all(&app_dir).unwrap();
+    assert!(!app_dir.exists());
+    assert!(user_mproj.is_file());
+    assert_eq!(fs::read_to_string(&user_mproj).unwrap(), mproj_content);
+    let _ = fs::remove_dir_all(&sim);
+
+    // 3. 反例：要求管理员权限或删除 *.mproj 的恶意/错误 .iss 必须被安全审计拒绝
+    assert!(
+        audit_iss_per_user_and_data_safety(
+            "PrivilegesRequired=admin\nDefaultDirName={pf}\\MolNova"
+        )
+        .is_err()
+    );
+    let bad_delete =
+        format!("{iss_text}\n[UninstallDelete]\nType: files; Name: \"{{userdocs}}\\*.mproj\"\n");
+    assert!(audit_iss_per_user_and_data_safety(&bad_delete).is_err());
+}

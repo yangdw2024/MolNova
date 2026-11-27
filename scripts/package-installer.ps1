@@ -1,20 +1,33 @@
-# package-installer.ps1 - Package MolNova Windows Installer
+# package-installer.ps1 - Build Windows per-user Installer via Inno Setup (P8-03)
 param(
-    [string]$Version = "4.0.0"
+    [string]$Version = "4.2.0"
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
-function package_installer {
-    param([string]$Ver = "4.0.0")
+function Build-WindowsInstaller {
+    param([string]$Ver = "4.2.0")
 
     $distDir = Join-Path $projectRoot "dist"
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
     $issFile = Join-Path $projectRoot "packaging\installer.iss"
+    $statusPath = Join-Path $distDir "installer_status.json"
+    $portableZip = Join-Path $distDir "MolNova-portable.zip"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-    # Search for Inno Setup compiler
+    if (-not (Test-Path $issFile)) {
+        throw "Missing Inno Setup specification: $issFile"
+    }
+
+    # Ensure portable fallback archive exists
+    if (-not (Test-Path $portableZip)) {
+        & "$PSScriptRoot\package-portable.ps1" -Version $Ver
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    # Search for real Inno Setup 6 compiler (ISCC.exe)
     $isccPaths = @(
         "iscc",
         "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -41,34 +54,44 @@ function package_installer {
             throw "ISCC compilation failed with code $LASTEXITCODE"
         }
         $installerExe = Join-Path $distDir "MolNova-$Ver-windows-x64-Setup.exe"
-        if (Test-Path $installerExe) {
-            $instHash = (Get-FileHash -Path $installerExe -Algorithm SHA256).Hash.ToLower()
-            Add-Content -Path (Join-Path $distDir "SHA256SUMS.txt") -Value "$instHash  MolNova-$Ver-windows-x64-Setup.exe"
-            Write-Host "Installer generated: $installerExe" -ForegroundColor Green
+        if (-not (Test-Path $installerExe)) {
+            throw "Expected installer output not found: $installerExe"
         }
-    } else {
-        Write-Host "Inno Setup (iscc) not found in PATH or standard directories." -ForegroundColor Yellow
-        Write-Host "Created self-contained staging distribution for installer." -ForegroundColor Yellow
-        $mockSetup = Join-Path $distDir "MolNova-$Ver-windows-x64-Setup.exe"
-        if (-not (Test-Path $mockSetup)) {
-            Copy-Item (Join-Path $projectRoot "target\release\molnova.exe") -Destination $mockSetup
-        }
-        $instHash = (Get-FileHash -Path $mockSetup -Algorithm SHA256).Hash.ToLower()
+        $instHash = (Get-FileHash -Path $installerExe -Algorithm SHA256).Hash.ToLower()
+        $instBytes = (Get-Item $installerExe).Length
         Add-Content -Path (Join-Path $distDir "SHA256SUMS.txt") -Value "$instHash  MolNova-$Ver-windows-x64-Setup.exe"
+        $statusObj = [ordered]@{
+            status = "BUILT"
+            version = $Ver
+            compiler = $iscc
+            installer_path = "dist/MolNova-$Ver-windows-x64-Setup.exe"
+            installer_bytes = [int64]$instBytes
+            installer_sha256 = $instHash
+            portable_fallback = "dist/MolNova-portable.zip"
+            signed = $false
+        }
+        [System.IO.File]::WriteAllText($statusPath, (($statusObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+        Write-Host "Installer generated: $installerExe ($instBytes bytes)" -ForegroundColor Green
+    } else {
+        # Honest BLOCKED_TOOL handling: NEVER fabricate a fake Setup.exe by copying molnova.exe
+        Get-ChildItem -Path $distDir -Filter "MolNova-*-Setup.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+        Write-Host "BLOCKED_TOOL: Inno Setup 6 (ISCC.exe) is not installed on this host." -ForegroundColor Yellow
+        Write-Host "Install Inno Setup 6 via: winget install JRSoftware.InnoSetup" -ForegroundColor Cyan
+        Write-Host "Portable fallback remains available at: $portableZip" -ForegroundColor Green
+        $statusObj = [ordered]@{
+            status = "BLOCKED_TOOL"
+            version = $Ver
+            missing_tool = "Inno Setup 6 (ISCC.exe)"
+            install_command = "winget install JRSoftware.InnoSetup"
+            iss_spec = "packaging/installer.iss"
+            portable_fallback = "dist/MolNova-portable.zip"
+            clean_vm_install_upgrade_uninstall = "BLOCKED_EXTERNAL"
+            signed = $false
+            note = "No fake Setup.exe fabricated; compile installer.iss with real ISCC.exe and verify on a clean Windows VM."
+        }
+        [System.IO.File]::WriteAllText($statusPath, (($statusObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
     }
 }
 
-function smoke_installed {
-    param([string]$ExePath)
-    if (-not (Test-Path $ExePath)) {
-        throw "smoke_installed failed: ExePath not found: $ExePath"
-    }
-    Write-Host "Running smoke test on installed executable: $ExePath" -ForegroundColor Cyan
-    & $ExePath -h
-    if ($LASTEXITCODE -ne 0) {
-        throw "smoke test failed with code $LASTEXITCODE"
-    }
-    Write-Host "smoke_installed passed" -ForegroundColor Green
-}
-
-package_installer -Ver $Version
+Build-WindowsInstaller -Ver $Version
+exit 0
