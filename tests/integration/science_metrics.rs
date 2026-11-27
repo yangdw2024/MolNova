@@ -207,3 +207,232 @@ fn verify_p5_05_empty_selection_collinear_degenerate_and_negative_guards() {
         Err(TrajectoryAnalysisError::EmptyTrajectory)
     ));
 }
+
+#[test]
+fn verify_p7_07_pbc_cross_boundary_rmsd_dihedral_stacking_and_interface_proxy_oracle() {
+    use crate::osc::{
+        OscComponentType, PhaseMetricsStatus, PiStackingParams, PiStackingType, build_ring_checked,
+        phase_metrics_with_pbc, pi_stacking_with_grid,
+    };
+    use molnova_core::measurement::{
+        MeasureError, angle_checked, dihedral_checked, distance_checked,
+    };
+    use molnova_core::molecule::UnitCell;
+
+    // 1. 两分子跨周期性边界（PBC box = 20 x 20 x 20 Å）：距离、夹角、二面角与解析 oracle 逐项对照
+    let cell = UnitCell::from_pdb_cryst1(20.0, 20.0, 20.0, 90.0, 90.0, 90.0).unwrap();
+    // 分子 A 在 x=0.8 Å，分子 B 在 x=19.2 Å -> 最小镜像距离必须为 1.6 Å（非 PBC 为 18.4 Å）
+    let p_a = [0.8, 10.0, 10.0];
+    let p_b = [19.2, 10.0, 10.0];
+    let d_raw = distance_checked(p_a, p_b, None).unwrap();
+    let d_pbc = distance_checked(p_a, p_b, Some(&cell)).unwrap();
+    assert!((d_raw - 18.4).abs() < 1e-12);
+    assert!(
+        (d_pbc - 1.6).abs() < 1e-12,
+        "cross-PBC minimum-image distance oracle expected 1.6 Å, got {d_pbc}"
+    );
+
+    // 跨周期边界的 90° 夹角与 ±90° / 180° 二面角解析 oracle
+    // 原子序列跨 x = 20/0 边界：A(19.0, 1.0, 0.0) - B(19.0, 0.0, 0.0) - C(0.0, 0.0, 0.0) - D(0.0, 0.0, 1.0)
+    // 最小镜像下：b1 = B-A = (0,-1,0), b2 = C-B = (+1,0,0), b3 = D-C = (0,0,+1)
+    let a = [19.0, 1.0, 0.0];
+    let b = [19.0, 0.0, 0.0];
+    let c = [0.0, 0.0, 0.0];
+    let d_pos = [0.0, 0.0, 1.0];
+    let d_neg = [0.0, 0.0, -1.0];
+    let d_trans = [0.0, -1.0, 0.0];
+    let ang_pbc = angle_checked(a, b, c, Some(&cell)).unwrap();
+    assert!(
+        (ang_pbc - 90.0).abs() < 1e-10,
+        "cross-PBC angle expected 90°, got {ang_pbc}"
+    );
+    let dih_pos = dihedral_checked(a, b, c, d_pos, Some(&cell)).unwrap();
+    let dih_neg = dihedral_checked(a, b, c, d_neg, Some(&cell)).unwrap();
+    let dih_trans = dihedral_checked(a, b, c, d_trans, Some(&cell)).unwrap();
+    assert!(
+        (dih_pos.abs() - 90.0).abs() < 1e-10 && (dih_pos + dih_neg).abs() < 1e-10,
+        "cross-PBC signed dihedral symmetry failed: pos={dih_pos}, neg={dih_neg}"
+    );
+    assert!(
+        (dih_trans.abs() - 180.0).abs() < 1e-10,
+        "cross-PBC trans dihedral expected ±180°, got {dih_trans}"
+    );
+
+    // 2. 相同固定 seed 的 Kabsch RMSD 稳定性与精确扰动 oracle（单位：Å）
+    let mut rng_state = 0x5EED_7070_1234_5678u64;
+    let mut next_u = || -> f64 {
+        rng_state = rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((rng_state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+    let mut ref_pts = Vec::with_capacity(24);
+    for _ in 0..24 {
+        ref_pts.push([next_u() * 10.0, next_u() * 10.0, next_u() * 10.0]);
+    }
+    let axis = nalgebra::Unit::new_normalize(nalgebra::Vector3::new(0.3, -0.7, 0.6));
+    let rot = nalgebra::Rotation3::from_axis_angle(&axis, 118.0f64.to_radians());
+    let shift = nalgebra::Vector3::new(-40.0, 25.0, 12.0);
+    // 施加正负交替常量位移 ±0.25 Å（净质心偏移为 0），刚体旋转后理论 RMSD <= 0.25 Å 且确定可复现
+    let mobile_pts: Vec<[f64; 3]> = ref_pts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let perturbed = nalgebra::Vector3::new(p[0] + sign * 0.25, p[1], p[2]);
+            let v = rot * perturbed + shift;
+            [v.x, v.y, v.z]
+        })
+        .collect();
+    let k1 = kabsch_align(&mobile_pts, &ref_pts).unwrap();
+    let k2 = kabsch_align(&mobile_pts, &ref_pts).unwrap();
+    assert_eq!(k1.unit, "Angstrom");
+    assert_eq!(k1.rmsd_angstrom.to_bits(), k2.rmsd_angstrom.to_bits());
+    assert_eq!(k1.rotation, k2.rotation);
+    assert!(k1.rmsd_angstrom > 0.0 && k1.rmsd_angstrom <= 0.25 + 1e-12);
+
+    // 3. OSC π-π 堆叠跨周期性边界（两苯环分居 z=0.5 Å 与 z=17.0 Å，20 Å 周期盒下最小镜像面距 = 3.5 Å）
+    let mut mol = Molecule::new();
+    mol.cell = Some(cell);
+    mol.source_sha256 = Some("audit_p7_07_pbc_rings".to_string());
+    let ring_xy = [
+        [1.40, 0.0],
+        [0.70, 1.212435565],
+        [-0.70, 1.212435565],
+        [-1.40, 0.0],
+        [-0.70, -1.212435565],
+        [0.70, -1.212435565],
+    ];
+    for &[x, y] in &ring_xy {
+        mol.atoms
+            .push(
+                PositionAngstrom([10.0 + x, 10.0 + y, 0.5]),
+                ElementIndex(6),
+                0,
+                0,
+                0,
+            )
+            .unwrap();
+    }
+    for &[x, y] in &ring_xy {
+        mol.atoms
+            .push(
+                PositionAngstrom([10.0 + x, 10.0 + y, 17.0]),
+                ElementIndex(6),
+                0,
+                1,
+                0,
+            )
+            .unwrap();
+    }
+    let ring_donor =
+        build_ring_checked(0, &[0, 1, 2, 3, 4, 5], &mol, OscComponentType::Donor).unwrap();
+    let ring_acc =
+        build_ring_checked(1, &[6, 7, 8, 9, 10, 11], &mol, OscComponentType::Acceptor).unwrap();
+    let params = PiStackingParams {
+        max_centroid_distance: 4.5,
+        max_face_distance: 4.0,
+        max_lateral_offset: 2.0,
+        parallel_angle_cutoff: 20.0,
+    };
+    let stack_a =
+        pi_stacking_with_grid(&mol, &[ring_donor.clone(), ring_acc.clone()], &params).unwrap();
+    let stack_b = pi_stacking_with_grid(&mol, &[ring_donor, ring_acc], &params).unwrap();
+    assert_eq!(stack_a, stack_b, "π-stacking must be bit-reproducible");
+    assert_eq!(
+        stack_a.face_to_face_count, 1,
+        "cross-PBC face-to-face π-stack must be detected"
+    );
+    assert_eq!(
+        stack_a.applied_params, params,
+        "OSC thresholds must be traceable in report"
+    );
+    let pair = &stack_a.stacking_pairs[0];
+    assert_eq!(pair.stacking_type, PiStackingType::FaceToFace);
+    assert!((pair.centroid_distance - 3.5).abs() < 1e-6);
+    assert!((pair.face_distance - 3.5).abs() < 1e-6);
+    assert!(pair.angle_degrees.abs() < 1e-6);
+
+    // 4. OSC 相界面估计跨周期性边界接触检测 + 必须显式标为 proxy 而非物理绝对面积
+    let labels = vec![
+        OscComponentType::Donor,
+        OscComponentType::Donor,
+        OscComponentType::Acceptor,
+        OscComponentType::Acceptor,
+    ];
+    // 给体在 x=0.6 Å，受体在 x=19.4 Å（20 Å 盒周期距离 = 1.2 Å <= cutoff 3.0 Å）
+    let pos_flat = vec![
+        0.6, 10.0, 10.0, 0.6, 11.0, 10.0, 19.4, 10.0, 10.0, 19.4, 11.0, 10.0,
+    ];
+    let phase_pbc_1 =
+        phase_metrics_with_pbc(&labels, &pos_flat, 2.0, 3.0, Some([20.0, 20.0, 20.0])).unwrap();
+    let phase_pbc_2 =
+        phase_metrics_with_pbc(&labels, &pos_flat, 2.0, 3.0, Some([20.0, 20.0, 20.0])).unwrap();
+    let phase_no_pbc = phase_metrics_with_pbc(&labels, &pos_flat, 2.0, 3.0, None).unwrap();
+    assert_eq!(phase_pbc_1, phase_pbc_2);
+    assert_eq!(phase_pbc_1.status, PhaseMetricsStatus::Valid);
+    assert!(
+        phase_pbc_1.interface_metric.contact_pair_count > 0,
+        "cross-PBC donor/acceptor contacts must be detected under PBC"
+    );
+    assert_eq!(
+        phase_no_pbc.interface_metric.contact_pair_count, 0,
+        "without PBC, 18.8 Å separation must produce 0 contacts"
+    );
+    assert!(
+        phase_pbc_1.interface_metric.is_heuristic_proxy,
+        "contact_area_proxy_angstrom2 MUST be explicitly marked as heuristic proxy"
+    );
+    assert!(
+        phase_pbc_1
+            .interface_metric
+            .discretization_error_note
+            .contains("NOT be reported as exact physical surface area")
+    );
+    assert!(phase_pbc_1.units.contains("Angstrom"));
+
+    // 5. 反例/边界：退化几何与空选区零假阳性检验
+    let collinear_err = dihedral_checked(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        Some(&cell),
+    );
+    assert!(matches!(collinear_err, Err(MeasureError::Degenerate(_))));
+
+    let empty_phase = phase_metrics_with_pbc(&[], &[], 2.0, 3.0, Some([20.0, 20.0, 20.0])).unwrap();
+    assert!(matches!(
+        empty_phase.status,
+        PhaseMetricsStatus::EmptyPhase { .. }
+    ));
+    assert_eq!(empty_phase.interface_metric.contact_pair_count, 0);
+    assert_eq!(
+        empty_phase.interface_metric.contact_area_proxy_angstrom2,
+        0.0
+    );
+
+    let donor_only = phase_metrics_with_pbc(
+        &[OscComponentType::Donor, OscComponentType::Donor],
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        2.0,
+        3.0,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        donor_only.status,
+        PhaseMetricsStatus::EmptyPhase { .. }
+    ));
+    assert_eq!(donor_only.interface_metric.contact_pair_count, 0);
+
+    // 退化共线环不得产出假阳性 π-π 堆叠
+    let mut deg_mol = Molecule::new();
+    for x in [0.0, 1.0, 2.0] {
+        deg_mol
+            .atoms
+            .push(PositionAngstrom([x, 0.0, 0.0]), ElementIndex(6), 0, 0, 0)
+            .unwrap();
+    }
+    assert!(build_ring_checked(0, &[0, 1, 2], &deg_mol, OscComponentType::Donor).is_err());
+}

@@ -61,3 +61,22 @@ This document summarizes the independent verification, external oracle reference
 
 `tests/integration/science_end_to_end.rs` (`verify_p5_14_*`) validates the complete workflow:
 `GRO + MDAnalysis/libxdrfile XTC (4 frames)` → `Timeline` → `SelectionSet` → `Kabsch RMSD / Streaming RMSF` + `OSC classification / phase_metrics / pi_stacking / endgroups` → `Excel CSV` + `GPU PNG (with embedded PNG tEXt source_hash chunk)`. Both exported CSV and exported GPU PNG preserve the exact input `source_hash`.
+
+---
+
+## 6. P7-07 Data Precision & Scientific Method Audit (`verify_p7_07`)
+
+`tests/integration/science_metrics.rs` (`verify_p7_07_pbc_cross_boundary_rmsd_dihedral_stacking_and_interface_proxy_oracle`) audits every quantitative scientific method against analytical/external oracles, cross-boundary periodic molecules, deterministic fixed-seed reproducibility, and zero false-positive degenerate guards:
+
+| Scientific Metric | Independent Oracle / Reference | Cross-PBC Boundary Coverage | Verified Error Bound | Units & Method Disclosure |
+| :--- | :--- | :--- | :--- | :--- |
+| **PBC Minimum-Image Distance** (`distance_checked`) | Closed-form analytic separation across `20 Å` box (`x = 0.8` vs `19.2 Å` → `1.6 Å`) | Yes (two molecules straddling `x = 0/20 Å`) | `< 1e-12 Å` | `Angstrom (Å)`; explicit PBC toggle |
+| **Angle & Signed Dihedral** (`angle_checked`, `dihedral_checked`) | Analytical `90°`, `±90°` antisymmetry, `±180°` trans across PBC wrap | Yes (4-atom chain straddling `x = 20/0 Å`) | `< 1e-10°` | `Degrees (°)` in `[0, 180]` / `[-180, 180]`; collinear/zero-length → `MeasureError::Degenerate` |
+| **Kabsch Alignment, RMSD & Streaming RMSF** (`kabsch_align`, `rmsf`) | Exact rigid transform (`det(R)=+1`) + fixed-seed `0x5EED_7070` perturbation & analytical 2-frame RMSF | N/A (rigid-body / trajectory space) | `< 1e-10 Å` (rigid); bitwise-identical across repeated runs | `Angstrom (Å)`; empty/`<3`/collinear/NaN → `TrajectoryAnalysisError` |
+| **OSC π–π Stacking** (`pi_stacking_with_grid`) | Parallel benzene rings straddling `z = 0/20 Å` (`z = 0.5` & `17.0 Å` → `3.500 Å`, `0.0°`) | Yes (periodic spatial grid `rem_euclid` wrap) | `< 1e-6 Å`, `< 1e-6°` | `Å` & `°`; active cutoffs logged in `applied_params` (never hardcoded as universal physical truth); collinear ring → `OscError::DegenerateRing` |
+| **OSC Phase Interface & Domain Metrics** (`phase_metrics_with_pbc`) | Cross-PBC donor/acceptor slab (`x = 0.6` vs `19.4 Å` in `20 Å` box → contacts detected under PBC, `0` without PBC) | Yes (fixed periodic spatial-hash neighbor wrapping in `phase.rs`) | Exact contact count; `±1 voxel` discretization note | `is_heuristic_proxy = true`; explicitly disclosed as **heuristic proxy**, NEVER exact physical surface area; empty/single-phase → `EmptyPhase` with `0.0` (zero false positives) |
+| **Trajectory XTC/TRR/DCD Bitstreams** (`P5-01`–`P5-03`, `P6-05`) | Independent `MDAnalysis` (`libmdaxdr` / CHARMM) oracle JSON | Yes (triclinic/orthogonal box vectors) | `≤ 0.002 Å` (XTC quantized), `≤ 1e-5 Å` (TRR/DCD float32) | Canonical `Å` and `ps`; topology/atom-count mismatch rejected |
+
+### Audit Fix Discovered During `P7-07`
+- While auditing cross-PBC donor/acceptor interface contacts in `crates/molnova-science/src/osc/phase.rs`, we found that `phase_metrics_with_pbc` computed spatial-hash cell keys without periodic modulo wrapping (`rem_euclid`), causing donor/acceptor pairs straddling periodic box boundaries to miss neighbor lookup even though `pbc_dist_sq` applied minimum-image correction. Fixed `contact_cell_key` and 27-neighbor lookup to wrap periodically when `box_size` is provided, and locked regression coverage in `verify_p7_07_*`.
+

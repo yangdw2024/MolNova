@@ -166,7 +166,34 @@ pub fn phase_metrics_with_pbc(
     }
 
     let inv_voxel = 1.0 / voxel;
-    let inv_cell = 1.0 / cutoff.max(0.5);
+    let cell_size = cutoff.max(0.5);
+    let inv_cell = 1.0 / cell_size;
+    let pbc_box = box_size.filter(|b| b[0] > 1e-6 && b[1] > 1e-6 && b[2] > 1e-6);
+    let pbc_dims = pbc_box.map(|[lx, ly, lz]| {
+        [
+            ((lx / cell_size).floor() as i32).max(1),
+            ((ly / cell_size).floor() as i32).max(1),
+            ((lz / cell_size).floor() as i32).max(1),
+        ]
+    });
+    let contact_cell_key = |p: [f64; 3]| -> (i32, i32, i32) {
+        if let (Some([lx, ly, lz]), Some([nx, ny, nz])) = (pbc_box, pbc_dims) {
+            let wrap = |v: f64, l: f64| {
+                let m = v % l;
+                if m < 0.0 { m + l } else { m }
+            };
+            let cx = ((wrap(p[0], lx) / lx) * (nx as f64)).floor() as i32;
+            let cy = ((wrap(p[1], ly) / ly) * (ny as f64)).floor() as i32;
+            let cz = ((wrap(p[2], lz) / lz) * (nz as f64)).floor() as i32;
+            (cx.rem_euclid(nx), cy.rem_euclid(ny), cz.rem_euclid(nz))
+        } else {
+            (
+                (p[0] * inv_cell).floor() as i32,
+                (p[1] * inv_cell).floor() as i32,
+                (p[2] * inv_cell).floor() as i32,
+            )
+        }
+    };
 
     // 1. 分块流式构建稀疏体素表与给体空间哈希网格（单次 O(N) 扫描）
     let mut voxel_votes: HashMap<(i32, i32, i32), (u32, u32)> = HashMap::new();
@@ -202,11 +229,7 @@ pub fn phase_metrics_with_pbc(
                     );
                     voxel_votes.entry(vk).or_insert((0, 0)).0 += 1;
 
-                    let ck = (
-                        (p[0] * inv_cell).floor() as i32,
-                        (p[1] * inv_cell).floor() as i32,
-                        (p[2] * inv_cell).floor() as i32,
-                    );
+                    let ck = contact_cell_key(p);
                     donor_grid.entry(ck).or_default().push(p);
                 }
                 OscComponentType::Acceptor => {
@@ -290,14 +313,31 @@ pub fn phase_metrics_with_pbc(
                 positions[idx * 3 + 1],
                 positions[idx * 3 + 2],
             ];
-            let cx = (pa[0] * inv_cell).floor() as i32;
-            let cy = (pa[1] * inv_cell).floor() as i32;
-            let cz = (pa[2] * inv_cell).floor() as i32;
+            let (cx, cy, cz) = contact_cell_key(pa);
 
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        if let Some(donors) = donor_grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                        let neighbor_key = if let Some([nx, ny, nz]) = pbc_dims {
+                            // 当网格维度 <= 2 时避免重复访问同一单元格
+                            if (nx == 1 && dx != 0)
+                                || (nx == 2 && dx == 1)
+                                || (ny == 1 && dy != 0)
+                                || (ny == 2 && dy == 1)
+                                || (nz == 1 && dz != 0)
+                                || (nz == 2 && dz == 1)
+                            {
+                                continue;
+                            }
+                            (
+                                (cx + dx).rem_euclid(nx),
+                                (cy + dy).rem_euclid(ny),
+                                (cz + dz).rem_euclid(nz),
+                            )
+                        } else {
+                            (cx + dx, cy + dy, cz + dz)
+                        };
+                        if let Some(donors) = donor_grid.get(&neighbor_key) {
                             for &pd in donors {
                                 if pbc_dist_sq(pa, pd, box_size) <= cutoff_sq {
                                     contact_pairs += 1;
