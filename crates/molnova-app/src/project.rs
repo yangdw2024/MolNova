@@ -267,13 +267,14 @@ pub fn validate_project_path(
     }
     validate_untrusted_identifier("path", &raw)?;
 
-    for comp in candidate.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err(ProjectError::PathTraversal {
-                path: raw.into_owned(),
-                reason: "parent directory traversal ('..') is forbidden".to_string(),
-            });
-        }
+    let has_parent_dir = candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir));
+    if has_parent_dir && (candidate.is_relative() || !policy.allow_external_source_approved) {
+        return Err(ProjectError::PathTraversal {
+            path: raw.into_owned(),
+            reason: "parent directory traversal ('..') is forbidden".to_string(),
+        });
     }
 
     let project_root = policy
