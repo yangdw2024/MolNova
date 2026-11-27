@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-01",
+    "test_selector":  "verify_p8_01",
+    "code_commit":  "05bcf12490d9707649406f175a26c3765fcbfb2b",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Built x86_64-pc-windows-msvc release binary via build-release.ps1 (--locked), generated multi-size assets/app_icon.ico + PerMonitorV2 DPI manifest, and verified isolated empty-directory execution loading embedded shaders",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 Release GPU screenshot rendered from isolated dist/release-stage/MolNova.exe",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

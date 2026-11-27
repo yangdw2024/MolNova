@@ -1,0 +1,47 @@
+{
+  "atom_count": 69110,
+  "bond_count": 0,
+  "bounds": {
+    "center": [
+      39.939998626708984,
+      41.724998474121094,
+      53.790000915527344
+    ],
+    "max": [
+      131.08999633789062,
+      123.29000091552734,
+      126.44000244140625
+    ],
+    "min": [
+      -51.209999084472656,
+      -39.84000015258789,
+      -18.860000610351562
+    ],
+    "radius": 142.2645263671875
+  },
+  "gpu": {
+    "adapter": "NVIDIA GeForce RTX 5060 Ti",
+    "backend": "Vulkan",
+    "device_id": 11524,
+    "device_type": "DiscreteGpu",
+    "driver": "NVIDIA",
+    "driver_info": "591.86",
+    "features": [
+      "IMMEDIATES",
+      "MULTI_DRAW_INDIRECT_COUNT",
+      "TIMESTAMP_QUERY",
+      "FLOAT32_FILTERABLE",
+      "BGRA8UNORM_STORAGE"
+    ],
+    "gpu_tier": "Discrete",
+    "limits": "max_buffer=4094MiB, max_storage_binding=2047MiB, max_tex_2d=32768",
+    "max_buffer_size": 4292870144,
+    "max_storage_binding": 2147483644,
+    "max_texture_dimension_2d": 32768,
+    "vendor": 4318
+  },
+  "open_path": "E:\\YDW\\Trae_VMD\\v5_blueprint\\MolNova_完整核验_全产品无人值守重建包_20261029\\90_原始进度快照_只读\\04_测试数据\\FClFCl_md2.gro",
+  "screenshot_path": "E:\\YDW\\Trae_VMD\\work\\MolNova\\evidence\\P8-01\\scene.png",
+  "source_sha256": "9197da8bc3290c7f33f2d29ea886d9c56367c000eeae4a584ddb91fbf0c0742c",
+  "status": "GPU_PROBED"
+}

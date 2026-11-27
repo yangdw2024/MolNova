@@ -1,0 +1,21 @@
+{
+  "task_id": "P8-01",
+  "command": [
+    "cargo",
+    "test",
+    "-p",
+    "molnova-app",
+    "--test",
+    "verify_f8_02",
+    "verify_p8_01"
+  ],
+  "cwd": "E:\\YDW\\Trae_VMD\\work\\MolNova",
+  "created": "2026-11-27T03:37:09.023048+00:00",
+  "exit_code": 0,
+  "elapsed_seconds": 1.5422,
+  "stdout_file": "run-0001.stdout",
+  "stdout_sha256": "a0c2132c3c7279e3575032b750b48e7d9e338926f8e78361398ff2a3a727ca03",
+  "stderr_file": "run-0001.stderr",
+  "stderr_sha256": "63a9238ba65c445e62ab9ed1a066a18f334e898a389787d02b202a89824de496",
+  "platform": "win32"
+}
