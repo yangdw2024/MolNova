@@ -1,0 +1,658 @@
+
+running 20 tests
+test app::tests::verify_f1_07_load_job_and_scene_preservation ... ok
+test diagnostics::p4_05_tests::verify_p4_05_budget_defaults_pinned_roi_and_1m_to_10m_bounded_pressure ... ok
+test diagnostics::p4_05_tests::verify_p4_05_cancel_reopen_release_and_negative_budget_guards ... ok
+test file_menu::verify_p6_01_tests::verify_p6_01_renamed_txt_magic_sniffing_atom_batch_sink_and_cancel ... ok
+test compat_roundtrip_tests::verify_p6_12_full_compat_matrix_roundtrip_malformed_and_ui_policy ... ok
+test input::verify_p5_09_tests::verify_p5_09_focus_mouse_capture_and_ctrl_text_suppression ... ok
+test file_menu::verify_p6_01_tests::verify_p6_01_unknown_format_lists_supported_and_gui_screenshot ... ok
+test input::verify_p5_09_tests::verify_p5_09_freefly_orbit_seamless_switch_speed_scale_and_no_nan ... ok
+test panels::console::verify_p6_11_tests::verify_p6_11_macro_whitelist_deterministic_replay_sandbox_and_console_ui ... ok
+test panels::osc::verify_p5_10_tests::verify_p5_10_disabled_without_labels_no_element_guess_and_csv_conflict_policy ... ok
+test panels::selection::verify_p6_10_tests::verify_p6_10_dsl_bitset_million_atoms_quoted_neg_resid_injection_and_ui ... ok
+test panels::timeline::p5_04_tests::verify_p5_04_100m_slow_frame_cancel_nonblocking_and_zero_frame_boundaries ... ok
+test panels::osc::verify_p5_10_tests::verify_p5_13_xvg_parsing_multi_series_excel_csv_and_mixed_column_rejection ... ok
+test panels::timeline::p5_04_tests::verify_p5_04_rapid_scrub_latest_only_loop_bounds_and_project_persistence ... ok
+test science_end_to_end_tests::verify_p5_14_negative_mismatched_xtc_and_unlabeled_osc_guard ... ok
+test science_end_to_end_tests::verify_p5_14_gro_xtc_timeline_selection_rmsd_osc_csv_png_e2e ... ok
+test tests::verify_f2_05_winit_egui_composite_rendering_and_interaction_isolation ... ok
+test tests::verify_f2_07_camera_orbit_pan_zoom_fit_and_viewport_navigation ... ok
+test tests::verify_f2_06_file_menu_drag_drop_and_load_state_machine ... ok
+test tests::verify_f2_08_real_molecule_viewport_smoke_and_evidence ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.15s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_f0_04_molnova_diagnose_cli ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+
+
+running 1 test
+test verify_f3_01_real_pdb_e2e_and_metadata_closure ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.43s
+
+
+running 1 test
+test verify_f3_02_real_gro_e2e_and_box_closure ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s
+
+
+running 1 test
+test verify_f3_04_gpu_picking_and_selection_contracts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.46s
+
+
+running 1 test
+test verify_f3_05_measurement_geometry_pbc_csv_and_gui ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+
+
+running 1 test
+test verify_f4_01_virtual_structure_tree_and_inspector ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.05s
+
+
+running 1 test
+test verify_f4_02_menus_selection_and_input_routing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.69s
+
+
+running 1 test
+test verify_f4_03_project_session_and_preferences ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.88s
+
+
+running 1 test
+test verify_f4_04_png_csv_and_scientific_report ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.49s
+
+
+running 2 tests
+test verify_p7_01_five_core_user_journeys_and_failure_diagnostics ... ok
+test verify_f4_05_mvp_comprehensive_gate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.66s
+
+
+running 1 test
+test verify_f8_01_cross_module_full_pipeline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+
+running 1 test
+test verify_f8_02_windows_packaging_and_installer_artifacts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+
+running 1 test
+test verify_f8_03_final_delivery_and_quality_gate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+
+running 1 test
+test verify_f8_04_long_term_stability_and_ui_review ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s
+
+
+running 1 test
+test verify_p0_01_workspace_and_toolchain_initialization ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 1 test
+test verify_p0_02_dependency_locking_and_license_manifest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+
+running 1 test
+test verify_p0_03_quality_command_entry_scripts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.30s
+
+
+running 1 test
+test verify_p0_04_unified_diagnostics_and_error_domains ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p0_05_device_detection_and_compatibility_tier ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+
+running 1 test
+test verify_p0_06_deterministic_golden_data_and_fixtures ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p0_07_minimal_window_and_surface_lifecycle ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+
+running 1 test
+test verify_p0_08_exact_sphere_and_depth_test ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+
+running 1 test
+test verify_p0_09_evidence_protocol_and_performance_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_01_atom_id_stability_and_coordinate_units ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_02_soa_attribute_column_invariants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_03_element_library_and_atom_name_dictionary ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_04_hybrid36_decode_and_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_05_pdb_fixed_column_parsing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_06_pdb_conect_and_bond_deduplication ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_p1_07_gro_parsing_precision_and_units ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 5 tests
+test verify_p1_08_boundary_degenerate_rejected ... ok
+test verify_p1_08_different_box_sizes ... ok
+test verify_p1_08_minimum_image_no_pbc ... ok
+test verify_p1_08_orthogonal_unit_cell_3_component ... ok
+test verify_p1_08_triclinic_unit_cell_9_component ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 4 tests
+test verify_p1_09_boundary_and_negative_lookups ... ok
+test verify_p1_09_different_chains_same_resid_not_merged ... ok
+test verify_p1_09_insertion_codes_not_merged ... ok
+test verify_p1_09_stable_mapping_idempotence ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p1_10_degenerate_repeated_and_collinear_points ... ok
+test verify_p1_10_golden_angles_and_dihedrals ... ok
+test verify_p1_10_pbc_minimum_image_separation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p1_11_cross_pbc_bond_inference ... ok
+test verify_p1_11_default_disabled_policy ... ok
+test verify_p1_11_tightly_packed_molecules_no_intermolecular_bonds ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p1_12_cancellable_load_job ... ok
+test verify_p1_12_nonexistent_and_invalid_path_handled_gracefully ... ok
+test verify_p1_12_normal_load_job_completion ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+
+running 2 tests
+test verify_p1_13_duplicate_source_serials_diagnosed ... ok
+test verify_p1_13_cold_payload_f64_precision_recovery ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p1_14_core_types_and_hybrid36_roundtrip ... ok
+test verify_p1_14_core_geometric_and_buffer_isolation ... ok
+test verify_p1_14_parser_roundtrip_pdb_and_gro ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p2_01_gpu_atom_compact_pod_layout ... ok
+test verify_p2_01_1000_random_records_cpu_wgsl_bitwise_consistency ... ok
+test verify_p2_01_quantization_boundary_precision ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test verify_p2_02_pan_zoom_factor_and_preset_views ... ok
+test verify_p2_02_orbit_360_degrees_geometric_equivalence ... ok
+test verify_p2_02_zero_atoms_fit_safe_default ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test verify_p2_03_sulfur_hydrogen_radius_ratio ... ok
+test verify_p2_03_impostor_sphere_screen_bounding_and_multiview ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+
+running 2 tests
+test verify_p2_04_fs_lighting_and_no_square_billboard_edges ... ok
+test verify_p2_04_depth_occlusion_and_picking_consistency ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+
+running 2 tests
+test verify_p2_05_color_consistency_between_points_and_sphere ... ok
+test verify_p2_05_single_atom_points_rendering_not_blank ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+
+running 2 tests
+test verify_p2_06_zero_length_bond_safely_skipped ... ok
+test verify_p2_06_cylinder_instance_connects_atoms_under_rotation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+
+running 2 tests
+test verify_p2_07_background_and_minimized_window_returns_none ... ok
+test verify_p2_07_overlapping_spheres_picks_front_atom ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+
+running 2 tests
+test verify_p2_08_lod_switching_preserves_selection_set ... ok
+test verify_p2_08_100k_rectangle_pick_matches_cpu_oracle ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.69s
+
+
+running 2 tests
+test verify_p2_09_repeat_resize_50_times_no_panic ... ok
+test verify_p2_09_pipeline_caching_and_camera_interaction_scheduling ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+
+running 3 tests
+test verify_p2_10_distinct_elements_and_fallback_palettes ... ok
+test verify_p2_10_consistent_selection_hidden_and_large_system_lod ... ok
+test verify_p2_10_four_representation_switch_no_state_leak_gpu ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+
+running 31 tests
+test verify_p3_01_loading_cancel_to_nofile_no_residual_and_race_safe ... ok
+test verify_p3_01_typed_command_dispatch_undo_redo_and_activity_log ... ok
+test verify_p3_01_empty_state_all_widgets_no_panic ... ok
+test verify_p3_02_default_zh_and_bilingual_key_parity ... ok
+test verify_p3_02_long_error_wraps_without_truncating_file_path ... ok
+test verify_p3_03_missing_recent_clearable_error_and_retry ... ok
+test verify_p3_03_overwrite_confirm_atomic_save_and_large_file_cache_prompt ... ok
+test verify_p3_02_cjk_system_font_fallback_and_layout_switch ... ok
+test verify_p3_04_mouse_orbit_pan_zoom_space_hand_and_shift_right_pan ... ok
+test verify_p3_04_rapid_r_p_toggle_no_false_box_select_and_focus_isolation ... ok
+test verify_p3_05_gro_no_bonds_notice_and_lod_auto_manual_toggle ... ok
+test verify_p3_05_preferences_persist_and_restore_representation_color ... ok
+test verify_p3_03_unicode_chinese_space_path_open_and_restart_restore ... ok
+test verify_p3_06_cross_chain_same_resid_distinct_entries_and_na_metadata ... ok
+test verify_p3_06_ten_million_virtual_scroll_fast_no_freeze ... ok
+test verify_p3_05_switch_200_times_gpu_no_buffer_leak ... ok
+test verify_p3_07_selection_store_bitvec_matches_golden_bitset ... ok
+test verify_p3_08_measure_f64_oracle_validation_errors_csv_and_project_restore ... ok
+test verify_p3_07_selection_persists_across_rerender_and_lod_switch ... ok
+test verify_p3_09_100_hide_undo_cycles_restore_exact_visibility ... ok
+test verify_p3_09_soft_delete_requires_confirmation_is_undoable_and_export_only ... ok
+test verify_p3_10_status_alerts_proxy_view_progress_and_privacy_redaction ... ok
+test verify_p3_11_bookmarks_quaternion_aspect_restore_and_pbc_policy ... ok
+test verify_p3_11_empty_fit_and_large_coord_sphere_centering ... ok
+test verify_p3_12_corrupt_json_preserved_and_source_mismatch_reimport ... ok
+test verify_p3_12_save_restart_open_restores_ui_selection_and_unicode_paths ... ok
+test verify_p3_08_overlay_wgsl_gpu_validation_and_camera_tracking ... ok
+test verify_p3_13_selection_csv_precision_bom_bilingual_and_camera_json ... ok
+test verify_p3_14_panel_scroll_collapse_and_shortcut_conflict_isolation ... ok
+test verify_p3_13_offscreen_png_transparent_opaque_and_max_dimension_guard ... ok
+test verify_p3_14_resolution_dpi_matrix_critical_dialogs_and_non_hue_status ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s
+
+
+running 1 test
+test test_stress_scale_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+
+running 6 tests
+test test_security_corrupted_crc_storage ... ok
+test test_security_giant_volume_dimensions ... ok
+test test_security_deep_selection_dsl_recursion ... ok
+test test_security_non_finite_coordinates_xyz ... ok
+test test_security_self_loop_bonds_and_oob_bonds ... ok
+test test_security_ultra_long_lines_xyz ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 4 tests
+test fixtures::p4_10_tests::verify_p4_10_blocked_disk_guard_and_corrupt_file_rejection ... ok
+test metrics::p4_11_tests::verify_p4_11_negative_missing_fields_cherry_pick_1pct_and_over_2gb_rejection ... ok
+test fixtures::p4_10_tests::verify_p4_10_sizes_0_1_65536_65537_replay_checksums_and_oracle_100m ... ok
+test metrics::p4_11_tests::verify_p4_11_real_1080p_320k_10m_100m_benchmark_metrics_and_2gb_private_bytes_gate ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test verify_f1_08_real_data_inspection ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.03s
+
+
+running 1 test
+test verify_f0_04_mnbench_cli_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+
+
+running 1 test
+test verify_f3_06_real_320k_benchmark_and_stats_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.32s
+
+
+running 1 test
+test verify_f5_04_million_and_10m_streaming_integrity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.73s
+
+
+running 1 test
+test verify_f5_05_reproducible_gpu_memory_perf_gate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.11s
+
+
+running 3 tests
+test verify_p2_11_cli_contract_and_negative_boundaries ... ok
+test verify_p2_11_static_benchmark_report_fields_and_reproducibility ... ok
+test verify_p2_11_three_fixed_poses_hidden_color_and_drift_vs_black_screen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+
+
+running 9 tests
+test dcd::verify_p6_05_tests::verify_p6_05_trr_dcd_indexed_random_access_mda_golden_and_errors ... ok
+test mol_sdf::verify_p6_02_tests::verify_p6_02_v3000_unsupported_invalid_element_and_bond_index_line_numbers ... ok
+test dx::verify_p6_07_tests::verify_p6_07_cube_dx_sampling_units_negative_step_and_disk_streaming ... ok
+test parse_invariants_tests::verify_p7_02_fuzz_12k_malformed_inputs_and_bitset_geometry_invariants ... ok
+test mol_sdf::verify_p6_02_tests::verify_p6_02_xyz_2frame_policy_mol_v2000_fixed_cols_bond_dedup_and_sink ... ok
+test psf::verify_p6_03_tests::verify_p6_03_mol2_pqr_psf_positive_and_mismatch_boundaries ... ok
+test vasp::verify_p6_04_tests::verify_p6_04_vasp_poscar_nonorthogonal_direct_scale_and_vasp4_boundary ... ok
+test xdatcar::verify_p6_06_tests::verify_p6_06_lammps_id_remap_triclinic_scaled_typemap_and_xdatcar_nonorthogonal ... ok
+test xsf::verify_p6_08_tests::verify_p6_08_mrc_endian_axis_perm_phi_variants_and_xsf_axsf ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.09s
+
+
+running 1 test
+test test_verify_f7_01_full_suite ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+
+running 1 test
+test test_verify_f7_02_full_suite ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+
+running 1 test
+test verify_f7_03_volumetric_pipeline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+
+running 13 tests
+test atom::tests::atom_buffer_invariant ... ok
+test atom::tests::verify_f1_03_soa_consistency_and_negative_cases ... ok
+test element::tests::test_element_from_symbol ... ok
+test element::tests::elements_118 ... ok
+test element::tests::test_element_properties ... ok
+test measurement::tests::test_angle ... ok
+test measurement::tests::test_dihedral_signed_and_degenerate ... ok
+test measurement::tests::test_distance ... ok
+test residue::tests::verify_f1_02_dictionaries_and_unknown_diagnostics ... ok
+test selection::tests::test_selection_set_contracts ... ok
+test sha256::tests::test_sha256_nist_vectors ... ok
+test units::tests::test_unit_conversions ... ok
+test element::tests::verify_f1_02_elements_and_pdb_disambiguation ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+
+running 3 tests
+test verify_f0_02_golden_reference_and_sha256 ... ok
+test verify_f0_01_clean_windows_workspace_and_toolchain ... ok
+test verify_f0_03_strict_gate_and_evidence_protocol ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+
+running 10 tests
+test tile_quantization::verify_p4_02_negative_large_translation_zero_extent_and_negative_guards ... ok
+test verify_p4_01_header_directory_sidecar_roundtrip_and_atom_hash_match ... ok
+test verify_p4_01_reject_truncated_bad_crc_unordered_offset_version_and_endian ... ok
+test verify_p4_03_negative_bounds_and_selection_migration_on_cache_rebuild ... ok
+test tile_quantization::verify_p4_02_64a_error_bound_and_auto_split_extremes ... ok
+test verify_p4_04_disk_full_abnormal_drop_and_crc_corruption_preserve_old_cache ... ok
+test verify_p4_03_variable_tiles_over_65536_resident_and_paged_binary_search ... ok
+test verify_p4_06_500_random_scenes_zero_false_negatives_and_deterministic_order ... ok
+test verify_p4_06_boundaries_straddling_near_far_inside_bbox_zero_extent_and_invalid ... ok
+test verify_p4_04_streaming_empty_1m_10m_roundtrip_and_random_1000_atoms ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.76s
+
+
+running 15 tests
+test fixture_gen::tests::test_minimal_pdb_generation ... ok
+test fixture_gen::tests::test_minimal_gro_generation ... ok
+test gro::tests::test_nm_to_angstrom ... ok
+test gro::tests::test_parse_minimal_gro ... ok
+test hybrid36::tests::hybrid36_boundary ... ok
+test hybrid36::tests::test_decimal ... ok
+test hybrid36::tests::test_hybrid36_upper ... ok
+test hybrid36::tests::test_invalid_char ... ok
+test hybrid36::tests::test_mixed_case_error ... ok
+test hybrid36::tests::verify_f1_01_serial_schemes_and_real_pdb ... ok
+test gro::tests::verify_f1_06_gro_fixed_columns_box_and_real_data ... ok
+test pdb::tests::test_parse_minimal_pdb ... ok
+test load::tests::load_real_formats ... ok
+test pdb::tests::verify_f1_04_pdb_fixed_columns_and_real_data ... ok
+test pdb::tests::verify_f1_05_conect_disambiguation_and_real_pdb ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.06s
+
+
+running 1 test
+test verify_f5_01_mnov_roundtrip_and_corruption_guards ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.00s
+
+
+running 23 tests
+test camera::tests::test_camera_default ... ok
+test camera::tests::test_camera_robustness_and_boundary_cases ... ok
+test camera::tests::test_view_proj_matrix ... ok
+test cartoon::verify_p5_07_tests::verify_p5_07_chain_icode_breaks_single_residue_and_roi_guard ... ok
+test context::tests::verify_f2_01_real_gpu_probe_and_no_fake_unknown ... ok
+test gpu_types::tests::test_gpu_atom_from_element_mapping ... ok
+test gpu_types::tests::test_gpu_atom_memory_layout_and_stride ... ok
+test cartoon::verify_p5_07_tests::verify_p5_07_gpu_cartoon_and_spheres_shared_depth_coexistence ... ok
+test pipelines::tests::verify_f2_03_sphere_impostor_and_depth_occlusion ... ok
+test post::ssao::verify_p5_08_tests::verify_p5_08_gpu_impostor_depth_ssao_picking_invariance_and_rotation ... ok
+test pipelines::tests::verify_f3_03_four_representations_and_bonds_differ ... ok
+test renderer::tests::verify_f2_02_depth_target_resize_and_60_frames ... ok
+test post::ssao::verify_p5_08_tests::verify_p5_08_tier_gate_sample_clamp_and_viewport_resize_rebuild ... ok
+test stats::p4_12_tests::verify_p4_12_negative_memory_leak_slope_unrecovered_device_lost_and_boundaries ... ok
+test upload::p4_08_tests::verify_p4_08_disk_throttle_slow_ssd_banner_and_negative_guards ... ok
+test stats::p4_12_tests::verify_p4_12_100_open_close_cycles_device_lost_rebuild_and_100m_query_selection ... ok
+test upload::p4_08_tests::verify_p4_08_rapid_50_zooms_bounded_dedup_and_click_unloaded_atom_loads_precise_first ... ok
+test upload::p4_09_tests::verify_p4_09_device_lost_rebuild_from_disk_and_negative_binding_limit_guards ... ok
+test upload::p4_09_tests::verify_p4_09_256mib_limit_100_camera_moves_bounded_vram_and_frame_upload_budget ... ok
+test visibility::p4_07_tests::verify_p4_07_100m_panorama_budget_proxy_click_refinement_and_negative_guards ... ok
+test visibility::p4_07_tests::verify_p4_07_lod_thresholds_15pct_hysteresis_no_flicker_and_forced_fine ... ok
+test volume::verify_p6_09_tests::verify_p6_09_isosurface_sphere_topology_chunk_budget_slice_and_picking ... ok
+test upload::tests::verify_f2_04_gpu_atom_pod_upload_and_multiscale_rendering ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.79s
+
+
+running 1 test
+test verify_f5_02_octree_frustum_and_lod_contracts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.88s
+
+
+running 1 test
+test verify_f5_03_tile_cache_scheduler_and_streaming_upload ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+
+running 14 tests
+test gro_trajectory::p5_03_tests::verify_p5_03_atom_count_mismatch_zero_frames_and_truncated_tail_rejected ... ok
+test osc::endgroups::verify_p5_12_endgroup_tests::verify_p5_12_endgroup_templates_pbc_grid_and_custom_cutoffs ... ok
+test osc::phase::osc_phase_tests::verify_p5_11_empty_phase_zero_and_invalid_parameter_guards ... ok
+test gro_trajectory::p5_03_tests::verify_p5_03_three_concatenated_gro_frames_time_extraction_triclinic_and_offset_index ... ok
+test osc::phase::osc_phase_tests::verify_p5_11_planar_two_slab_analytical_trend_and_streaming_grid ... ok
+test osc::stacking::verify_p5_12_stacking_tests::verify_p5_12_parallel_rings_3_5a_pbc_templates_and_degenerate_error ... ok
+test secondary_structure::verify_p5_06_tests::verify_p5_06_incomplete_backbone_unknown_and_non_protein_negative ... ok
+test trajectory::p5_01_tests::verify_p5_01_0_1_100_frames_random_seek_double_buffer_and_disk_index ... ok
+test secondary_structure::verify_p5_06_tests::verify_p5_06_golden_pdb_header_and_heuristic_assignments ... ok
+test trajectory_analysis::science_metrics_tests::verify_p5_05_empty_selection_collinear_degenerate_and_negative_guards ... ok
+test trajectory::p5_01_tests::verify_p5_01_topology_mismatch_rejected_and_atom_id_residue_preserved ... ok
+test trajectory_analysis::science_metrics_tests::verify_p5_05_kabsch_rigid_transform_zero_rmsd_and_two_frame_rmsf_golden ... ok
+test xtc::p5_02_tests::verify_p5_02_truncated_and_corrupt_bitstream_never_panic ... ok
+test xtc::p5_02_tests::verify_p5_02_compressed_and_uncompressed_boundaries_0_9_10_11_vs_independent_oracle ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.78s
+
+
+running 1 test
+test verify_f6_01_xtc_gro_trajectory_cache_and_timeline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.63s
+
+
+running 1 test
+test verify_f6_02_secondary_structure_cartoon_ssao_and_freefly ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+
+running 1 test
+test test_verify_f6_03_full_suite ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

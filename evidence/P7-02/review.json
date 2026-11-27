@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-02",
+    "test_selector":  "verify_p7_02",
+    "code_commit":  "8c70d2a09b7d6d5d8b7fb61c8e9ccbbb876fbfa7",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "12,000 malformed/invalid-UTF8/oversized fuzz inputs + 500 bit-packed SelectionBitset/SelectionStore + 500 geometry invariants pass with zero panics \u0026 bounded RAM (fixed real PSF/XYZ/VASP/LAMMPS/XDATCAR/CUBE prealloc OOM DoS)",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

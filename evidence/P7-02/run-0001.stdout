@@ -1,0 +1,6 @@
+
+running 1 test
+test parse_invariants_tests::verify_p7_02_fuzz_12k_malformed_inputs_and_bitset_geometry_invariants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.06s
+
