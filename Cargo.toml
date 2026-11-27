@@ -49,3 +49,13 @@ panic = "abort"
 [profile.dev]
 opt-level = 0
 debug = true
+
+[workspace.metadata.molnova]
+product_name = "MolNova v4.2"
+semver = "4.2.0"
+target_triple = "x86_64-pc-windows-msvc"
+app_icon = "assets/app_icon.ico"
+dpi_manifest = "packaging/molnova.exe.manifest"
+i18n_resources = ["assets/i18n/zh-CN.json", "assets/i18n/en-US.json"]
+shaders_embedded = true
+

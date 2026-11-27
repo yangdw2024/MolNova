@@ -169,3 +169,135 @@ fn verify_f8_02_windows_packaging_and_installer_artifacts() {
     let _ = fs::remove_dir_all(&temp_dir);
     println!("=== All F8-02 Packaging & Installer assertions passed! ===");
 }
+
+#[test]
+fn verify_p8_01_release_build_icon_manifest_and_clean_directory_execution() {
+    use std::process::Command;
+
+    let root = get_project_root();
+
+    // 1. 校验 Cargo.toml、scripts/build-release.ps1、packaging/molnova.exe.manifest 与 assets/app_icon.ico
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo_toml.contains("[workspace.metadata.molnova]"));
+    assert!(cargo_toml.contains("x86_64-pc-windows-msvc"));
+    assert!(cargo_toml.contains("assets/app_icon.ico"));
+    assert!(cargo_toml.contains("shaders_embedded = true"));
+
+    let build_ps1 =
+        fs::read_to_string(root.join("scripts/build-release.ps1")).expect("read build-release.ps1");
+    assert!(build_ps1.contains("x86_64-pc-windows-msvc"));
+    assert!(build_ps1.contains("cargo build --release --locked"));
+    assert!(build_ps1.contains("LASTEXITCODE"));
+    assert!(build_ps1.contains("BuildTools"));
+
+    let manifest = fs::read_to_string(root.join("packaging/molnova.exe.manifest"))
+        .expect("read molnova.exe.manifest");
+    assert!(manifest.contains("PerMonitorV2"));
+    assert!(manifest.contains("asInvoker"));
+
+    // 2. 校验 assets/app_icon.ico 为合法多尺寸 Windows ICO（魔数 00 00 01 00，含 >= 3 个图标尺寸）
+    let ico_bytes = fs::read(root.join("assets/app_icon.ico")).expect("read app_icon.ico");
+    assert!(ico_bytes.len() > 64, "app_icon.ico too small");
+    assert_eq!(&ico_bytes[0..4], &[0x00, 0x00, 0x01, 0x00]);
+    let icon_count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+    assert!(
+        icon_count >= 3,
+        "expected multi-size ICO (>=3), got {icon_count}"
+    );
+
+    // 3. 正例：将 Release molnova.exe + resources 复制到完全空白的隔离临时目录运行，验证内嵌 shader 与 GPU 离屏渲染正常
+    let release_exe = root.join("target/release/molnova.exe");
+    assert!(
+        release_exe.is_file(),
+        "Release binary missing at {} (run scripts/build-release.ps1 -SkipPackaging first)",
+        release_exe.display()
+    );
+
+    let isolated_dir = std::env::temp_dir().join(format!(
+        "molnova_p8_01_clean_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let res_dir = isolated_dir.join("resources").join("i18n");
+    fs::create_dir_all(&res_dir).unwrap();
+
+    let copied_exe = isolated_dir.join("MolNova.exe");
+    fs::copy(&release_exe, &copied_exe).unwrap();
+    fs::copy(
+        root.join("packaging/molnova.exe.manifest"),
+        isolated_dir.join("MolNova.exe.manifest"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("assets/app_icon.ico"),
+        isolated_dir.join("resources/app_icon.ico"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("assets/i18n/zh-CN.json"),
+        res_dir.join("zh-CN.json"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("assets/i18n/en-US.json"),
+        res_dir.join("en-US.json"),
+    )
+    .unwrap();
+
+    let diag_out = isolated_dir.join("diag.json");
+    let png_out = isolated_dir.join("scene.png");
+    let out = Command::new(&copied_exe)
+        .current_dir(&isolated_dir)
+        .args([
+            "--diagnose-json",
+            diag_out.to_str().unwrap(),
+            "--screenshot",
+            png_out.to_str().unwrap(),
+            "--width",
+            "800",
+            "--height",
+            "450",
+        ])
+        .output()
+        .expect("launch isolated MolNova.exe");
+    assert!(
+        out.status.success(),
+        "Isolated MolNova.exe must succeed (exit {:?}): stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let diag_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&diag_out).unwrap()).unwrap();
+    assert_eq!(diag_val["status"].as_str(), Some("GPU_PROBED"));
+    assert!(!diag_val["gpu"]["adapter"].as_str().unwrap_or("").is_empty());
+    let png_bytes = fs::read(&png_out).unwrap();
+    assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    let w = u32::from_be_bytes(png_bytes[16..20].try_into().unwrap());
+    let h = u32::from_be_bytes(png_bytes[20..24].try_into().unwrap());
+    assert_eq!((w, h), (800, 450));
+
+    // 4. 反例：非法 CLI 参数必须传播非零退出码（exit code propagation）
+    let bad_out = Command::new(&copied_exe)
+        .current_dir(&isolated_dir)
+        .arg("--invalid-flag-p8-01")
+        .output()
+        .expect("run invalid flag");
+    assert!(
+        !bad_out.status.success(),
+        "Invalid CLI argument must return non-zero exit code"
+    );
+
+    // 5. 边界：--help 正常返回 0
+    let help_out = Command::new(&copied_exe)
+        .current_dir(&isolated_dir)
+        .arg("--help")
+        .output()
+        .expect("run --help");
+    assert!(help_out.status.success());
+
+    let _ = fs::remove_dir_all(&isolated_dir);
+}
