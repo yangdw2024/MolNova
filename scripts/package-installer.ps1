@@ -1,14 +1,19 @@
 # package-installer.ps1 - Build Windows per-user Installer via Inno Setup (P8-03)
 param(
-    [string]$Version = "4.2.0"
+    [string]$Version = "4.2.0",
+    [string]$IsccPath = ""
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
 function Build-WindowsInstaller {
-    param([string]$Ver = "4.2.0")
+    param(
+        [string]$Ver = "4.2.0",
+        [string]$ExplicitIscc = ""
+    )
 
     $distDir = Join-Path $projectRoot "dist"
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -27,15 +32,27 @@ function Build-WindowsInstaller {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    # Search for real Inno Setup 6 compiler (ISCC.exe)
-    $isccPaths = @(
+    # Search for real Inno Setup 6/7 compiler (ISCC.exe)
+    $isccPaths = @()
+    if ($ExplicitIscc) { $isccPaths += $ExplicitIscc }
+    if ($env:ISCC_PATH) { $isccPaths += $env:ISCC_PATH }
+    $isccPaths += @(
         "iscc",
+        "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        "C:\Program Files\Inno Setup 7\ISCC.exe",
         "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe"
+        "C:\Program Files\Inno Setup 6\ISCC.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        "D:\Inno Setup 7\ISCC.exe",
+        "D:\Inno Setup 6\ISCC.exe",
+        "E:\Inno Setup 7\ISCC.exe",
+        "E:\Inno Setup 6\ISCC.exe"
     )
 
     $iscc = $null
     foreach ($p in $isccPaths) {
+        if (-not $p) { continue }
         $cmd = Get-Command $p -ErrorAction SilentlyContinue
         if ($cmd) {
             $iscc = $cmd.Source
@@ -59,7 +76,14 @@ function Build-WindowsInstaller {
         }
         $instHash = (Get-FileHash -Path $installerExe -Algorithm SHA256).Hash.ToLower()
         $instBytes = (Get-Item $installerExe).Length
-        Add-Content -Path (Join-Path $distDir "SHA256SUMS.txt") -Value "$instHash  MolNova-$Ver-windows-x64-Setup.exe"
+        $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
+        $entryName = "MolNova-$Ver-windows-x64-Setup.exe"
+        $existingLines = @()
+        if (Test-Path $sumsPath) {
+            $existingLines = Get-Content -Path $sumsPath | Where-Object { $_ -and ($_ -notmatch [regex]::Escape($entryName)) }
+        }
+        $existingLines += "$instHash  $entryName"
+        [System.IO.File]::WriteAllText($sumsPath, (($existingLines -join "`n") + "`n"), $utf8NoBom)
         $statusObj = [ordered]@{
             status = "BUILT"
             version = $Ver
@@ -68,6 +92,7 @@ function Build-WindowsInstaller {
             installer_bytes = [int64]$instBytes
             installer_sha256 = $instHash
             portable_fallback = "dist/MolNova-portable.zip"
+            clean_vm_install_upgrade_uninstall = "BLOCKED_EXTERNAL"
             signed = $false
         }
         [System.IO.File]::WriteAllText($statusPath, (($statusObj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
@@ -93,5 +118,5 @@ function Build-WindowsInstaller {
     }
 }
 
-Build-WindowsInstaller -Ver $Version
+Build-WindowsInstaller -Ver $Version -ExplicitIscc $IsccPath
 exit 0

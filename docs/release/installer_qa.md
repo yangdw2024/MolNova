@@ -31,14 +31,14 @@
 | :--- | :---: | :--- |
 | `packaging/installer.iss` 单用户/快捷方式/数据保留静态与模拟审计 | **PASS** | `verify_p8_03` 验证所有 Inno Setup 规范字段及模拟安装/升级/卸载周期不损毁 `.mproj` |
 | 便携版兜底交付（`dist/MolNova-portable.zip`） | **PASS** | 已通过 `P8-02` 全新中文空格路径解压与真实 GPU 渲染验收 |
-| Inno Setup `ISCC.exe` 编译真实 `Setup.exe` | **BLOCKED_TOOL** | 本地构建机未安装 Inno Setup 6（`ISCC.exe` 缺失）；脚本严禁拷贝 `molnova.exe` 冒充安装程序，已在 `dist/installer_status.json` 如实标记 `BLOCKED_TOOL` |
-| 干净 Windows 虚拟机安装/升级/卸载三件套 | **BLOCKED_EXTERNAL** | 需先安装 Inno Setup 6（`winget install JRSoftware.InnoSetup`）生成 `MolNova-4.2.0-windows-x64-Setup.exe`，再在干净 Windows VM 上执行安装/覆盖升级/卸载并核验 `.mproj` 留存 |
+| Inno Setup `ISCC.exe` 编译真实 `Setup.exe` | **PASS** | 已由本机 `D:\Inno Setup 7\ISCC.exe`（Inno Setup 7.0.1-beta）真实编译生成 `dist/MolNova-4.2.0-windows-x64-Setup.exe`（`5,322,596 B` / 5.08 MB，SHA-256 `f92d76f213af026188f07a04b5aaff6eeba1291903b85c28a3d75afd8574fe32`），并在 `dist/installer_status.json` 标记 `BUILT` |
+| 干净 Windows 虚拟机安装/升级/卸载三件套 | **BLOCKED_EXTERNAL** | 安装包已生成，待在干净 Windows 10/11 VM 上执行实际安装/覆盖升级/卸载并核验 `.mproj` 留存 |
 
 ---
 
-## 3. 在安装 Inno Setup 6 后的复现步骤
+## 3. 复现步骤
 
 ```powershell
-winget install JRSoftware.InnoSetup
+# 自动探测 PATH / Inno Setup 6/7（也支持 -IsccPath 或 $env:ISCC_PATH）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-installer.ps1 -Version 4.2.0
 ```

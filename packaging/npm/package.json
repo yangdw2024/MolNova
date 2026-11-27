@@ -1,0 +1,42 @@
+{
+  "name": "molnova",
+  "version": "4.2.0",
+  "description": "MolNova v4.2 - High-performance native Rust molecular & volumetric desktop visualizer CLI launcher",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "bin": {
+    "molnova": "bin/molnova.js"
+  },
+  "files": [
+    "bin/",
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "molnova",
+    "molecular-visualization",
+    "computational-chemistry",
+    "vmd",
+    "pdb",
+    "wgpu",
+    "rust"
+  ],
+  "author": "MolNova Team",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangdw2024/MolNova.git"
+  },
+  "homepage": "https://github.com/yangdw2024/MolNova#readme",
+  "bugs": {
+    "url": "https://github.com/yangdw2024/MolNova/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
