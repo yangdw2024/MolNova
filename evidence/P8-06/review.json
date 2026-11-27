@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-06",
+    "test_selector":  "verify_p8_06",
+    "code_commit":  "661a647cba0574e4b9da24a3a30c3aaf2ec94e4d",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Executed scripts/smoke.ps1 on physical Windows 10 22H2 (10.0.19045) + RTX 5060 Ti (591.86 Vulkan), verified clean portable extract opening 321,554-atom PDB \u0026 69,110-atom GRO with non-blank IDAT check, and honestly documented Win11/AMD/Intel/WARP as BLOCKED_EXTERNAL",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 non-blank portable smoke GPU screenshot",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
