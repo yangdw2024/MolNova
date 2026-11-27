@@ -1,12 +1,18 @@
 ﻿# bench.ps1 - Measure Release cold startup (>=3 runs), real 321k PDB load & binary/package sizes (P8-05)
 param(
     [int]$ColdRuns = 3,
-    [string]$OutJson = "docs\qa\release_metrics_raw.json"
+    [string]$OutJson = "docs\qa\release_metrics_raw.json",
+    [switch]$RunMnbench
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
+
+if ($RunMnbench) {
+    cargo run --release -p molnova-bench
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 $releaseExe = Join-Path $projectRoot "target\release\molnova.exe"
 $portableZip = Join-Path $projectRoot "dist\MolNova-portable.zip"
