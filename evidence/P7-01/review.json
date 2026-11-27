@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-01",
+    "test_selector":  "verify_p7_01",
+    "code_commit":  "8bf2fe41e81b8dd902988812457b0803ebe95c56",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "5 core user journeys pass in Release build (321k PDB, 69k GRO + deterministic GPU framebuffer hash, VASP, MDAnalysis TRR, error/minimize/failure diagnostics dump)",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
