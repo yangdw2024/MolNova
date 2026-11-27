@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "gate_id": "F8-05",
+  "contract": "FinalGate::ready + gate_v2.py verify F8-05",
+  "product": "MolNova v4.2",
+  "rc_tag": "v4.2.0-rc.1",
+  "release_exe": {
+    "path": "target/release/molnova.exe",
+    "bytes": 10831360,
+    "sha256": "b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd"
+  },
+  "portable_zip": {
+    "path": "dist/MolNova-portable.zip",
+    "bytes": 4687635,
+    "sha256": "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0"
+  },
+  "installer": {
+    "spec": "packaging/installer.iss",
+    "status": "BLOCKED_TOOL",
+    "missing_tool": "Inno Setup 6 (ISCC.exe)"
+  },
+  "external_hardware_gaps": [
+    "Windows 11 physical/VM host (BLOCKED_EXTERNAL; verified on Windows 10 22H2 build 19045)",
+    "Intel / AMD / WARP-only physical hosts (BLOCKED_EXTERNAL; verified on NVIDIA GeForce RTX 5060 Ti 591.86 Vulkan)",
+    "Authenticode code signing certificate (BLOCKED_EXTERNAL; unsigned build disclosed honestly)"
+  ]
+}

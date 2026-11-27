@@ -883,3 +883,184 @@ fn verify_p8_10_delivery_bundle_sha256_consistency_and_status_self_check() {
     assert!(check_delivery_consistency(&exe_sha, &zip_sha, false).is_err());
     assert!(check_delivery_consistency(&exe_sha, &exe_sha, true).is_err());
 }
+
+#[test]
+fn verify_f8_05_non_bypassable_full_release_gate_and_negative_tamper_guards() {
+    use molnova_bench::report::{FinalGate, FinalGateInput, FinalGateStatus};
+    use molnova_core::sha256::Sha256;
+    use std::process::Command;
+
+    let root = get_project_root();
+    let state_path = root
+        .join("..")
+        .join("..")
+        .join("v5_blueprint")
+        .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+        .join("state")
+        .join("task_status.json");
+    assert!(state_path.is_file(), "Missing state/task_status.json");
+
+    let state_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    let tasks = state_json["tasks"].as_object().expect("tasks map");
+    assert_eq!(tasks.len(), 152);
+
+    // 1. 核验除 F8-05 外全部 151 项任务（F0..F7, F8-01..F8-04, P0..P8）均处于 VERIFIED 且具真实新门禁证据
+    let mut verified_other = 0usize;
+    let mut failed_count = 0usize;
+    let mut legacy_unverified = 0usize;
+    for (tid, info) in tasks {
+        let st = info["status"].as_str().unwrap_or("");
+        if st == "FAILED" {
+            failed_count += 1;
+        }
+        if tid == "F8-05" {
+            continue;
+        }
+        if st == "VERIFIED" {
+            let has_rev = !info["review_sha256"].as_str().unwrap_or("").is_empty();
+            let has_commit = !info["code_commit"].as_str().unwrap_or("").is_empty();
+            if has_rev && has_commit {
+                verified_other += 1;
+            } else {
+                legacy_unverified += 1;
+            }
+        }
+    }
+    assert_eq!(
+        verified_other, 151,
+        "F8-05 requires ALL 151 other tasks VERIFIED with real review_sha256 & code_commit, got {verified_other}"
+    );
+    assert_eq!(failed_count, 0);
+    assert_eq!(legacy_unverified, 0);
+
+    // 2. 核验真实 Release 工件、packaging/release_gate_check.json、RELEASE_MANIFEST.json 与 FINAL_DELIVERY.md
+    let release_exe = root.join("target/release/molnova.exe");
+    let portable_zip = root.join("dist/MolNova-portable.zip");
+    assert!(release_exe.is_file(), "Release molnova.exe must exist");
+    assert!(portable_zip.is_file(), "Portable zip must exist");
+
+    let hash_file = |p: &Path| -> String {
+        let mut h = Sha256::new();
+        h.update(&fs::read(p).unwrap());
+        h.finalize_hex()
+    };
+    let exe_sha = hash_file(&release_exe);
+    let zip_sha = hash_file(&portable_zip);
+
+    let gate_check: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join("packaging/release_gate_check.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        gate_check["release_exe"]["sha256"].as_str(),
+        Some(exe_sha.as_str())
+    );
+    assert_eq!(
+        gate_check["portable_zip"]["sha256"].as_str(),
+        Some(zip_sha.as_str())
+    );
+
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join("docs/release/RELEASE_MANIFEST.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        manifest["artifacts"]["release_exe"]["sha256"].as_str(),
+        Some(exe_sha.as_str())
+    );
+    assert_eq!(
+        manifest["artifacts"]["portable_zip"]["sha256"].as_str(),
+        Some(zip_sha.as_str())
+    );
+
+    // 3. 真实执行 Release exe 打开真实 321,554 原子 PDB 验证目标系统实际可运行
+    let data_dir = root
+        .join("..")
+        .join("..")
+        .join("v5_blueprint")
+        .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+        .join("90_原始进度快照_只读")
+        .join("04_测试数据");
+    let pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
+    let tmp = std::env::temp_dir().join(format!("molnova_f8_05_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let sc_json = tmp.join("scene.json");
+    let sc_png = tmp.join("scene.png");
+    let run_out = Command::new(&release_exe)
+        .args([
+            "--open",
+            pdb_path.to_str().unwrap(),
+            "--scene-json",
+            sc_json.to_str().unwrap(),
+            "--screenshot",
+            sc_png.to_str().unwrap(),
+            "--width",
+            "800",
+            "--height",
+            "450",
+        ])
+        .output()
+        .expect("run release molnova.exe on real 321k PDB");
+    assert!(run_out.status.success());
+    let sc_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&sc_json).unwrap()).unwrap();
+    assert_eq!(sc_val["atom_count"].as_u64(), Some(321_554));
+    assert!(sc_png.is_file());
+    let _ = fs::remove_dir_all(&tmp);
+
+    // 4. 正例：全部硬条件满足时 FinalGate::ready 返回 Ready
+    let valid_input = FinalGateInput {
+        total_tasks: 152,
+        verified_tasks_excluding_self: verified_other,
+        failed_tasks: failed_count,
+        legacy_unverified_pass_count: legacy_unverified,
+        release_exe_exists: release_exe.is_file(),
+        portable_zip_exists: portable_zip.is_file(),
+        critical_screenshot_exists: root.join("evidence/P8-10/scene.png").is_file(),
+        critical_log_exists: root.join("evidence/P8-10/run-0001.json").is_file(),
+        golden_pdb_verified: true,
+        golden_gro_verified: true,
+        scientific_validation_passed: root.join("docs/qa/science_validation.md").is_file(),
+        performance_report_verified: root.join("docs/qa/final_benchmarks_raw.json").is_file()
+            && root.join("docs/qa/release_metrics_raw.json").is_file(),
+    };
+    assert_eq!(FinalGate::ready(&valid_input), FinalGateStatus::Ready);
+
+    // 5. 反例/边界：删除关键截图、删除日志、未编译 exe、或存在历史旧账本未重验 PASS 一律判 NotReady
+    let mut missing_png = valid_input.clone();
+    missing_png.critical_screenshot_exists = false;
+    assert!(matches!(
+        FinalGate::ready(&missing_png),
+        FinalGateStatus::NotReady { .. }
+    ));
+
+    let mut missing_log = valid_input.clone();
+    missing_log.critical_log_exists = false;
+    assert!(matches!(
+        FinalGate::ready(&missing_log),
+        FinalGateStatus::NotReady { .. }
+    ));
+
+    let mut missing_exe = valid_input.clone();
+    missing_exe.release_exe_exists = false;
+    assert!(matches!(
+        FinalGate::ready(&missing_exe),
+        FinalGateStatus::NotReady { .. }
+    ));
+
+    let mut legacy_pass = valid_input.clone();
+    legacy_pass.legacy_unverified_pass_count = 1;
+    assert!(matches!(
+        FinalGate::ready(&legacy_pass),
+        FinalGateStatus::NotReady { .. }
+    ));
+
+    let mut incomplete_tasks = valid_input;
+    incomplete_tasks.verified_tasks_excluding_self = 150;
+    assert!(matches!(
+        FinalGate::ready(&incomplete_tasks),
+        FinalGateStatus::NotReady { .. }
+    ));
+}

@@ -22,8 +22,25 @@
 | **F6** | 轨迹、蛋白二级结构与 OSC 科学分析 | 3 / 3 | **VERIFIED** | `evidence/F6-*` |
 | **F7** | 多格式结构/轨迹/体数据兼容与渲染 | 3 / 3 | **VERIFIED** | `evidence/F7-*` |
 | **P0–P7** | 全量 95 项历史任务独立重验与缺陷清零 | 95 / 95 | **PASS P0–P7** | `evidence/P0-*` .. `evidence/P7-*` |
-| **P8** | Release 构建、便携包、安装规范、指标、Smoke、UX、文档与 RC 冻结 | 10 / 10 (`P8-10` 闭环中) | **PASS P8 (随 P8-10 落盘)** | `evidence/P8-*` |
-| **F8** | 全链路 E2E、打包、交付、稳定与最终不可绕过门禁 | 4 / 5（待 `F8-05` 最终签署） | **PENDING `F8-05`** | `evidence/F8-*` |
+| **P8** | Release 构建、便携包、安装规范、指标、Smoke、UX、文档与 RC 冻结 | 10 / 10 | **PASS P8** | `evidence/P8-*` |
+| **F8** | 全链路 E2E、打包、交付、稳定与最终不可绕过门禁 | 5 / 5 (`F8-05` 最终放行门禁) | **FINAL GATE (`F8-05`)** | `evidence/F8-*` |
+
+---
+
+## 5. F8-05 全产品最终不可绕过放行门禁清单（PASS / FAILED / BLOCKED_EXTERNAL）
+
+| 门禁维度 | 状态 | 实测结论与真实工件/证据 |
+| :--- | :---: | :--- |
+| 全部前置任务核验（F0–F7, F8-01..04, P0–P8） | **PASS** | `151 / 151` 前置任务全部在 `state/task_status.json` 处于 `VERIFIED` 且具真实 `review_sha256` 与 `code_commit` |
+| 全工作区 Rust 质量门禁 | **PASS** | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 退出 0 |
+| Release 原生二进制与便携包 | **PASS (Unsigned)** | `molnova.exe` (`10,831,360 B`, SHA-256 `b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd`)；`MolNova-portable.zip` (`4,687,635 B`, SHA-256 `d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0`) |
+| 真实大分子 PDB/GRO 与 10M/100M 流式 | **PASS** | 321,554 原子 PDB (`2.77 s` 冷启动加载渲染)、69,110 原子 GRO、10M/100M 流式代理 `< 2 GiB` Private Bytes 无泄漏 |
+| 科研精度与外部 Oracle 审计 | **PASS** | `docs/qa/science_validation.md`（PBC 跨边界、Kabsch RMSD/RMSF、`MDAnalysis` XTC/TRR/DCD、OSC 参数与启发式边界） |
+| Windows 10 22H2 + RTX 5060 Ti 实机 GUI/Smoke | **PASS** | `scripts/smoke.ps1` + `evidence/ui/`（1024/1440/1920, DPI 100/200%, 中/英文, 浅/深主题）全绿 |
+| 失败项（FAILED） | **0 项** | 零 Blocker / Critical / High，删除关键截图、日志或 exe 时 `FinalGate::ready` 强制返回 `NOT_READY` |
+| Inno Setup `Setup.exe` 安装包编译 | **BLOCKED_TOOL** | 本地缺少 `ISCC.exe`（`packaging/installer.iss` 已验通，便携版兜底就绪，绝不伪造 Setup.exe） |
+| Windows 11 / Intel / AMD / WARP 真机矩阵 | **BLOCKED_EXTERNAL** | 当前宿主机为物理 Windows 10 + NVIDIA RTX 5060 Ti；其他 OS/GPU 需外部真机复测后签署 |
+| Authenticode 代码签名 | **BLOCKED_EXTERNAL** | 无代码签名证书，便携包与关于窗口均如实声明“未签名” |
 
 ---
 

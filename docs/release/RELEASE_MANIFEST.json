@@ -41,7 +41,9 @@
     }
   },
   "test_evidence": {
-    "verified_through": "P8-08 (149 / 152 tasks VERIFIED before P8-09)",
+    "verified_through": "151 / 152 tasks VERIFIED (F0..F7, F8-01..F8-04, P0..P8 all PASS) + F8-05 Final Gate",
+    "final_gate_contract": "FinalGate::ready + gate_v2 verify F8-05",
+    "release_readiness": "READY_FOR_WIN10_PORTABLE_WITH_HONEST_EXTERNAL_GAPS",
     "cargo_fmt": "PASS",
     "cargo_clippy_deny_warnings": "PASS",
     "cargo_test_workspace": "PASS",
