@@ -74,3 +74,51 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 任何警告（Warnings）等同于错误（Errors），全部阻断发布。
+
+---
+
+## 7. P7-09 全量验收证据审查、单页功能覆盖与缺陷归零审计 (`verify_p7_09`)
+
+### 7.1 缺陷归零状态（Defect Zero Gate）
+
+| 缺陷等级 | 未解决数量 | 门禁要求 | 状态 |
+| :--- | :---: | :---: | :---: |
+| **Blocker** | **0** | `Blocker = 0` | **PASS** |
+| **Critical** | **0** | `Critical = 0` | **PASS** |
+| **High** | **0** | `High = 0` | **PASS** |
+| **User-Visible Warning / External Prereq** | **4**（已全部写入用户可见说明） | 须具备清晰用户可见披露 | **ACCEPTED WITH DISCLOSURE** |
+
+> **红色门禁规则（Red-Gate Rule）**：任意 `Blocker > 0`、`Critical > 0`、`High > 0`，或发布范围内任一任务处于 `FAILED` / `BLOCKED` 状态，均强制使 FinalGate 呈**红色（RED）**并阻断放行；严禁通过删改测试或跳过任务将红色变为绿色。
+
+### 7.2 核验过程中检出并已彻底修复的真实缺陷清零记录
+
+1. **GROMACS TRR XDR 头部解析缺陷 (`P6-05`)**：修复真实 `MDAnalysis`/`libmdaxdr` TRR 写出的 `slen = strlen + 1` 与 `xdr_string` 对齐偏移，经真实外部黄金轨迹验通。
+2. **CHARMM DCD `icntrl` 布局与尾长度校验缺陷 (`P6-05`)**：修复 `DELTA`/`has_unit_cell`/`CHARMM version` 索引位与每条 Fortran 记录尾校验，经真实外部黄金轨迹验通。
+3. **Marching Cubes 法向量坐标系缺陷 (`P6-09`)**：修复 `sample_fractional` 传入世界坐标（Å）而非分数网格坐标的问题，改为 `compute_gradient_normal_frac`。
+4. **恶意超大计数字段 128 GB OOM DoS 漏洞 (`P7-02`)**：12,000 次 Fuzz 检出 `psf.rs` 等解析器直接按未受信任头计数预分配导致 OOM；已对 `psf/xyz/vasp/lammps/xdatcar/cube` 全面加固剩余字节检查与安全上限。
+5. **`.mproj` 原子替换断电窗口与 Windows `\\?\` 路径比对缺陷 (`P7-05`)**：改为 `.mproj.tmp` → `sync_all()` → 反序列化校验 → `.mproj.bak` 备份旋转 → 原子重命名与断电自动回滚，并剥离 Windows verbatim 前缀。
+6. **OSC 相界面跨周期边界（PBC）接触哈希格未回绕缺陷 (`P7-07`)**：修复 `phase_metrics_with_pbc` 空间网格索引未按周期盒 `rem_euclid` 回绕导致跨边界接触漏检的问题。
+7. **进程级内存测试并行互扰缺陷 (`P7-07`)**：为 `molnova-bench` 进程级 `PrivateMemorySize64` 测试增加互斥串行锁，消除多线程交叉噪声。
+
+### 7.3 单页功能覆盖矩阵与证据索引（截止 P7-09 审查基线：140 / 152 已核验 + P7-09 本项）
+
+| 阶段 | 任务范围 | 核验状态 | 关键证据与审计报告 |
+| :--- | :--- | :--- | :--- |
+| **F0–F7** | 42 / 42 | **ALL VERIFIED** | `evidence/F0-01` .. `evidence/F7-03` |
+| **P0** | 9 / 9 (`P0-01`..`P0-09`) | **PASS P0** | `evidence/P0-01` .. `evidence/P0-09` |
+| **P1** | 14 / 14 (`P1-01`..`P1-14`) | **PASS P1** | `evidence/P1-01` .. `evidence/P1-14` |
+| **P2** | 11 / 11 (`P2-01`..`P2-11`) | **PASS P2** | `evidence/P2-01` .. `evidence/P2-11` |
+| **P3** | 14 / 14 (`P3-01`..`P3-14`) | **PASS P3** | `evidence/P3-01` .. `evidence/P3-14` |
+| **P4** | 12 / 12 (`P4-01`..`P4-12`) | **PASS P4** | `evidence/P4-01` .. `evidence/P4-12` |
+| **P5** | 14 / 14 (`P5-01`..`P5-14`) | **PASS P5** | `evidence/P5-01` .. `evidence/P5-14`, `docs/qa/science_validation.md` |
+| **P6** | 12 / 12 (`P6-01`..`P6-12`) | **PASS P6** | `evidence/P6-01` .. `evidence/P6-12`, `docs/qa/format_compat_matrix.md` |
+| **P7** | 8 / 9 + `P7-09` (`P7-01`..`P7-09`) | **AUDIT IN GATE** | `docs/qa/e2e.md`, `tests/fuzz/README.md`, `tests/stress/{gui_recovery,memory}.md`, `tests/security/malicious_inputs.md`, `docs/qa/final_benchmarks.md`, `docs/qa/science_validation.md`, `docs/ui/final_review.md`, `evidence/ui/` |
+| **P8 & F8-05** | 即将进入发布打包阶段 | **PENDING** | 见 Phase P8（`P8-01`..`P8-10`）与最终放行门禁 `F8-05` |
+
+### 7.4 用户可见已知告警与外部硬件前置条件（Accepted Warnings）
+
+1. **未测操作系统与显卡 (`BLOCKED_EXTERNAL`)**：本地宿主机为 `Microsoft Windows 10 Pro (10.0.19045)` + `NVIDIA GeForce RTX 5060 Ti`（Vulkan）；`Windows 11`、`Intel Iris Xe`、`AMD 独立显卡` 尚未在真实外部物理机复测，已在 `docs/qa/final_benchmarks.md` 与 `docs/ui/final_review.md` 中诚实标注 `BLOCKED_EXTERNAL`，绝不冒充 PASS。
+2. **科学方法边界披露**：蛋白二级结构启发式（`is_dssp = false`）与 OSC 接触面积代理（`is_heuristic_proxy = true`）均在 UI 与 CSV/文档中显式声明，不得当作 DSSP 定论或绝对物理表面积。
+3. **100M 原子流式代理视图**：超大规模体系采用 `< 2 GiB` 进程 Private Bytes 预算的流式代理渲染（`StreamingProxyLOD`），精确坐标与测量均按需从磁盘/精确冷区读取，不伪称全量 1 亿逐原子驻留显存。
+4. **未签名二进制与安装包工具说明**：本地无代码签名证书与 Inno Setup (`ISCC.exe`)，便携版明确声明未签名与 SHA-256 校验方式。
+
