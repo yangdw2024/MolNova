@@ -1396,6 +1396,7 @@ dependencies = [
  "molnova-render",
  "molnova-science",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
