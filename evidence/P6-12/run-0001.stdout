@@ -1,0 +1,6 @@
+
+running 1 test
+test compat_roundtrip_tests::verify_p6_12_full_compat_matrix_roundtrip_malformed_and_ui_policy ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 1.18s
+
