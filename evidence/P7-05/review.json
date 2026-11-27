@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-05",
+    "test_selector":  "verify_p7_05",
+    "code_commit":  "b9cd53bc88843c6c5a3a40a733c4cdf78bd9c6f6",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Untrusted .mnov bounds/overflow/CRC pre-validation, strict project path traversal \u0026 external approval policy, command/credential injection rejection, and power-loss backup rollback + temp cleanup",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

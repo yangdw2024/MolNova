@@ -1,0 +1,8 @@
+
+running 3 tests
+test project::tests::verify_p7_05_mnov_bounds_overflow_and_crc_validation ... ok
+test project::tests::verify_p7_05_power_loss_rollback_and_temp_file_cleanup ... ok
+test project::tests::verify_p7_05_project_path_traversal_external_approval_and_injection_guards ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.01s
+
