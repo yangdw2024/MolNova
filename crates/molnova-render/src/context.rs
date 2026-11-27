@@ -169,6 +169,26 @@ pub fn probe_adapter() -> Result<DeviceReport, RenderError> {
     Ok(ctx.report)
 }
 
+/// GPU 设备与表面健康状态（P7-03 Device Lost 与降级恢复契约）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceHealth {
+    Healthy,
+    SurfaceOutdated,
+    DeviceLost { reason: String },
+    FallbackDegraded { reason: String },
+}
+
+/// GPU 窗口与设备生命周期事件日志（记录驱动错误、resize、最小化、DPI 切换与恢复计数）
+#[derive(Debug, Clone, Default)]
+pub struct GpuLifecycleLog {
+    pub resize_events: u64,
+    pub minimize_events: u64,
+    pub dpi_changes: u64,
+    pub surface_reconfigures: u64,
+    pub device_lost_recoveries: u64,
+    pub driver_errors: Vec<String>,
+}
+
 /// 真实 wgpu 渲染上下文（持有 Window 生命期、Surface、Adapter、Device、Queue）
 pub struct RenderContext {
     pub instance: wgpu::Instance,
@@ -180,6 +200,9 @@ pub struct RenderContext {
     pub window: Option<Arc<Window>>,
     pub report: DeviceReport,
     pub is_minimized: bool,
+    pub dpi_scale: f32,
+    pub health: DeviceHealth,
+    pub lifecycle_log: GpuLifecycleLog,
 }
 
 impl RenderContext {
@@ -254,6 +277,9 @@ impl RenderContext {
             window: Some(window),
             report,
             is_minimized,
+            dpi_scale: 1.0,
+            health: DeviceHealth::Healthy,
+            lifecycle_log: GpuLifecycleLog::default(),
         })
     }
 
@@ -295,6 +321,9 @@ impl RenderContext {
             window: None,
             report,
             is_minimized: false,
+            dpi_scale: 1.0,
+            health: DeviceHealth::Healthy,
+            lifecycle_log: GpuLifecycleLog::default(),
         })
     }
 
@@ -307,13 +336,93 @@ impl RenderContext {
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             self.is_minimized = true;
+            self.lifecycle_log.minimize_events += 1;
             return;
         }
         self.is_minimized = false;
+        self.lifecycle_log.resize_events += 1;
         if let (Some(surface), Some(config)) = (&self.surface, &mut self.config) {
             config.width = width;
             config.height = height;
             surface.configure(&self.device, config);
+            self.lifecycle_log.surface_reconfigures += 1;
+        }
+    }
+
+    /// 响应 Windows 多屏/DPI 缩放切换（100% / 125% / 200%），夹紧非法值防止 NaN/0 除
+    pub fn set_dpi_scale(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        if (clamped - self.dpi_scale).abs() > 1e-4 {
+            self.dpi_scale = clamped;
+            self.lifecycle_log.dpi_changes += 1;
+        }
+        self.dpi_scale
+    }
+
+    /// 显式释放 Surface（保证窗口关闭或设备丢失前绝无悬空 Surface 句柄）
+    pub fn release_surface(&mut self) {
+        self.surface = None;
+        self.config = None;
+    }
+
+    /// 处理 Surface 错误（Outdated/Lost 尝试重配，OOM/DeviceLost 触发设备丢失降级）
+    pub fn handle_surface_error(&mut self, err_msg: &str) -> DeviceHealth {
+        self.lifecycle_log
+            .driver_errors
+            .push(format!("surface_error: {err_msg}"));
+        let lower = err_msg.to_ascii_lowercase();
+        if lower.contains("lost") || lower.contains("outdated") {
+            self.health = DeviceHealth::SurfaceOutdated;
+            self.reconfigure_surface();
+            if self.surface.is_some() {
+                self.health = DeviceHealth::Healthy;
+            }
+        } else {
+            self.health = DeviceHealth::DeviceLost {
+                reason: err_msg.to_string(),
+            };
+        }
+        self.health.clone()
+    }
+
+    /// 处理 GPU Device Lost (如 Windows TDR / 驱动重置)：清理悬空 Surface、记录驱动日志并安全重建或降级
+    pub fn handle_device_lost(
+        &mut self,
+        reason: impl Into<String>,
+    ) -> Result<DeviceHealth, RenderError> {
+        let reason_str = reason.into();
+        self.lifecycle_log
+            .driver_errors
+            .push(format!("device_lost: {reason_str}"));
+        self.release_surface();
+        self.health = DeviceHealth::DeviceLost {
+            reason: reason_str.clone(),
+        };
+
+        // 尝试重新探测并重建安全设备上下文以返回可用 GUI 或降级状态
+        match Self::probe_headless() {
+            Ok(fresh) => {
+                self.instance = fresh.instance;
+                self.adapter = fresh.adapter;
+                self.device = fresh.device;
+                self.queue = fresh.queue;
+                self.report = fresh.report;
+                self.lifecycle_log.device_lost_recoveries += 1;
+                self.health = DeviceHealth::FallbackDegraded {
+                    reason: format!("Recovered after device lost ({reason_str})"),
+                };
+                Ok(self.health.clone())
+            }
+            Err(e) => {
+                self.lifecycle_log
+                    .driver_errors
+                    .push(format!("device_lost_recovery_failed: {e}"));
+                Err(e)
+            }
         }
     }
 
@@ -425,5 +534,108 @@ mod tests {
                 panic!("unexpected error variant: {other}");
             }
         }
+    }
+
+    #[test]
+    fn verify_p7_03_100x_resize_minimize_dpi_switch_and_device_lost_recovery() {
+        use crate::{GpuScene, RepresentationMode, SceneRenderer};
+        use molnova_core::atom::ElementIndex;
+        use molnova_core::molecule::Molecule;
+
+        let mut ctx = RenderContext::probe_headless().expect("Windows GPU headless context");
+        let mut renderer = SceneRenderer::new(&ctx);
+
+        // 构造轻量场景用于高频表示切换与离屏渲染压力回归
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "STR");
+        let nm = mol.atom_names.intern("C");
+        for i in 0..128usize {
+            mol.atoms.positions.extend_from_slice(&[
+                (i % 16) as f64 * 1.6,
+                (i / 16) as f64 * 1.6,
+                0.0,
+            ]);
+            mol.atoms.elements.push(ElementIndex(6));
+            mol.atoms.name_indices.push(nm);
+            mol.atoms.residue_indices.push(rs);
+            mol.atoms.chain_indices.push(ch);
+        }
+        let gpu_scene =
+            GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload stress scene");
+        renderer
+            .camera
+            .fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+
+        let sizes = [
+            (1024u32, 768u32),
+            (1280, 720),
+            (1440, 900),
+            (1920, 1080),
+            (0, 0), // minimize
+            (1600, 900),
+        ];
+        let dpis = [1.0f32, 1.25, 1.5, 2.0];
+        let reps = [
+            RepresentationMode::BallStick,
+            RepresentationMode::Vdw,
+            RepresentationMode::Line,
+            RepresentationMode::Points,
+        ];
+
+        // 1. 120 次高频 resize / minimize / DPI 切换 / 表示切换循环，零崩溃且资源尺寸始终一致
+        for cycle in 0..120usize {
+            let (w, h) = sizes[cycle % sizes.len()];
+            let dpi = dpis[cycle % dpis.len()];
+            let rep = reps[cycle % reps.len()];
+
+            ctx.set_dpi_scale(dpi);
+            renderer.resize(&mut ctx, w, h);
+            renderer.set_representation(rep);
+
+            if w > 0 && h > 0 && cycle % 15 == 0 {
+                renderer.sync_camera_uniforms(&ctx.queue);
+                let _tex = renderer
+                    .render_scene_offscreen(&ctx, &gpu_scene, (w.min(640), h.min(360)), None)
+                    .expect("offscreen render during 120x stress cycle");
+            }
+        }
+        // 最终恢复到 1280x720
+        renderer.resize(&mut ctx, 1280, 720);
+        assert!(!ctx.is_minimized);
+        assert_eq!(renderer.viewport_size, (1280, 720));
+        assert!(ctx.lifecycle_log.resize_events >= 100);
+        assert!(ctx.lifecycle_log.minimize_events >= 20);
+        assert!(ctx.lifecycle_log.dpi_changes >= 20);
+        assert!(ctx.lifecycle_log.driver_errors.is_empty());
+
+        // 2. 边界：非法 DPI（NaN / 负值 / 超大值）安全夹紧不 panic
+        assert_eq!(ctx.set_dpi_scale(f32::NAN), 1.0);
+        assert_eq!(ctx.set_dpi_scale(-3.0), 0.5);
+        assert_eq!(ctx.set_dpi_scale(50.0), 4.0);
+
+        // 3. 反例/故障注入：模拟 GPU Device Lost (TDR) -> 无悬空 surface、记录驱动日志并安全降级恢复
+        let recovered = ctx
+            .handle_device_lost("Simulated VK_ERROR_DEVICE_LOST (Windows TDR)")
+            .expect("Device Lost must degrade/recover cleanly");
+        assert!(matches!(recovered, DeviceHealth::FallbackDegraded { .. }));
+        assert!(
+            ctx.surface.is_none(),
+            "surface must not dangle after device lost"
+        );
+        assert_eq!(ctx.lifecycle_log.device_lost_recoveries, 1);
+        assert!(!ctx.lifecycle_log.driver_errors.is_empty());
+
+        // 验证恢复后的设备可继续安全执行真实离屏渲染
+        let mut recovered_renderer = SceneRenderer::new(&ctx);
+        let recovered_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol)
+            .expect("re-upload scene on recovered GPU device");
+        recovered_renderer
+            .camera
+            .fit_bounds(recovered_scene.bounds.0, recovered_scene.bounds.1);
+        recovered_renderer.sync_camera_uniforms(&ctx.queue);
+        let _tex = recovered_renderer
+            .render_scene_offscreen(&ctx, &recovered_scene, (640, 360), None)
+            .expect("render must succeed on recovered device");
     }
 }

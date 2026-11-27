@@ -36,7 +36,9 @@ pub use colors::{
     LARGE_SYSTEM_LOD_THRESHOLD, Representation, RepresentationLodDecision,
     SELECTION_HIGHLIGHT_COLOR, chain_color, element_color_and_vdw_radius, residue_color,
 };
-pub use context::{DeviceReport, GpuTier, RenderContext, probe_adapter};
+pub use context::{
+    DeviceHealth, DeviceReport, GpuLifecycleLog, GpuTier, RenderContext, probe_adapter,
+};
 pub use gpu_types::{GpuAtom, GpuAtomCompact8B};
 pub use picking::{PickingPipeline, PickingResources, RectPickMode, rectangle_pick};
 pub use pipelines::{
