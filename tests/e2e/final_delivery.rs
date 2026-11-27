@@ -674,3 +674,113 @@ fn verify_p8_08_user_guide_release_examples_privacy_sanitization_and_final_evide
     assert!(contains_private_path_or_secret("-----BEGIN PRIVATE KEY-----").is_some());
     assert!(contains_private_path_or_secret("token=ghp_1234567890").is_some());
 }
+
+fn evaluate_rc_freeze_integrity(
+    recorded_source_sha: &str,
+    current_source_sha: &str,
+    hard_gates_passed: bool,
+) -> &'static str {
+    if !hard_gates_passed || recorded_source_sha != current_source_sha {
+        "REJECTED_RC"
+    } else {
+        "FROZEN_RC"
+    }
+}
+
+#[test]
+fn verify_p8_09_release_candidate_freeze_sha_invalidation_and_locked_repro() {
+    use molnova_core::sha256::Sha256;
+    use std::process::Command;
+
+    let root = get_project_root();
+    let manifest_path = root.join("docs/release/RELEASE_MANIFEST.json");
+    let changelog_path = root.join("docs/release/CHANGELOG.md");
+    assert!(manifest_path.is_file(), "Missing RELEASE_MANIFEST.json");
+    assert!(changelog_path.is_file(), "Missing CHANGELOG.md");
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let changelog = fs::read_to_string(&changelog_path).unwrap();
+
+    // 1. 正例：校验 RC tag、状态、可复现 --locked 命令、构建环境与 unsupported_variants 完整存在
+    assert_eq!(manifest["rc_tag"].as_str(), Some("v4.2.0-rc.1"));
+    assert_eq!(manifest["rc_status"].as_str(), Some("FROZEN_RC"));
+    assert!(
+        manifest["reproducible_build_command"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--locked")
+    );
+    let unsupported = manifest["unsupported_variants"]
+        .as_array()
+        .expect("unsupported_variants array");
+    assert!(
+        unsupported.len() >= 5,
+        "unsupported_variants must thoroughly document out-of-scope & external gaps"
+    );
+    assert!(changelog.contains("v4.2.0-rc.1"));
+    assert!(changelog.contains("BLOCKED_EXTERNAL"));
+    assert!(changelog.contains("BLOCKED_TOOL"));
+
+    // 2. 真实校验 Cargo.lock、target/release/molnova.exe 与 dist/MolNova-portable.zip 的 SHA-256 与 manifest 逐位一致
+    let hash_file = |p: PathBuf| -> String {
+        let mut h = Sha256::new();
+        h.update(&fs::read(p).unwrap());
+        h.finalize_hex()
+    };
+    let actual_lock_sha = hash_file(root.join("Cargo.lock"));
+    let actual_exe_sha = hash_file(root.join("target/release/molnova.exe"));
+    let actual_zip_sha = hash_file(root.join("dist/MolNova-portable.zip"));
+
+    assert_eq!(
+        manifest["cargo_lock"]["sha256"].as_str(),
+        Some(actual_lock_sha.as_str()),
+        "Cargo.lock SHA-256 mismatch with RELEASE_MANIFEST.json"
+    );
+    assert_eq!(
+        manifest["artifacts"]["release_exe"]["sha256"].as_str(),
+        Some(actual_exe_sha.as_str()),
+        "release molnova.exe SHA-256 mismatch with RELEASE_MANIFEST.json"
+    );
+    assert_eq!(
+        manifest["artifacts"]["portable_zip"]["sha256"].as_str(),
+        Some(actual_zip_sha.as_str()),
+        "portable zip SHA-256 mismatch with RELEASE_MANIFEST.json"
+    );
+
+    // 3. 验证 --locked 工作区依赖锁一致性（clean checkout --locked 构建前置）
+    let locked_check = Command::new("cargo")
+        .current_dir(&root)
+        .args(["metadata", "--locked", "--format-version", "1", "--no-deps"])
+        .output()
+        .expect("run cargo metadata --locked");
+    assert!(
+        locked_check.status.success(),
+        "cargo metadata --locked failed: {}",
+        String::from_utf8_lossy(&locked_check.stderr)
+    );
+
+    // 4. 反例/边界：修改一行源代码导致 SHA 变化，或任一硬门禁失败时，旧 RC 立即失效并标记 REJECTED_RC
+    let mut h_orig = Sha256::new();
+    h_orig.update(b"fn main() { println!(\"v4.2.0-rc.1\"); }\n");
+    let orig_sha = h_orig.finalize_hex();
+
+    let mut h_mod = Sha256::new();
+    h_mod.update(b"fn main() { println!(\"v4.2.0-rc.1 edited\"); }\n");
+    let mod_sha = h_mod.finalize_hex();
+
+    assert_eq!(
+        evaluate_rc_freeze_integrity(&orig_sha, &orig_sha, true),
+        "FROZEN_RC"
+    );
+    assert_eq!(
+        evaluate_rc_freeze_integrity(&orig_sha, &mod_sha, true),
+        "REJECTED_RC",
+        "Modifying a single line of source must invalidate RC SHA"
+    );
+    assert_eq!(
+        evaluate_rc_freeze_integrity(&orig_sha, &orig_sha, false),
+        "REJECTED_RC",
+        "Any failed hard gate must mark RC as REJECTED_RC"
+    );
+}

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "product": "MolNova v4.2",
+  "version": "4.2.0",
+  "rc_tag": "v4.2.0-rc.1",
+  "rc_status": "FROZEN_RC",
+  "freeze_policy": "Post-freeze changes restricted strictly to Blocker bug fixes followed by full regression & new RC SHA.",
+  "base_verified_commit": "12a172942edb2f7d8a8c86b1984d5e427d9ce18c",
+  "reproducible_build_command": "cargo build --release --locked --workspace",
+  "cargo_lock": {
+    "path": "Cargo.lock",
+    "sha256": "6e20fdc339ce4c0f06c0846cbdfadfa9d52ffe65000a28104db196cc4692376c"
+  },
+  "build_environment": {
+    "target_triple": "x86_64-pc-windows-msvc",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "host_os": "Microsoft Windows 10 Pro (10.0.19045 / 22H2)",
+    "host_cpu": "AMD Ryzen 7 9700X 8-Core Processor",
+    "host_ram_gb": 15.1,
+    "host_gpu": "NVIDIA GeForce RTX 5060 Ti (Vulkan, Driver 591.86)"
+  },
+  "artifacts": {
+    "release_exe": {
+      "path": "target/release/molnova.exe",
+      "bytes": 10831360,
+      "sha256": "b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd",
+      "signed": false
+    },
+    "portable_zip": {
+      "path": "dist/MolNova-portable.zip",
+      "bytes": 4687635,
+      "sha256": "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0",
+      "manifest": "packaging/portable_manifest.json",
+      "signed": false
+    },
+    "windows_installer": {
+      "spec": "packaging/installer.iss",
+      "status": "BLOCKED_TOOL",
+      "sha256": null,
+      "reason": "Inno Setup 6 (ISCC.exe) is not installed on build host; no fake Setup.exe fabricated."
+    }
+  },
+  "test_evidence": {
+    "verified_through": "P8-08 (149 / 152 tasks VERIFIED before P8-09)",
+    "cargo_fmt": "PASS",
+    "cargo_clippy_deny_warnings": "PASS",
+    "cargo_test_workspace": "PASS",
+    "benchmarks_raw": "docs/qa/final_benchmarks_raw.json",
+    "release_metrics_raw": "docs/qa/release_metrics_raw.json",
+    "quality_evidence_index": "evidence/final/QUALITY_EVIDENCE_INDEX.json"
+  },
+  "unsupported_variants": [
+    "Windows 11 physical/VM execution (BLOCKED_EXTERNAL: host is Windows 10 22H2)",
+    "Intel Iris Xe / Arc, AMD discrete/iGPU, and software WARP-only physical hosts (BLOCKED_EXTERNAL)",
+    "Compiled Inno Setup Setup.exe installer (BLOCKED_TOOL: ISCC.exe absent on host)",
+    "Authenticode code signing (unsigned native build; verify via SHA256SUMS.txt)",
+    "Topology-only CHARMM/X-PLOR PSF files without companion coordinates (explicitly rejected)",
+    "Unknown / UHBD binary variants of DelPhi PHI grids (explicitly rejected)",
+    "Exact Kabsch-Sander DSSP assignment (secondary structure heuristic explicitly sets is_dssp=false)",
+    "Physical absolute interface surface area in OSC phase metrics (contact_area_proxy_angstrom2 explicitly sets is_heuristic_proxy=true)",
+    "Full-precision all-atom 100M simultaneous rendering (100M uses disk-backed .mnov + StreamingProxyLOD under <2 GiB RAM)"
+  ]
+}
