@@ -233,6 +233,15 @@ pub fn validate_untrusted_identifier(field: &str, value: &str) -> Result<(), Pro
     Ok(())
 }
 
+fn strip_win_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// 校验工程中引用的路径（`source_path` / `cache_ref`）无 `..` 路径穿越、无 UNC/设备前缀，
 /// 并在严格策略下限制任何逃逸工程目录的路径必须经用户显式许可。
 pub fn validate_project_path(
@@ -288,10 +297,13 @@ pub fn validate_project_path(
         candidate.to_path_buf()
     };
 
-    let norm_root = project_root
-        .canonicalize()
-        .unwrap_or_else(|_| project_root.clone());
-    let norm_resolved = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+    let norm_root = strip_win_verbatim(
+        &project_root
+            .canonicalize()
+            .unwrap_or_else(|_| project_root.clone()),
+    );
+    let norm_resolved =
+        strip_win_verbatim(&resolved.canonicalize().unwrap_or_else(|_| resolved.clone()));
 
     if !norm_resolved.starts_with(&norm_root) {
         if candidate.is_relative() {
