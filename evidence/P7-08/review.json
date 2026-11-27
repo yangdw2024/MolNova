@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-08",
+    "test_selector":  "verify_p7_08",
+    "code_commit":  "68ef69c9245ee77ae2c6f0859addabfa653f321d",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Multi-resolution (1024x768/1440x900/1920x1080), DPI (100/200%), zh-CN/en-US, Light/Dark GPU+egui composite screenshots in evidence/ui/, per-panel audit table, zero bundled unlicensed fonts, error wrapping, shortcut isolation, disabled unimplemented/unmet-prereq controls, and honest Win10 verified / Win11 BLOCKED_EXTERNAL disclosure",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
