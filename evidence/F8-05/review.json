@@ -1,0 +1,33 @@
+{
+    "final_quality":  {
+                          "golden_pdb":  "ydw-PM6-FClFCl.pdb (321554 atoms, sha256=05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936)",
+                          "portable_sha256":  "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0",
+                          "release_exe_sha256":  "b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd",
+                          "performance_report":  "docs/qa/final_benchmarks.md + docs/qa/release_metrics.md (1080p 320k=1297.19fps, 10M=1567.15fps, 100M=1542.97fps \u003c2GiB RAM, cold start=1089.52ms, exe=10.33MB)",
+                          "windows11_real_gui":  "BLOCKED_EXTERNAL: build host is physical Windows 10 Pro (10.0.19045 / 22H2) with NVIDIA GeForce RTX 5060 Ti (591.86 Vulkan) where full GUI/GPU smoke and 5-case DPI/bilingual/theme UI matrix passed; Windows 11 physical host requires external verification",
+                          "installer_sha256":  "BLOCKED_TOOL: Inno Setup 6 (ISCC.exe) absent on build host; packaging/installer.iss validated, no fake Setup.exe fabricated; portable zip fallback verified",
+                          "golden_gro":  "FClFCl_md2.gro (69110 atoms, verified in evidence/P8-06/smoke_report.json)",
+                          "rendered_scene_screenshot":  "evidence/F8-05/scene.png (1280x720 Release GPU render of 321554-atom PDB)",
+                          "scientific_validation":  "docs/qa/science_validation.md (verify_p5_14 + verify_p7_07 cross-PBC/Kabsch/OSC/MDAnalysis oracle passed)"
+                      },
+    "task_id":  "F8-05",
+    "test_selector":  "verify_f8_05",
+    "code_commit":  "c1ae687c9271c0e0c3160d114a0f793fc919a75d",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Non-bypassable FinalGate::ready contract verified all 151 prerequisite tasks VERIFIED with real review_sha256/code_commit, real Release binary \u0026 portable zip SHA-256 checks, real 321,554-atom PDB execution, and negative tamper guards (missing PNG/log/exe/legacy PASS -\u003e NotReady)",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 Release GPU screenshot of 321,554-atom golden PDB",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

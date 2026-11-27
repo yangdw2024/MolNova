@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.88s
+     Running ..\..\tests\e2e\final_delivery.rs (target\debug\deps\verify_f8_03-4eb87b864f082ec7.exe)
