@@ -301,3 +301,162 @@ fn verify_p8_01_release_build_icon_manifest_and_clean_directory_execution() {
 
     let _ = fs::remove_dir_all(&isolated_dir);
 }
+
+fn is_forbidden_portable_entry(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    lower.ends_with(".py")
+        || lower.ends_with(".pyc")
+        || lower.contains("conda")
+        || lower.ends_with(".mproj")
+        || lower.ends_with(".mnov")
+        || lower.ends_with(".log")
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".ttf")
+        || lower.ends_with(".ttc")
+        || lower.ends_with(".otf")
+}
+
+#[test]
+fn verify_p8_02_portable_zip_manifest_cleanliness_and_fresh_extract_run() {
+    use std::collections::BTreeMap;
+    use std::process::Command;
+
+    let root = get_project_root();
+    let zip_path = root.join("dist/MolNova-portable.zip");
+    let manifest_path = root.join("packaging/portable_manifest.json");
+    assert!(
+        zip_path.is_file(),
+        "Missing portable archive {} (run scripts/package-portable.ps1 first)",
+        zip_path.display()
+    );
+    assert!(
+        manifest_path.is_file(),
+        "Missing packaging/portable_manifest.json"
+    );
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["signed"].as_bool(), Some(false));
+    assert_eq!(manifest["contains_python_or_conda"].as_bool(), Some(false));
+    let notice = manifest["signing_notice"].as_str().unwrap_or("");
+    assert!(
+        notice.contains("未签名") && notice.contains("Unsigned"),
+        "Must honestly disclose unsigned status: {notice}"
+    );
+
+    // 1. 校验压缩包真实体积与 SHA-256 与 manifest 一致
+    let zip_bytes = fs::read(&zip_path).unwrap();
+    assert_eq!(
+        manifest["archive_bytes"].as_u64(),
+        Some(zip_bytes.len() as u64)
+    );
+    let mut zh = Sha256::new();
+    zh.update(&zip_bytes);
+    assert_eq!(
+        manifest["archive_sha256"].as_str(),
+        Some(zh.finalize_hex().as_str())
+    );
+
+    // 2. 在含中文与空格的全新临时目录解压 portable zip，逐文件核对清单 1:1 吻合且零 Python/conda/个人缓存残留
+    let extract_dir =
+        std::env::temp_dir().join(format!("MolNova_P8_02_新账户 解压_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&extract_dir);
+    fs::create_dir_all(&extract_dir).unwrap();
+
+    let ps_cmd = format!(
+        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+        zip_path.display(),
+        extract_dir.display()
+    );
+    let expand_status = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_cmd])
+        .status()
+        .expect("expand portable zip");
+    assert!(expand_status.success(), "Expand-Archive must succeed");
+
+    // 递归收集解压出的全部文件
+    let mut actual_files: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    let mut stack = vec![extract_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(&extract_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                assert!(
+                    !is_forbidden_portable_entry(&rel),
+                    "Forbidden artifact leaked into portable zip: {rel}"
+                );
+                let data = fs::read(&p).unwrap();
+                let mut h = Sha256::new();
+                h.update(&data);
+                actual_files.insert(rel, (data.len() as u64, h.finalize_hex()));
+            }
+        }
+    }
+
+    let expected_entries = manifest["files"].as_array().expect("manifest files array");
+    assert_eq!(
+        actual_files.len(),
+        expected_entries.len(),
+        "Extracted file count must match manifest 1:1"
+    );
+    for item in expected_entries {
+        let rel = item["path"].as_str().unwrap();
+        let exp_bytes = item["bytes"].as_u64().unwrap();
+        let exp_sha = item["sha256"].as_str().unwrap();
+        let (act_bytes, act_sha) = actual_files
+            .get(rel)
+            .unwrap_or_else(|| panic!("Manifest file '{rel}' missing from extracted zip"));
+        assert_eq!(*act_bytes, exp_bytes, "Byte size mismatch for {rel}");
+        assert_eq!(act_sha.as_str(), exp_sha, "SHA-256 mismatch for {rel}");
+    }
+    for req in [
+        "MolNova.exe",
+        "LICENSE",
+        "README.md",
+        "SHA256SUMS.txt",
+        "resources/app_icon.ico",
+    ] {
+        assert!(
+            actual_files.contains_key(req),
+            "Portable zip missing required asset: {req}"
+        );
+    }
+
+    // 3. 正例：在全新解压目录直接运行 MolNova.exe 完成真实 GPU 诊断与离屏渲染
+    let extracted_exe = extract_dir.join("MolNova.exe");
+    let diag_out = extract_dir.join("portable_diag.json");
+    let png_out = extract_dir.join("portable_scene.png");
+    let run_out = Command::new(&extracted_exe)
+        .current_dir(&extract_dir)
+        .args([
+            "--diagnose-json",
+            diag_out.to_str().unwrap(),
+            "--screenshot",
+            png_out.to_str().unwrap(),
+            "--width",
+            "800",
+            "--height",
+            "450",
+        ])
+        .output()
+        .expect("run extracted portable MolNova.exe");
+    assert!(run_out.status.success());
+    let png_bytes = fs::read(&png_out).unwrap();
+    assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+
+    // 4. 反例/边界：黑名单过滤器必须拦截 Python / conda / 个人工程 / 字体文件
+    assert!(is_forbidden_portable_entry("scripts/helper.py"));
+    assert!(is_forbidden_portable_entry("miniconda3/python.exe"));
+    assert!(is_forbidden_portable_entry("user_session.mproj"));
+    assert!(is_forbidden_portable_entry("fonts/msyh.ttc"));
+    assert!(!is_forbidden_portable_entry("MolNova.exe"));
+
+    let _ = fs::remove_dir_all(&extract_dir);
+}

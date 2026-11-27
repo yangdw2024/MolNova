@@ -1,0 +1,53 @@
+{
+    "schema_version":  1,
+    "product":  "MolNova v4.2.0",
+    "version":  "4.2.0",
+    "archive":  "dist/MolNova-portable.zip",
+    "archive_bytes":  4687635,
+    "archive_sha256":  "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0",
+    "signed":  false,
+    "signing_notice":  "未签名 (Unsigned binary); verify SHA256SUMS.txt before execution.",
+    "contains_python_or_conda":  false,
+    "files":  [
+                  {
+                      "path":  "LICENSE",
+                      "bytes":  809,
+                      "sha256":  "1ac143eabe55055ee9aca8193baee323f7ad29c015b092788915db0c5b889352"
+                  },
+                  {
+                      "path":  "MolNova.exe",
+                      "bytes":  10831360,
+                      "sha256":  "b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd"
+                  },
+                  {
+                      "path":  "MolNova.exe.manifest",
+                      "bytes":  1029,
+                      "sha256":  "210f5eb012d379b292ca6ed17676d7f537b9416afc1f8d95a0a7a1c23aafeffd"
+                  },
+                  {
+                      "path":  "README.md",
+                      "bytes":  526,
+                      "sha256":  "d74956514f18d067fe8dc6f4cd9f4a6c954b9c947d5fb9b54e044f40bc9faf8d"
+                  },
+                  {
+                      "path":  "resources/app_icon.ico",
+                      "bytes":  713,
+                      "sha256":  "087d75d172702a89bc063cc0882aa45d06e4940c8a6877683064b9dee3ddad4d"
+                  },
+                  {
+                      "path":  "resources/i18n/en-US.json",
+                      "bytes":  2195,
+                      "sha256":  "efb9e3fe754d5531b90d85dfc017da298c15ee4af0e15b0fe6b86023da4f6d40"
+                  },
+                  {
+                      "path":  "resources/i18n/zh-CN.json",
+                      "bytes":  2331,
+                      "sha256":  "a5a52c41a9bc4554c6e8c42ee1c268bc41281aa541a2f4c9d1f61e2ca8a0321f"
+                  },
+                  {
+                      "path":  "SHA256SUMS.txt",
+                      "bytes":  588,
+                      "sha256":  "5e6274258d18607f5081c235fc3d07efb37bab09212173912fcc875c72fe1428"
+                  }
+              ]
+}
