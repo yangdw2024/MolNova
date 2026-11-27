@@ -1,0 +1,20 @@
+{
+  "task_id": "P7-04",
+  "command": [
+    "cargo",
+    "test",
+    "-p",
+    "molnova-bench",
+    "--lib",
+    "verify_p7_04"
+  ],
+  "cwd": "E:\\YDW\\Trae_VMD\\work\\MolNova",
+  "created": "2026-11-27T01:03:57.732516+00:00",
+  "exit_code": 0,
+  "elapsed_seconds": 2.675,
+  "stdout_file": "run-0001.stdout",
+  "stdout_sha256": "ed54cb73f22110e603ef146811d6c2540a848ae9bc7a76ef1cd0922681fd5634",
+  "stderr_file": "run-0001.stderr",
+  "stderr_sha256": "667a2cacdad7f01537080851b91279e7ab09914222e8cee9ffe71b75e50dbcc0",
+  "platform": "win32"
+}

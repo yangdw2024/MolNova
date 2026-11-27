@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-04",
+    "test_selector":  "verify_p7_04",
+    "code_commit":  "68710db7c90ee816fdf087b01b066b74609665b2",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Alternating 10M/100M open-close cycles with real Windows PrivateMemorySize64 (\u003c2 GiB), independent GPU VRAM tracking, p50/p95/peak, leak slope detector \u0026 failure task attribution",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
