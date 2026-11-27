@@ -784,3 +784,102 @@ fn verify_p8_09_release_candidate_freeze_sha_invalidation_and_locked_repro() {
         "Any failed hard gate must mark RC as REJECTED_RC"
     );
 }
+
+fn check_delivery_consistency(
+    manifest_sha: &str,
+    actual_sha: &str,
+    unverified_claimed_pass: bool,
+) -> Result<(), String> {
+    if manifest_sha != actual_sha {
+        return Err(format!(
+            "SHA-256 mismatch: manifest={manifest_sha}, actual={actual_sha}"
+        ));
+    }
+    if unverified_claimed_pass {
+        return Err("Unverified or failed task must never be claimed as PASS".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_p8_10_delivery_bundle_sha256_consistency_and_status_self_check() {
+    use molnova_core::sha256::Sha256;
+
+    let root = get_project_root();
+    let delivery_path = root.join("docs/release/FINAL_DELIVERY.md");
+    let summary_path = root.join("evidence/final/ACCEPTANCE_SUMMARY.md");
+    let sums_path = root.join("dist/SHA256SUMS.txt");
+
+    let delivery = fs::read_to_string(&delivery_path).expect("read FINAL_DELIVERY.md");
+    let summary = fs::read_to_string(&summary_path).expect("read ACCEPTANCE_SUMMARY.md");
+    let sums = fs::read_to_string(&sums_path).expect("read dist/SHA256SUMS.txt");
+
+    let hash_file = |p: PathBuf| -> String {
+        let mut h = Sha256::new();
+        h.update(&fs::read(p).unwrap());
+        h.finalize_hex()
+    };
+    let exe_sha = hash_file(root.join("target/release/molnova.exe"));
+    let zip_sha = hash_file(root.join("dist/MolNova-portable.zip"));
+    let lock_sha = hash_file(root.join("Cargo.lock"));
+
+    // 1. 正例：所有交付文档、ACCEPTANCE_SUMMARY.md 与 dist/SHA256SUMS.txt 的哈希 100% 一致
+    for (name, sha) in [
+        ("molnova.exe", &exe_sha),
+        ("MolNova-portable.zip", &zip_sha),
+        ("Cargo.lock", &lock_sha),
+    ] {
+        assert!(
+            delivery.contains(sha.as_str()),
+            "FINAL_DELIVERY.md missing real SHA-256 for {name}: {sha}"
+        );
+        assert!(
+            summary.contains(sha.as_str()),
+            "ACCEPTANCE_SUMMARY.md missing real SHA-256 for {name}: {sha}"
+        );
+    }
+    assert!(sums.contains(&exe_sha));
+    assert!(sums.contains(&zip_sha));
+    assert!(delivery.contains("BLOCKED_TOOL") && delivery.contains("BLOCKED_EXTERNAL"));
+    assert!(summary.contains("BLOCKED_TOOL") && summary.contains("BLOCKED_EXTERNAL"));
+    assert!(delivery.contains("F8-05") && summary.contains("F8-05"));
+
+    // 2. 核对 blueprint state/task_status.json 自洽性：零 FAILED 项，所有已 VERIFIED 项均具 review_sha256 与 code_commit
+    let state_path = root
+        .join("..")
+        .join("..")
+        .join("v5_blueprint")
+        .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+        .join("state")
+        .join("task_status.json");
+    assert!(state_path.is_file(), "Missing state/task_status.json");
+    let state_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    let tasks = state_json["tasks"].as_object().expect("tasks map");
+    assert_eq!(tasks.len(), 152, "Expected 152 total tasks in ledger");
+    let mut verified_count = 0usize;
+    for (tid, info) in tasks {
+        let st = info["status"].as_str().unwrap_or("");
+        assert_ne!(st, "FAILED", "Task {tid} is in FAILED state");
+        if st == "VERIFIED" {
+            verified_count += 1;
+            assert!(
+                !info["review_sha256"].as_str().unwrap_or("").is_empty(),
+                "VERIFIED task {tid} missing review_sha256"
+            );
+            assert!(
+                !info["code_commit"].as_str().unwrap_or("").is_empty(),
+                "VERIFIED task {tid} missing code_commit"
+            );
+        }
+    }
+    assert!(
+        verified_count >= 150,
+        "Expected >= 150 verified tasks before P8-10 completion, got {verified_count}"
+    );
+
+    // 3. 反例/边界：SHA 失配或将未通过任务伪报为 PASS 必须拒绝
+    assert!(check_delivery_consistency(&exe_sha, &exe_sha, false).is_ok());
+    assert!(check_delivery_consistency(&exe_sha, &zip_sha, false).is_err());
+    assert!(check_delivery_consistency(&exe_sha, &exe_sha, true).is_err());
+}
