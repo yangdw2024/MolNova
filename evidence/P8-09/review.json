@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-09",
+    "test_selector":  "verify_p8_09",
+    "code_commit":  "ba4b03d400c1c2ceb220c51925bc635387f0c57d",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Frozen v4.2.0-rc.1 RELEASE_MANIFEST.json \u0026 CHANGELOG.md with real Cargo.lock, release exe \u0026 portable zip SHA-256 verification, cargo metadata --locked check, unsupported variants list, and single-line source edit RC invalidation guard",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 Release RC binary GPU screenshot",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

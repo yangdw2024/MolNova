@@ -1,0 +1,6 @@
+
+running 1 test
+test verify_p8_09_release_candidate_freeze_sha_invalidation_and_locked_repro ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.69s
+
