@@ -1,0 +1,11 @@
+{
+    "status":  "BLOCKED_TOOL",
+    "version":  "4.2.0",
+    "missing_tool":  "Inno Setup 6 (ISCC.exe)",
+    "install_command":  "winget install JRSoftware.InnoSetup",
+    "iss_spec":  "packaging/installer.iss",
+    "portable_fallback":  "dist/MolNova-portable.zip",
+    "clean_vm_install_upgrade_uninstall":  "BLOCKED_EXTERNAL",
+    "signed":  false,
+    "note":  "No fake Setup.exe fabricated; compile installer.iss with real ISCC.exe and verify on a clean Windows VM."
+}
