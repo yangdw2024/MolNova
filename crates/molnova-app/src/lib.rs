@@ -5,6 +5,7 @@
 //! 2. 后执行 egui UI 叠加 Pass（LoadOp::Load 保留场景底色）
 //! 3. 输入事件优先由 egui 消费，隔离 UI 交互与 3D 相机旋转
 
+pub mod about;
 pub mod app;
 pub mod commands;
 pub mod diagnostics;

@@ -1,0 +1,11 @@
+{
+  "product_name": "MolNova v4.2",
+  "semver": "4.2.0",
+  "license": "MIT",
+  "app_icon": "assets/app_icon.ico",
+  "brand_logo": "assets/branding/molnova_logo.svg",
+  "legacy_qt_python_assets": false,
+  "bundled_unlicensed_fonts": false,
+  "offline_zero_telemetry": true,
+  "code_signed": false
+}
