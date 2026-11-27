@@ -140,3 +140,7 @@ pub fn read_grid_bytes(
         Err(_) => dx::parse_dx(text),
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/property/parse_invariants.rs"]
+mod parse_invariants_tests;

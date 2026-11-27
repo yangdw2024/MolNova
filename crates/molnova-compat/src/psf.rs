@@ -101,19 +101,33 @@ pub fn parse_psf_topology(content: &str) -> Result<PsfTopology, CompatError> {
 
         if line.contains("!NTITLE") {
             let count = parse_section_count(line, line_no, "!NTITLE")?;
+            let remaining = lines.len().saturating_sub(i);
+            if count > remaining {
+                return Err(CompatError::TruncatedData {
+                    format: "PSF",
+                    expected: format!("{count} !NTITLE lines"),
+                    found: format!("{remaining} lines remaining"),
+                });
+            }
             for _ in 0..count {
-                if i < lines.len() {
-                    let t = lines[i].trim().trim_start_matches("REMARKS").trim();
-                    if !t.is_empty() {
-                        title_parts.push(t.to_string());
-                    }
-                    i += 1;
+                let t = lines[i].trim().trim_start_matches("REMARKS").trim();
+                if !t.is_empty() {
+                    title_parts.push(t.to_string());
                 }
+                i += 1;
             }
         } else if line.contains("!NATOM") {
             let count = parse_section_count(line, line_no, "!NATOM")?;
+            let remaining = lines.len().saturating_sub(i);
+            if count > remaining {
+                return Err(CompatError::TruncatedData {
+                    format: "PSF",
+                    expected: format!("{count} !NATOM records"),
+                    found: format!("{remaining} lines remaining"),
+                });
+            }
             declared_atoms = Some(count);
-            atoms.reserve(count);
+            atoms.reserve(count.min(65_536));
             let mut read = 0usize;
             while read < count {
                 if i >= lines.len() {
@@ -187,9 +201,19 @@ pub fn parse_psf_topology(content: &str) -> Result<PsfTopology, CompatError> {
             }
         } else if line.contains("!NBOND") {
             let count = parse_section_count(line, line_no, "!NBOND")?;
+            let needed = count
+                .checked_mul(2)
+                .ok_or_else(|| CompatError::SecurityLimitExceeded("PSF !NBOND overflow".into()))?;
+            if needed > content.len() {
+                return Err(CompatError::TruncatedData {
+                    format: "PSF",
+                    expected: format!("{needed} bond atom indices ({count} bonds)"),
+                    found: format!("input buffer of {} bytes", content.len()),
+                });
+            }
             declared_bonds = Some(count);
-            let mut nums = Vec::with_capacity(count * 2);
-            while nums.len() < count * 2 {
+            let mut nums = Vec::with_capacity(needed.min(65_536));
+            while nums.len() < needed {
                 if i >= lines.len() {
                     return Err(CompatError::TruncatedData {
                         format: "PSF",

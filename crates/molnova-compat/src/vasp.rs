@@ -272,12 +272,24 @@ pub fn parse_vasp_with_species(
         species_elements.push(elem);
     }
 
-    let total_atoms: usize = counts.iter().sum();
+    let total_atoms: usize = counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c))
+        .ok_or_else(|| {
+            CompatError::SecurityLimitExceeded("VASP atom counts overflow".to_string())
+        })?;
     if total_atoms == 0 {
         return Err(CompatError::InvalidFormat {
             format: "VASP",
             line: counts_line_no,
             message: "Total atom count in VASP file cannot be 0".to_string(),
+        });
+    }
+    if total_atoms > content.len() / 5 + 1 {
+        return Err(CompatError::TruncatedData {
+            format: "VASP",
+            expected: format!("{total_atoms} atom coordinate lines"),
+            found: format!("input buffer of {} bytes", content.len()),
         });
     }
 

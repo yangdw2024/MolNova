@@ -279,7 +279,14 @@ pub fn read_xdatcar(content: &str) -> Result<XdatcarTrajectory, CompatError> {
             .and_then(|s| s.trim().parse::<i32>().ok())
             .unwrap_or_else(|| (frames.len() + 1) as i32);
 
-        let mut positions = Vec::with_capacity(total_atoms);
+        let mut positions = Vec::with_capacity(total_atoms.min(65_536));
+        if total_atoms > content.len() / 5 + 1 {
+            return Err(CompatError::TruncatedData {
+                format: "XDATCAR",
+                expected: format!("{total_atoms} coordinate rows"),
+                found: format!("input buffer of {} bytes", content.len()),
+            });
+        }
         for i in 0..total_atoms {
             let (cline_idx, cline) = lines.next().ok_or(CompatError::TruncatedData {
                 format: "XDATCAR",

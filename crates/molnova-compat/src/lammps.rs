@@ -225,6 +225,13 @@ pub fn read_lammpstrj(content: &str) -> Result<LammpsTrajectory, CompatError> {
                 message: "Atom count in frame cannot be 0".to_string(),
             });
         }
+        if natoms > content.len() / 5 + 1 {
+            return Err(CompatError::TruncatedData {
+                format: "LAMMPS",
+                expected: format!("{natoms} atom rows"),
+                found: format!("input buffer of {} bytes", content.len()),
+            });
+        }
 
         if let Some(expected_natoms) = system_atom_count {
             if natoms != expected_natoms {

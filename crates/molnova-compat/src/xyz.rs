@@ -113,7 +113,15 @@ pub fn parse_xyz_frames(
 
         let chain_idx = mol.chains.intern("A");
         let res_idx = mol.residues.intern(chain_idx, 1, ' ', "MOL");
-        let mut atom_buf = AtomBuffer::new(expected_atoms);
+        let remaining_lines = all_lines.len().saturating_sub(cursor);
+        if expected_atoms > remaining_lines {
+            return Err(CompatError::TruncatedData {
+                format: "XYZ",
+                expected: format!("{expected_atoms} atom rows"),
+                found: format!("{remaining_lines} lines remaining"),
+            });
+        }
+        let mut atom_buf = AtomBuffer::new(expected_atoms.min(65_536));
         let mut parsed_atoms = 0usize;
 
         while cursor < all_lines.len() && parsed_atoms < expected_atoms {

@@ -174,8 +174,13 @@ where
         }
     }
 
-    // Atoms
-    let mut atoms = Vec::with_capacity(natoms);
+    // Atoms (cap preallocation to prevent OOM on adversarial headers)
+    if natoms > 10_000_000 {
+        return Err(CompatError::SecurityLimitExceeded(format!(
+            "CUBE atom count {natoms} exceeds safety limit (10,000,000)"
+        )));
+    }
+    let mut atoms = Vec::with_capacity(natoms.min(65_536));
     for i in 0..natoms {
         let (ai_idx, ai) = next_line().ok_or(CompatError::TruncatedData {
             format: "CUBE",
