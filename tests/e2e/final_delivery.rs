@@ -334,3 +334,209 @@ fn verify_p7_09_evidence_audit_zero_critical_defects_and_red_gate_policy() {
         FinalGateColor::Red
     );
 }
+
+#[test]
+fn verify_p8_07_ux_full_rehearsal_zh_onboarding_corrupt_recovery_and_cancel_close() {
+    use molnova_app::commands::Command;
+    use molnova_app::export::{CsvBomPolicy, CsvHeaderLang, export_selection_csv_with_options};
+    use molnova_app::i18n::{Locale, install_cjk_fallback_fonts};
+    use molnova_app::project::{
+        ProjectSecurityPolicy, ProjectSession, ProjectSessionLoad, SavedCamera, SavedMeasurement,
+        SavedRepresentation, SavedSelectionState, recover_and_cleanup_project_files,
+    };
+    use molnova_app::{AppState, DisplayMode, LoadStatus, render_composite_offscreen};
+    use molnova_core::atom::AtomId;
+    use molnova_core::measurement::distance_checked;
+    use molnova_core::sha256::sha256_file;
+    use molnova_core::storage::format::MPROJ_FORMAT_VERSION;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let root = get_project_root();
+    assert!(root.join("docs/release/ux_storybook.md").is_file());
+    assert!(root.join("docs/qa/final_ux.md").is_file());
+
+    let data_dir = root
+        .join("..")
+        .join("..")
+        .join("v5_blueprint")
+        .join("MolNova_完整核验_全产品无人值守重建包_20261029")
+        .join("90_原始进度快照_只读")
+        .join("04_测试数据");
+    let gro_path = data_dir.join("FClFCl_md2.gro");
+    let pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
+    assert!(gro_path.is_file() && pdb_path.is_file());
+
+    // 1. First-run：默认简体中文引导与帮助文案可见，无空态崩溃
+    let mut app = AppState::new();
+    assert_eq!(app.i18n.locale, Locale::ZhCn);
+    assert_eq!(app.load_status, LoadStatus::Empty);
+    assert!(!app.tr("menu.file", &[]).is_empty());
+    assert!(!app.tr("menu.help", &[]).is_empty());
+    assert!(!app.tr("menu.help.about", &[]).is_empty());
+
+    // 2. Open：异步打开真实 69,110 原子 GRO 文件
+    app.open_file(&gro_path);
+    let t0 = std::time::Instant::now();
+    while app.active_job.is_some() && t0.elapsed() < std::time::Duration::from_secs(30) {
+        app.poll_load();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.load_status, LoadStatus::Ready);
+    assert_eq!(app.atom_count(), 69_110);
+    let active_ptr = Arc::as_ptr(app.active_scene.as_ref().unwrap());
+
+    // 3. Edit：选择原子、切换表示法、撤销/重做
+    app.selection.set(AtomId(0), true);
+    app.selection.set(AtomId(1), true);
+    app.dispatch(Command::SetDisplayMode(DisplayMode::Vdw));
+    assert_eq!(app.display_mode, DisplayMode::Vdw);
+    app.dispatch(Command::Undo);
+    assert_eq!(app.display_mode, DisplayMode::BallAndStick);
+    app.dispatch(Command::Redo);
+    assert_eq!(app.display_mode, DisplayMode::Vdw);
+
+    // 4. Measure：精确 f64 原子间距离测量
+    let mol = app.active_scene.as_ref().unwrap().clone();
+    let p0 = [
+        mol.atoms.positions[0],
+        mol.atoms.positions[1],
+        mol.atoms.positions[2],
+    ];
+    let p1 = [
+        mol.atoms.positions[3],
+        mol.atoms.positions[4],
+        mol.atoms.positions[5],
+    ];
+    let dist = distance_checked(p0, p1, mol.cell.as_ref()).expect("measure distance");
+    assert!(dist.is_finite() && dist > 0.0);
+
+    // 5. Save & Reopen：原子保存 .mproj 并重新加载验证 100% 状态还原
+    let ux_dir = std::env::temp_dir().join(format!("molnova_p8_07_ux_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&ux_dir);
+    fs::create_dir_all(&ux_dir).unwrap();
+    let local_gro = ux_dir.join("session_gro.gro");
+    fs::copy(&gro_path, &local_gro).unwrap();
+    let gro_sha = sha256_file(&local_gro).unwrap();
+
+    let mproj_path = ux_dir.join("rehearsal.mproj");
+    let session = ProjectSession {
+        schema_version: MPROJ_FORMAT_VERSION,
+        source_path: PathBuf::from("session_gro.gro"),
+        source_sha256: gro_sha,
+        cache_ref: None,
+        camera: SavedCamera {
+            eye: app.camera.eye.into(),
+            target: app.camera.target.into(),
+            up: app.camera.up.into(),
+            fov_y: app.camera.fov_y,
+        },
+        selection: SavedSelectionState {
+            selected_atoms: vec![0, 1],
+            hidden_atoms: vec![],
+            soft_deleted_atoms: vec![],
+            named_sets: BTreeMap::from([("pair".to_string(), vec![0, 1])]),
+        },
+        representations: SavedRepresentation {
+            representation: "Vdw".to_string(),
+            color_scheme: "CPK".to_string(),
+            auto_lod: true,
+            radius_scale: 1.0,
+        },
+        measurements: vec![SavedMeasurement {
+            kind: "distance".to_string(),
+            atom_ids: vec![0, 1],
+            value: dist,
+            unit: "Angstrom".to_string(),
+            use_pbc: true,
+        }],
+    };
+    session.save_atomic(&mproj_path).unwrap();
+
+    // 模拟中途断电残留 .mproj.tmp 后恢复并重开
+    let stale_tmp = mproj_path.with_extension("mproj.tmp");
+    fs::write(&stale_tmp, "{\"broken\": ").unwrap();
+    let rec = recover_and_cleanup_project_files(&mproj_path).unwrap();
+    assert!(rec.removed_stale_tmp && !stale_tmp.exists());
+    match ProjectSession::load_with_policy(&mproj_path, &ProjectSecurityPolicy::strict()).unwrap() {
+        ProjectSessionLoad::Ready(reopened) => assert_eq!(*reopened, session),
+        other => panic!("Expected Ready on reopen, got {other:?}"),
+    }
+
+    // 6. Failure Rehearsal 1：打开坏/缺失文件必须给出可读提示（无调试堆栈）且绝不丢现有工程
+    let prev_eye = app.camera.eye;
+    app.open_file(ux_dir.join("corrupt_missing.pdb"));
+    assert!(matches!(app.load_status, LoadStatus::Error(_)));
+    let err_msg = app.error_dialog.as_deref().unwrap_or("");
+    assert!(!err_msg.is_empty());
+    assert!(
+        !err_msg.contains("panicked at") && !err_msg.contains("stack backtrace"),
+        "User-facing error must not expose raw Rust debug stack trace: {err_msg}"
+    );
+    assert_eq!(
+        Arc::as_ptr(app.active_scene.as_ref().unwrap()),
+        active_ptr,
+        "Corrupt open must NEVER drop active scene"
+    );
+    assert_eq!(app.camera.eye, prev_eye);
+    app.error_dialog = None;
+
+    // 7. Export：导出 CSV 与真实 1280x720 中文 UI + 3D GPU 复合截图
+    let csv_out = ux_dir.join("ux_export.csv");
+    let rows = export_selection_csv_with_options(
+        &mol,
+        &app.selection,
+        4,
+        CsvBomPolicy::Utf8WithExcelBom,
+        CsvHeaderLang::Chinese,
+        &csv_out,
+    )
+    .unwrap();
+    assert_eq!(rows, 2);
+
+    let ctx = RenderContext::probe_headless().expect("Windows GPU headless context");
+    let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).unwrap();
+    let mut renderer = SceneRenderer::new(&ctx);
+    renderer
+        .camera
+        .fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+    app.camera = renderer.camera.clone();
+    let egui_ctx = egui::Context::default();
+    let _ = install_cjk_fallback_fonts(&egui_ctx);
+    let mut egui_renderer = egui_wgpu::Renderer::new(
+        &ctx.device,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        egui_wgpu::RendererOptions::default(),
+    );
+    let png_out = if std::env::var("MOLNOVA_CAPTURE_P8_07_SCENE").as_deref() == Ok("1") {
+        root.join("evidence/P8-07/scene.png")
+    } else {
+        ux_dir.join("ux_scene.png")
+    };
+    if let Some(p) = png_out.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    render_composite_offscreen(
+        &ctx,
+        &mut renderer,
+        &egui_ctx,
+        &mut egui_renderer,
+        &mut app,
+        Some(&gpu_scene),
+        (1280, 720),
+        1.0,
+        Some(&png_out),
+    )
+    .expect("render UX composite screenshot");
+    assert!(png_out.is_file());
+
+    // 8. Failure Rehearsal 2 & Close：在途 321k PDB 加载任务可立即取消并干净关闭
+    app.open_file(&pdb_path);
+    assert!(app.active_job.is_some());
+    app.cancel_load();
+    assert!(app.active_job.is_none());
+    app.dispatch(Command::CloseScene);
+    assert!(app.active_scene.is_none());
+
+    let _ = fs::remove_dir_all(&ux_dir);
+}
