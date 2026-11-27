@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-05",
+    "test_selector":  "verify_p8_05",
+    "code_commit":  "c322b78b63c65c2b1750da6c4aa4b2b94855d949",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Measured \u003e=3 genuine Release cold startups (median 1089.52 ms \u003c 2s), exe_bytes 10831360 (10.33 MB \u003c 50 MB), portable_zip 4687635 B (4.47 MB), real 321,554-atom PDB load+render 2766.2 ms, all traceable 1:1 to release_metrics_raw.json",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 Release GPU screenshot of 321,554-atom ydw-PM6-FClFCl.pdb",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

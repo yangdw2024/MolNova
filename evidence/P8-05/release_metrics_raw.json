@@ -1,0 +1,62 @@
+{
+    "schema_version":  1,
+    "build_profile":  "release",
+    "target":  "x86_64-pc-windows-msvc",
+    "git_commit":  "a01961e39fec6eb01c31ba07ebf4ca9c884afa2a",
+    "rustc_version":  "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "machine":  {
+                    "os":  "Microsoft Windows 10 专业版 (10.0.19045)",
+                    "cpu":  "AMD Ryzen 7 9700X 8-Core Processor",
+                    "ram_gb":  15.1,
+                    "gpu":  "NVIDIA GeForce RTX 5060 Ti (Vulkan)",
+                    "driver":  "NVIDIA 591.86"
+                },
+    "artifacts":  {
+                      "release_exe_path":  "target/release/molnova.exe",
+                      "exe_bytes":  10831360,
+                      "exe_mb":  10.33,
+                      "exe_sha256":  "b609393dd950392c44a761f885ac217f8fc63a4e2a6f4fe6578705e455aac1bd",
+                      "exe_goal_bytes":  52428800,
+                      "exe_size_status":  "PASS",
+                      "portable_zip_path":  "dist/MolNova-portable.zip",
+                      "portable_zip_bytes":  4687635,
+                      "portable_zip_mb":  4.47,
+                      "portable_zip_sha256":  "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0",
+                      "installer_bytes":  null,
+                      "installer_status":  "BLOCKED_TOOL"
+                  },
+    "cold_startup":  {
+                         "runs":  [
+                                      {
+                                          "run":  1,
+                                          "av_cache_state":  "cold_first_scan_unique_path",
+                                          "elapsed_ms":  1114.04
+                                      },
+                                      {
+                                          "run":  2,
+                                          "av_cache_state":  "fresh_unique_path_post_av_warm",
+                                          "elapsed_ms":  1089.52
+                                      },
+                                      {
+                                          "run":  3,
+                                          "av_cache_state":  "fresh_unique_path_post_av_warm",
+                                          "elapsed_ms":  1083.83
+                                      }
+                                  ],
+                         "median_ms":  1089.52,
+                         "max_ms":  1114.04,
+                         "goal_ms":  2000,
+                         "status":  "PASS"
+                     },
+    "real_321k_pdb_load_and_render":  {
+                                          "file":  "ydw-PM6-FClFCl.pdb",
+                                          "sha256":  "05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936",
+                                          "atom_count":  321554,
+                                          "elapsed_ms":  2766.2,
+                                          "resolution":  "1280x720"
+                                      },
+    "previous_version_comparison":  {
+                                        "status":  "BLOCKED_BASELINE",
+                                        "note":  "No prior compiled v3/Python executable installed on this host for side-by-side timing; current Rust release baseline recorded with full machine/driver/SHA traceability."
+                                    }
+}

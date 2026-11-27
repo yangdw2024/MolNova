@@ -1,0 +1,2 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.65s
+     Running ..\..\tests\e2e\packaging_release.rs (target\debug\deps\verify_f8_02-581f6f0068bee804.exe)

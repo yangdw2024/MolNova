@@ -1,0 +1,6 @@
+
+running 1 test
+test verify_p8_05_release_cold_startup_exe_size_and_metrics_traceability ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.47s
+
