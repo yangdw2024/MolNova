@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-07",
+    "test_selector":  "verify_p8_07",
+    "code_commit":  "47b0c0c458646547a08a251556c54256d1dd4330",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Full first-run-\u003eopen-\u003eedit-\u003emeasure-\u003esave-\u003ereopen-\u003eexport-\u003eclose UX rehearsal with zh-CN default onboarding, corrupt-file \u0026 power-loss recovery without debug stack traces, and cancellable in-flight load on close",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1280x720 zh-CN UI + 69,110-atom 3D molecule GPU composite screenshot",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
