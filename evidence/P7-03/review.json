@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-03",
+    "test_selector":  "verify_p7_03",
+    "code_commit":  "e1e86a09874bb1aa9caffa96fa2e4b25af6af823",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "120x high-frequency resize/minimize/DPI(100%/125%/150%/200%)/representation cycles + GPU Device Lost TDR recovery with zero dangling surface",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}

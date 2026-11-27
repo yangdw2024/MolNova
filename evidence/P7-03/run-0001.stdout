@@ -1,0 +1,6 @@
+
+running 1 test
+test context::tests::verify_p7_03_100x_resize_minimize_dpi_switch_and_device_lost_recovery ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.82s
+
