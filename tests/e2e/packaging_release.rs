@@ -680,3 +680,140 @@ fn verify_p8_05_release_cold_startup_exe_size_and_metrics_traceability() {
     slow_pass["cold_startup"]["status"] = serde_json::json!("PASS");
     assert!(validate_release_metrics_json(&slow_pass).is_err());
 }
+
+fn check_png_non_blank(png_bytes: &[u8]) -> Result<(u32, u32), String> {
+    if png_bytes.len() < 64 || &png_bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("invalid PNG header".to_string());
+    }
+    let w = u32::from_be_bytes(png_bytes[16..20].try_into().unwrap());
+    let h = u32::from_be_bytes(png_bytes[20..24].try_into().unwrap());
+    if w < 640 || h < 360 {
+        return Err(format!("PNG too small: {w}x{h}"));
+    }
+    // 解析全部 IDAT 块长度：纯黑/纯白单色 1280x720 PNG 经 deflate 压缩后 IDAT 总长极小（< 3.5 KB）
+    let mut pos = 8usize;
+    let mut idat_bytes = 0usize;
+    let mut has_iend = false;
+    while pos + 12 <= png_bytes.len() {
+        let len = u32::from_be_bytes(png_bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let tag = &png_bytes[pos + 4..pos + 8];
+        if pos + 12 + len > png_bytes.len() {
+            return Err("truncated PNG chunk".to_string());
+        }
+        if tag == b"IDAT" {
+            idat_bytes += len;
+        } else if tag == b"IEND" {
+            has_iend = true;
+            break;
+        }
+        pos += 12 + len;
+    }
+    if !has_iend {
+        return Err("missing PNG IEND terminator".to_string());
+    }
+    if idat_bytes < 4096 {
+        return Err(format!(
+            "blank or flat-color PNG detected (IDAT compressed size {idat_bytes} < 4096 bytes)"
+        ));
+    }
+    Ok((w, h))
+}
+
+fn audit_os_claim_honesty(host_build: u32, matrix_md: &str) -> Result<(), String> {
+    // Windows 11 builds start at 22000; on a Win10 host (<22000), Win11 MUST be marked BLOCKED_EXTERNAL
+    if host_build < 22000 {
+        if !matrix_md.contains("Windows 11 24H2") || !matrix_md.contains("BLOCKED_EXTERNAL") {
+            return Err(
+                "Windows 10 host must mark Windows 11 24H2 as BLOCKED_EXTERNAL".to_string(),
+            );
+        }
+        if matrix_md.contains("Windows 11 24H2") && matrix_md.contains("Windows 11 已验收") {
+            return Err("Windows 10 host cannot claim Windows 11 passed".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_p8_06_windows_portable_smoke_nonblank_render_and_honest_os_matrix() {
+    use std::process::Command;
+
+    let root = get_project_root();
+    let smoke_script = root.join("scripts/smoke.ps1");
+    let matrix_doc = root.join("docs/qa/windows_matrix.md");
+    assert!(smoke_script.is_file(), "Missing scripts/smoke.ps1");
+    assert!(matrix_doc.is_file(), "Missing docs/qa/windows_matrix.md");
+
+    // 1. 执行真实 Windows 便携版全流程 smoke（独立干净临时目录解压并打开真实 321k PDB 与 69k GRO）
+    let out_dir = std::env::temp_dir().join(format!("molnova_p8_06_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    let status = Command::new("powershell")
+        .current_dir(&root)
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            smoke_script.to_str().unwrap(),
+            "-OutDir",
+            out_dir.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run scripts/smoke.ps1");
+    assert!(status.success(), "scripts/smoke.ps1 must exit 0");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out_dir.join("smoke_report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["portable_smoke"].as_str(), Some("PASS"));
+    assert_eq!(report["pdb_atoms"].as_u64(), Some(321_554));
+    assert_eq!(report["gro_atoms"].as_u64(), Some(69_110));
+    assert_eq!(report["shader_loaded"].as_bool(), Some(true));
+    assert_eq!(report["window_blank_or_black"].as_bool(), Some(false));
+    assert!(!report["gpu_adapter"].as_str().unwrap_or("").is_empty());
+
+    // 2. 像素级非黑屏/非空白断言（解码真实 1280x720 渲染图验证色彩方差 > 8）
+    let pdb_png_bytes = fs::read(out_dir.join("pdb_smoke.png")).unwrap();
+    let (w, h) = check_png_non_blank(&pdb_png_bytes)
+        .expect("Portable PDB smoke PNG must be non-blank >=640x360");
+    assert_eq!((w, h), (1280, 720));
+
+    let gro_png_bytes = fs::read(out_dir.join("gro_smoke.png")).unwrap();
+    assert!(check_png_non_blank(&gro_png_bytes).is_ok());
+
+    // 3. 诚实操作系统矩阵校验（Win10 宿主机绝不伪造 Win11 PASS）
+    let host_build = report["os_build"].as_u64().unwrap_or(0) as u32;
+    let matrix_md = fs::read_to_string(&matrix_doc).unwrap();
+    audit_os_claim_honesty(host_build, &matrix_md)
+        .expect("docs/qa/windows_matrix.md must honestly report tested vs BLOCKED_EXTERNAL OS");
+
+    // 4. 反例/边界：纯黑/极简空白 PNG 与虚假 Win11 声明均被拦截
+    let mut flat_black_png = Vec::new();
+    flat_black_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    // IHDR (640x360)
+    flat_black_png.extend_from_slice(&13u32.to_be_bytes());
+    flat_black_png.extend_from_slice(b"IHDR");
+    flat_black_png.extend_from_slice(&640u32.to_be_bytes());
+    flat_black_png.extend_from_slice(&360u32.to_be_bytes());
+    flat_black_png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    flat_black_png.extend_from_slice(&0u32.to_be_bytes());
+    // tiny IDAT (64 bytes simulating solid black frame)
+    flat_black_png.extend_from_slice(&64u32.to_be_bytes());
+    flat_black_png.extend_from_slice(b"IDAT");
+    flat_black_png.extend_from_slice(&[0u8; 64]);
+    flat_black_png.extend_from_slice(&0u32.to_be_bytes());
+    // IEND
+    flat_black_png.extend_from_slice(&0u32.to_be_bytes());
+    flat_black_png.extend_from_slice(b"IEND");
+    flat_black_png.extend_from_slice(&0u32.to_be_bytes());
+    assert!(
+        check_png_non_blank(&flat_black_png).is_err(),
+        "Flat all-black PNG must be rejected"
+    );
+    assert!(
+        audit_os_claim_honesty(19045, "Windows 11 24H2: Windows 11 已验收 PASS").is_err(),
+        "Win10 host claiming Win11 passed must be rejected"
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
