@@ -609,9 +609,16 @@ mod p4_11_tests {
     use molnova_render::gpu_types::GpuAtom;
     use molnova_render::renderer::SceneRenderer;
     use molnova_render::upload::GpuScene;
+    use std::sync::Mutex;
+
+    /// 串行化会分配大场景并采样进程级 `PrivateMemorySize64` 的基准测试，防止同进程并发线程互相污染内存观测
+    static PROCESS_MEM_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn verify_p4_11_real_1080p_320k_10m_100m_benchmark_metrics_and_2gb_private_bytes_gate() {
+        let _mem_guard = PROCESS_MEM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Ok(ctx) = RenderContext::probe_headless() else {
             return;
         };
@@ -836,6 +843,9 @@ mod p4_11_tests {
 
     #[test]
     fn verify_p7_04_10m_100m_open_close_cycles_private_bytes_under_2gb_and_leak_detector() {
+        let _mem_guard = PROCESS_MEM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let ctx = RenderContext::probe_headless().expect("Windows GPU headless context");
         let mut renderer = SceneRenderer::new(&ctx);
 
@@ -964,6 +974,9 @@ mod p4_11_tests {
 
     #[test]
     fn verify_p7_06_reproducible_hardware_matrix_csv_json_traceability_and_gap_attribution() {
+        let _mem_guard = PROCESS_MEM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let ctx = RenderContext::probe_headless().expect("Windows GPU headless context");
         let mut renderer = SceneRenderer::new(&ctx);
 
