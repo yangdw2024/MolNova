@@ -1,0 +1,94 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src\lib.rs (target\debug\deps\molnova_app-5078b404cee1ef27.exe)
+     Running unittests src\main.rs (target\debug\deps\molnova-eb7ad15e80a8850a.exe)
+     Running tests\verify_f0_04_app.rs (target\debug\deps\verify_f0_04_app-0aa069459dcb976b.exe)
+     Running ..\..\tests\e2e\pdb_real.rs (target\debug\deps\verify_f3_01_pdb_real-b79160b4741401e6.exe)
+     Running ..\..\tests\e2e\gro_real.rs (target\debug\deps\verify_f3_02_gro_real-3a56d34f6dc245b0.exe)
+     Running ..\..\tests\e2e\picking.rs (target\debug\deps\verify_f3_04_picking-d1e54e7ded969b48.exe)
+     Running ..\..\tests\integration\measurement.rs (target\debug\deps\verify_f3_05_measurement-e109d911103019cc.exe)
+     Running ..\..\tests\e2e\panels_f4_01.rs (target\debug\deps\verify_f4_01_panels-321939ef02c68a0c.exe)
+     Running ..\..\tests\e2e\menus_f4_02.rs (target\debug\deps\verify_f4_02_menus-23b68a49dc6523ba.exe)
+     Running ..\..\tests\e2e\project_f4_03.rs (target\debug\deps\verify_f4_03_project-f05dbc318cc8beb2.exe)
+     Running ..\..\tests\e2e\export_f4_04.rs (target\debug\deps\verify_f4_04_export-506703aa37c1237f.exe)
+     Running ..\..\tests\e2e\open_select_measure_export.rs (target\debug\deps\verify_f4_05_mvp-7bbf860dc0356feb.exe)
+     Running ..\..\tests\e2e\full_pipeline.rs (target\debug\deps\verify_f8_01-cb8a9b4bcaebca54.exe)
+     Running ..\..\tests\e2e\packaging_release.rs (target\debug\deps\verify_f8_02-581f6f0068bee804.exe)
+Write-Progress : Win32 internal error "Access is denied" 0x5 occurred while reading the console output buffer. Contact 
+Microsoft Customer Support Services.
+At 
+C:\Windows\system32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Archive\Microsoft.PowerShell.Archive.psm1:1132 
+char:9
++         Write-Progress -Activity $cmdletName -Status $status -Percent ...
++         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ReadError: (:) [Write-Progress], HostException
+    + FullyQualifiedErrorId : ReadConsoleOutput,Microsoft.PowerShell.Commands.WriteProgressCommand
+ 
+     Running ..\..\tests\e2e\final_delivery.rs (target\debug\deps\verify_f8_03-4eb87b864f082ec7.exe)
+     Running ..\..\tests\stress\long_term_stability.rs (target\debug\deps\verify_f8_04-5e3855651b2c0ca9.exe)
+     Running ..\..\tests\workspace\verify_p0_01.rs (target\debug\deps\verify_p0_01-6f14cce3f8c1a7a7.exe)
+     Running ..\..\tests\workspace\verify_p0_02.rs (target\debug\deps\verify_p0_02-64bdc74450fc1c63.exe)
+     Running ..\..\tests\workspace\verify_p0_03.rs (target\debug\deps\verify_p0_03-042b552967659b99.exe)
+     Running ..\..\tests\integration\verify_p0_04.rs (target\debug\deps\verify_p0_04-c2b4078ec7422a30.exe)
+     Running ..\..\tests\integration\verify_p0_05.rs (target\debug\deps\verify_p0_05-e4c2650bab178344.exe)
+     Running ..\..\tests\workspace\verify_p0_06.rs (target\debug\deps\verify_p0_06-106e96f4aea8810c.exe)
+     Running ..\..\tests\integration\verify_p0_07.rs (target\debug\deps\verify_p0_07-7bffb36231add16f.exe)
+     Running ..\..\tests\integration\verify_p0_08.rs (target\debug\deps\verify_p0_08-94128f65e4800b69.exe)
+     Running ..\..\tests\workspace\verify_p0_09.rs (target\debug\deps\verify_p0_09-57a4252c95eac1fd.exe)
+     Running ..\..\tests\workspace\verify_p1_01.rs (target\debug\deps\verify_p1_01-b188d9abaa87f95e.exe)
+     Running ..\..\tests\workspace\verify_p1_02.rs (target\debug\deps\verify_p1_02-f9789f4f51d3b5f2.exe)
+     Running ..\..\tests\workspace\verify_p1_03.rs (target\debug\deps\verify_p1_03-6ba4203ffa491bbc.exe)
+     Running ..\..\tests\workspace\verify_p1_04.rs (target\debug\deps\verify_p1_04-08f8c30316b03a5f.exe)
+     Running ..\..\tests\workspace\verify_p1_05.rs (target\debug\deps\verify_p1_05-65c01a13b31dfaf8.exe)
+     Running ..\..\tests\workspace\verify_p1_06.rs (target\debug\deps\verify_p1_06-773c1f3d094838ad.exe)
+     Running ..\..\tests\workspace\verify_p1_07.rs (target\debug\deps\verify_p1_07-3869f9ac14a8faa9.exe)
+     Running ..\..\tests\workspace\verify_p1_08.rs (target\debug\deps\verify_p1_08-9308d623380a59ae.exe)
+     Running ..\..\tests\workspace\verify_p1_09.rs (target\debug\deps\verify_p1_09-9ed13a874279b780.exe)
+     Running ..\..\tests\workspace\verify_p1_10.rs (target\debug\deps\verify_p1_10-225587a296f2027d.exe)
+     Running ..\..\tests\workspace\verify_p1_11.rs (target\debug\deps\verify_p1_11-b8f4830f7d1b2e3a.exe)
+     Running ..\..\tests\workspace\verify_p1_12.rs (target\debug\deps\verify_p1_12-66db497387f06dd1.exe)
+     Running ..\..\tests\workspace\verify_p1_13.rs (target\debug\deps\verify_p1_13-d514ede8c92a3c72.exe)
+     Running ..\..\tests\integration\parser_roundtrip.rs (target\debug\deps\verify_p1_14-0fa40fdc655b33ea.exe)
+     Running ..\..\tests\workspace\verify_p2_01.rs (target\debug\deps\verify_p2_01-b76603efc850293f.exe)
+     Running ..\..\tests\integration\camera.rs (target\debug\deps\verify_p2_02-115c60dd5d391338.exe)
+     Running ..\..\tests\workspace\verify_p2_03.rs (target\debug\deps\verify_p2_03-f1dbb844f89ebf16.exe)
+     Running ..\..\tests\workspace\verify_p2_04.rs (target\debug\deps\verify_p2_04-8167e8ddf2be65aa.exe)
+     Running ..\..\tests\workspace\verify_p2_05.rs (target\debug\deps\verify_p2_05-ae3cf492ca54c0c9.exe)
+     Running ..\..\tests\workspace\verify_p2_06.rs (target\debug\deps\verify_p2_06-45db050bf5028d0c.exe)
+     Running ..\..\tests\workspace\verify_p2_07.rs (target\debug\deps\verify_p2_07-3c9c6ce24559c2a3.exe)
+     Running ..\..\tests\workspace\verify_p2_08.rs (target\debug\deps\verify_p2_08-d97d5e3f12043937.exe)
+     Running ..\..\tests\workspace\verify_p2_09.rs (target\debug\deps\verify_p2_09-66124a0162f7514b.exe)
+     Running ..\..\tests\workspace\verify_p2_10.rs (target\debug\deps\verify_p2_10-05cc6e639cf4c4dc.exe)
+     Running ..\..\tests\workspace\verify_p3.rs (target\debug\deps\verify_p3-1695685c4c8c6fd6.exe)
+     Running ..\..\tests\stress\scale_regression.rs (target\debug\deps\verify_scale_regression-c11ace4af31df8fd.exe)
+     Running ..\..\tests\security\malformed_inputs.rs (target\debug\deps\verify_security-fc1a43252bdd98e2.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_bench-c115410bb37174e7.exe)
+     Running unittests src\main.rs (target\debug\deps\mnbench-81c8f9dfd1aeb816.exe)
+     Running tests\real_data.rs (target\debug\deps\real_data-eefef01cbece00d2.exe)
+     Running tests\verify_f0_04.rs (target\debug\deps\verify_f0_04-f74675217dcf03ae.exe)
+     Running tests\verify_f3_06.rs (target\debug\deps\verify_f3_06-941223b779adf5f0.exe)
+     Running ..\..\tests\stress\million_atoms.rs (target\debug\deps\verify_f5_04_million-46d8ea96137fae03.exe)
+     Running tests\verify_f5_05.rs (target\debug\deps\verify_f5_05-1456079e4c3ba90e.exe)
+     Running ..\..\tests\workspace\verify_p2_11.rs (target\debug\deps\verify_p2_11-1ed671219f8b1322.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_compat-206f7e2c5af41185.exe)
+     Running tests\verify_f7_01.rs (target\debug\deps\verify_f7_01-b1323240189b99fe.exe)
+     Running tests\verify_f7_02.rs (target\debug\deps\verify_f7_02-e61824d257eb111b.exe)
+     Running tests\verify_f7_03.rs (target\debug\deps\verify_f7_03-eca208b79e9ae2a1.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_core-0c310f6a8a3d97db.exe)
+     Running tests\verify_f0.rs (target\debug\deps\verify_f0-2bd9f03367e07772.exe)
+     Running ..\..\tests\workspace\verify_p4.rs (target\debug\deps\verify_p4-0b5c7a86372af20f.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_io-b430d54bf8d7ee1b.exe)
+     Running tests\verify_f5_01.rs (target\debug\deps\verify_f5_01-94efefc2943292bd.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_render-1dd42e6304beb397.exe)
+     Running tests\verify_f5_02.rs (target\debug\deps\verify_f5_02-f6679bc570ca505e.exe)
+     Running tests\verify_f5_03.rs (target\debug\deps\verify_f5_03-f3d2ddff6a9d9427.exe)
+     Running unittests src\lib.rs (target\debug\deps\molnova_science-09cf38b6a3ebb1fb.exe)
+     Running tests\verify_f6_01.rs (target\debug\deps\verify_f6_01-8bfea744caca871b.exe)
+     Running tests\verify_f6_02.rs (target\debug\deps\verify_f6_02-460d14683ff28195.exe)
+     Running tests\verify_f6_03.rs (target\debug\deps\verify_f6_03-85de7634ed06353e.exe)
+   Doc-tests molnova_app
+   Doc-tests molnova_bench
+   Doc-tests molnova_compat
+   Doc-tests molnova_core
+   Doc-tests molnova_io
+   Doc-tests molnova_render
+   Doc-tests molnova_science
