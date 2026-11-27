@@ -1,0 +1,17 @@
+{
+    "task_id":  "P7-07",
+    "test_selector":  "verify_p7_07",
+    "code_commit":  "b393e469d02a025f89b868d19d4a66e32c464374",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Cross-PBC distance/angle/dihedral/pi-stacking/phase-interface oracle audit, fixed-seed Kabsch RMSD reproducibility, heuristic interface proxy disclosure, degenerate zero-false-positive guards, and real periodic cell-wrap fix in phase.rs",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
