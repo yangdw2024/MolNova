@@ -574,3 +574,109 @@ fn verify_p8_03_per_user_installer_spec_upgrade_data_preservation_and_blocked_to
         format!("{iss_text}\n[UninstallDelete]\nType: files; Name: \"{{userdocs}}\\*.mproj\"\n");
     assert!(audit_iss_per_user_and_data_safety(&bad_delete).is_err());
 }
+
+fn validate_release_metrics_json(val: &serde_json::Value) -> Result<(), String> {
+    if val["build_profile"].as_str() != Some("release") {
+        return Err("P8-05 strictly forbids measuring debug builds".to_string());
+    }
+    let runs = val["cold_startup"]["runs"]
+        .as_array()
+        .ok_or("missing cold_startup.runs")?;
+    if runs.len() < 3 {
+        return Err(format!(
+            "requires >= 3 cold startup runs, got {}",
+            runs.len()
+        ));
+    }
+    let exe_bytes = val["artifacts"]["exe_bytes"]
+        .as_u64()
+        .ok_or("missing exe_bytes")?;
+    let exe_status = val["artifacts"]["exe_size_status"].as_str().unwrap_or("");
+    if exe_status == "PASS" && exe_bytes >= 50 * 1024 * 1024 {
+        return Err("exe_bytes >= 50MB cannot be marked PASS".to_string());
+    }
+    let median_ms = val["cold_startup"]["median_ms"]
+        .as_f64()
+        .ok_or("missing cold_startup.median_ms")?;
+    let startup_status = val["cold_startup"]["status"].as_str().unwrap_or("");
+    if startup_status == "PASS" && median_ms >= 2000.0 {
+        return Err("cold_startup median >= 2000ms cannot be marked PASS".to_string());
+    }
+    if val["artifacts"]["exe_sha256"].as_str().unwrap_or("").len() != 64 {
+        return Err("missing valid 64-hex exe_sha256".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_p8_05_release_cold_startup_exe_size_and_metrics_traceability() {
+    let root = get_project_root();
+    let raw_path = root.join("docs/qa/release_metrics_raw.json");
+    let md_path = root.join("docs/qa/release_metrics.md");
+    let bench_ps1 = root.join("scripts/bench.ps1");
+
+    assert!(bench_ps1.is_file(), "Missing scripts/bench.ps1");
+    assert!(
+        raw_path.is_file(),
+        "Missing docs/qa/release_metrics_raw.json"
+    );
+    assert!(md_path.is_file(), "Missing docs/qa/release_metrics.md");
+
+    let raw_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&raw_path).unwrap()).unwrap();
+    validate_release_metrics_json(&raw_val)
+        .expect("committed release_metrics_raw.json must satisfy P8-05 rules");
+
+    // 1. 核对实测 exe_bytes 与 portable_zip_bytes 和磁盘真实 Release 产物完全一致
+    let release_exe = root.join("target/release/molnova.exe");
+    let portable_zip = root.join("dist/MolNova-portable.zip");
+    let actual_exe_bytes = fs::metadata(&release_exe).unwrap().len();
+    let actual_zip_bytes = fs::metadata(&portable_zip).unwrap().len();
+    assert_eq!(
+        raw_val["artifacts"]["exe_bytes"].as_u64(),
+        Some(actual_exe_bytes)
+    );
+    assert_eq!(
+        raw_val["artifacts"]["portable_zip_bytes"].as_u64(),
+        Some(actual_zip_bytes)
+    );
+    assert!(
+        actual_exe_bytes < 50 * 1024 * 1024,
+        "Release molnova.exe ({actual_exe_bytes} B) exceeded 50 MB goal"
+    );
+
+    let mut eh = Sha256::new();
+    eh.update(&fs::read(&release_exe).unwrap());
+    let actual_exe_sha = eh.finalize_hex();
+    assert_eq!(
+        raw_val["artifacts"]["exe_sha256"].as_str(),
+        Some(actual_exe_sha.as_str())
+    );
+
+    // 2. 核对 Markdown 文档中的数字和哈希与原始 JSON 100% 溯源一致
+    let md_text = fs::read_to_string(&md_path).unwrap();
+    assert!(md_text.contains(&actual_exe_bytes.to_string()));
+    assert!(md_text.contains(&actual_zip_bytes.to_string()));
+    assert!(md_text.contains(&actual_exe_sha));
+    assert!(md_text.contains("cold_first_scan_unique_path"));
+    assert!(md_text.contains("BLOCKED_TOOL"));
+
+    // 3. 反例/边界：用 debug 构建、不足 3 次冷启动、超 50MB 或超 2s 却伪标 PASS 必须拒绝
+    let mut debug_fake = raw_val.clone();
+    debug_fake["build_profile"] = serde_json::json!("debug");
+    assert!(validate_release_metrics_json(&debug_fake).is_err());
+
+    let mut too_few = raw_val.clone();
+    too_few["cold_startup"]["runs"] = serde_json::json!([{"run": 1, "elapsed_ms": 500.0}]);
+    assert!(validate_release_metrics_json(&too_few).is_err());
+
+    let mut oversized_pass = raw_val.clone();
+    oversized_pass["artifacts"]["exe_bytes"] = serde_json::json!(60 * 1024 * 1024);
+    oversized_pass["artifacts"]["exe_size_status"] = serde_json::json!("PASS");
+    assert!(validate_release_metrics_json(&oversized_pass).is_err());
+
+    let mut slow_pass = raw_val;
+    slow_pass["cold_startup"]["median_ms"] = serde_json::json!(2500.0);
+    slow_pass["cold_startup"]["status"] = serde_json::json!("PASS");
+    assert!(validate_release_metrics_json(&slow_pass).is_err());
+}
