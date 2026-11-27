@@ -1,80 +1,89 @@
-# MolNova 桌面可视化与科研分析用户手册 (User Guide)
+# MolNova v4.2 桌面可视化与科研分析用户手册 (User Guide)
 
-欢迎使用 **MolNova** —— 面向现代硬件的高性能分子结构可视化与有机光电材料科学分析计算平台。
-
----
-
-## 1. 快速入门与文件导入 (Quick Start & Import)
-### 1.1 启动方式
-- **便携版 (Portable)**: 解压 `MolNova-v4.0.0-windows-x64-portable.zip` 后直接双击 `molnova.exe`。
-- **安装版 (Installer)**: 运行 `MolNova-4.0.0-windows-x64-Setup.exe`，按向导安装并创建桌面快捷方式。
-
-### 1.2 支持的格式矩阵
-- **静态坐标与拓扑**:
-  - `PDB` / `PQR` / `PSF`: 生物大分子与有机小分子标准结构。
-  - `GRO`: GROMACS 速度与三斜周期性晶胞。
-  - `XYZ` / `MOL` / `SDF` / `MOL2`: 常用化学交换格式。
-  - `POSCAR` / `VASP`: 固体与表面晶格。
-- **动力学轨迹**:
-  - `TRR` (GROMACS 二进制), `DCD` (CHARMM/NAMD), `LAMMPS Dump`, `XDATCAR` (VASP 轨迹)。
-- **体数据与电子密度**:
-  - `CUBE`: 高斯/ORCA 轨道与电荷密度。
-  - `DX`: OpenDX / APBS 静电势场。
-  - `MRC` / `CCP4`: 冷冻电镜与电子云密度图。
+欢迎使用 **MolNova v4.2** —— 基于纯原生 Rust + `wgpu` + `egui` 构建的高性能分子结构可视化与有机光电材料科研分析桌面应用（目标平台：Windows x64，`x86_64-pc-windows-msvc`，完全离线运行，零 Python / Conda 依赖）。
 
 ---
 
-## 2. 交互式选择语言 DSL (Selection DSL)
-在右侧选择面板输入高级选择表达式，即可实时高亮与过滤目标原子：
-- **按元素**: `elem C`, `elem O`, `elem N`
-- **按原子名称**: `name CA`, `name N`, `name C1`
-- **按残基名称**: `resname ALA`, `resname PM6`, `resname Y6`
-- **按链标识**: `chain A`, `chain B`
-- **逻辑组合**: `name CA and resname THR`，`elem C or elem N`
-- **空间范围选择**: `within 5.0 of resname Y6`（选择距离 Y6 5.0 Å 内的所有原子）
+## 1. 快速入门、硬件要求与文件导入 (Quick Start & Formats)
+
+### 1.1 运行环境与硬件说明
+- **操作系统**：Windows 10 22H2 (Build 19045, x86_64) 已实机核验；Windows 11 需待外部物理机复测（见 `docs/qa/windows_matrix.md`）。
+- **图形硬件**：支持 Vulkan / DirectX 12 的独立显卡或核显（推荐 2 GB+ 显存；本版本已于 `NVIDIA GeForce RTX 5060 Ti` + 驱动 `591.86` 完成全量核验）。
+- **启动方式**：
+  - **便携版（Portable，推荐）**：解压 `dist/MolNova-portable.zip`（4.47 MB，支持中文与空格目录）后直接双击 `MolNova.exe`；无需管理员权限。
+  - **签名与安全说明**：本发行版为**未签名（Unsigned）**原生程序；首次运行前请核对 `SHA256SUMS.txt` 中的 SHA-256 哈希，切勿绕过操作系统安全警告。
+  - **无头 CLI 诊断与批量渲染示例**（均已由发布二进制实测通过）：
+    ```powershell
+    MolNova.exe --diagnose-json diag.json
+    MolNova.exe --open sample.pdb --scene-json scene.json --screenshot scene.png --width 1280 --height 720
+    ```
+
+### 1.2 支持的格式与限制
+- **静态坐标与拓扑**：
+  - `PDB`（含 Hybrid-36 超过 99,999 原子序列号）、`GRO`（自动 nm→Å 转换与三斜晶胞）、`PQR`、`PSF`（纯拓扑文件无坐标时显式拒绝并提示先加载坐标）、`XYZ` / Extended XYZ、`MDL MOL / SDF` (V2000/V3000)、`Tripos MOL2`、`VASP POSCAR/CONTCAR`（含 Selective dynamics 与正/负缩放因子）。
+- **动力学轨迹**：
+  - `XTC` (GROMACS 压缩轨迹)、`TRR` (GROMACS XDR 单/双精度)、`DCD` (CHARMM/NAMD 含大小端与 Fortran 尾长度校验)、`LAMMPS Dump`（自动按原子 ID 重排并支持三斜与缩放坐标）、`VASP XDATCAR`（支持 NPT 变晶胞）。
+- **体数据与电子密度**：
+  - `Gaussian CUBE`（Bohr↔Å 与 MO 轨道头）、`OpenDX (APBS)`、`CCP4 / MRC`（大小端与 MAPC/MAPR/MAPS 轴置换）、`DelPhi PHI`（未知/UHBD 变体显式拒绝报错）、`XCrySDen XSF / AXSF`。
 
 ---
 
-## 3. 几何结构精确测量 (Geometric Measurements)
-1. 在三维视口中左键点击选择原子。
-2. **两点**: 自动计算精确三维欧氏距离（含周期性边界最小镜像修正），单位为埃 (Å)。
-3. **三点**: 计算键角（度，范围 $[0, 180^\circ]$）。
-4. **四点**: 计算二面角（度，范围 $[-180^\circ, 180^\circ]$）。
-5. 结果可在测量面板历史记录中统一查看并一键导出为 CSV。
+## 2. 视口操控、快捷键与 LOD / 100M 流式说明 (Controls & LOD Labels)
+
+### 2.1 鼠标与键盘操控
+- **左键拖拽**：围绕场景中心进行 3D 轨道旋转（Orbit）。
+- **右键拖拽 / Shift+右键 / 按住 Space 拖拽**：平移视口（Pan）。
+- **鼠标滚轮**：无级缩放（Zoom）。
+- **快捷键**：`R` 重置视角、`T` 顶视图、`S` 侧视图、`P` 透视/正交切换、`=` 居中适配（Fit Bounds）、`F` 聚焦选区；当焦点处于文本输入框时自动屏蔽单键视口快捷键。
+
+### 2.2 LOD 标签与 100M 原子流式能力边界（重要声明）
+- 状态栏实时显示当前渲染策略标签：`AutoLOD`（近景球体 Ray-Casting Impostor，中景/远景平滑点云降级，带 15% 滞回防闪烁）或 `StreamingProxyLOD`（超大规模流式代理）。
+- **100M（1 亿）原子支持声明**：MolNova 对 10M / 100M 级超大体系提供**完整外存分块数据（`.mnov`）+ 有界代理采样 LOD（`StreamingProxyLOD`，单帧显存实例预算与 CPU Private Bytes `< 2 GiB`）**，并**不保证逐原子全精度 1 亿实例满帧绘制**；精确测量与点选回读时按需从磁盘冷区提取无损 `f64` 坐标。
 
 ---
 
-## 4. 动力学轨迹回放与时间轴 (MD Trajectory Timeline)
-- 载入 `.trr` 或 `.dcd` 轨迹文件后，底部时间轴面板自动激活。
-- **播放 / 暂停**: 空格键或点击播放控制按钮。
-- **帧滑动条 (Seek)**: 任意拖动快速跳转至目标时间步。
-- **自适应 LRU 缓存**: 支持后台预加载，长程轨迹播放无需重复读取磁盘。
+## 3. 交互式选择语言 DSL (Selection DSL)
+在右侧选择面板输入表达式即可按 64 位位图并行实时过滤百万级原子：
+- **基础属性**：`elem C`、`name CA`、`resname PM6`、`chain A`、负残基号 `resid -5`、含空格引号名称 `name "O 1"`。
+- **逻辑组合**：`name CA and resname ALA`、`elem C or elem N`、`not elem H`。
+- **空间范围**：`within 5.0 of resname Y6`（距离 Y6 小于 5.0 Å 的全部原子）。
+- **安全防护**：严格拒绝括号超深递归与任何 Shell 命令/注入字符，并给出列号提示。
 
 ---
 
-## 5. 有机太阳能电池 (OSC) 科学分析 (Organic Photovoltaics Analysis)
-1. 展开右侧 **OSC Analysis** 面板。
-2. 配置给体 (Donor) 与受体 (Acceptor) 残基规则（例如 `PM6` 与 `Y6`）。
-3. **微观相域聚集度 (Phase Domain)**: 评估双连续互穿网络聚集度与相分离程度。
-4. **$\pi-\pi$ 堆积识别**: 自动检测共轭芳香环，识别 Face-to-Face 与 T-shaped 堆积对。
-5. **端基取向分析 (Endgroup)**: 统计受体端基二面角与平行度分布。
-6. **科学报表导出**: 支持将分析结果连同 XVG 曲线导出为规范 CSV 报表。
+## 4. 几何结构精确测量 (Geometric Measurements)
+1. 在三维视口中拾取原子（精确深度缓冲 GPU Picking，半透明体数据不劫持原子拾取）。
+2. **两点距离**（Å）、**三点键角**（`[0°, 180°]`）、**四点有符号二面角**（`[-180°, 180°]`），支持 **PBC 周期性最小镜像开关**。
+3. 所有测量值基于冷区 `f64` 坐标计算；共线或零长度退化几何显式报错，绝不返回伪 `0` 或 `NaN`。
 
 ---
 
-## 6. 体数据等值面与 2D 切片 (Volume & Isosurfaces)
-1. 加载 `.cube`, `.dx` 或 `.mrc` 文件。
-2. **Marching Cubes 等值面**: 拖动 **Isovalue** 滑块调整阈值，支持正负轨道瓣自适应生成。
-3. **2D 正交切片**: 选择 X, Y, Z 轴切片，拖动切片位置。
-4. **科学着色色图**: 支持 Viridis, Cool-Warm, Jet, Turbo, Grayscale 切换。
-5. **带数字指纹导出**: 导出的切片图片自动附带源网格的 SHA256 哈希值，确保科研数据可追溯。
+## 5. 动力学轨迹回放与时间轴 (MD Trajectory Timeline)
+- 载入匹配拓扑的 `.xtc` / `.trr` / `.dcd` / `.gro` 轨迹后，底部时间轴自动激活（支持播放/暂停、单步前/后跳、首尾帧、快速拖拽与循环边界）。
+- 拓扑与轨迹原子数不一致时安全拒绝加载，绝不污染当前结构与键表。
+- 支持 Kabsch 刚体对齐 RMSD 与 $O(\text{atoms})$ 流式 Welford RMSF 分析（单位严格为 Å）。
 
 ---
 
-## 7. 常见问题与错误排查 (Troubleshooting)
-- **Q: 双击打不开或启动报错？**
-  - 请确认显卡支持 Vulkan / DirectX 12 且驱动更新至较新版本。
-- **Q: 文件加载提示 Truncated Data？**
-  - 文件在传输过程中被意外截断。MolNova 安全引擎拒绝解析损坏输入以避免数据误导，请重新校验源文件。
-- **Q: 超大轨迹内存不足？**
-  - 请在设置中调小轨迹缓存帧数窗口大小（默认 8 帧），启用分块流式读取。
+## 6. 有机太阳能电池 (OSC) 科学分析 (Organic Photovoltaics Analysis)
+1. 打开右侧 **OSC Analysis** 面板，显式导入用户自定义的给体（Donor）/ 受体（Acceptor）残基或 CSV 规则表（**严禁按元素自动臆测**；未提供标签规则前按钮保持禁用）。
+2. **微观相域与界面估计**：采用 $O(N)$ 空间体素与跨周期边界（PBC）接触网格计算相域特征尺寸（Å）；**方法边界说明**：接触界面代理（`contact_area_proxy_angstrom2`）显式标注 `is_heuristic_proxy = true`，不得作为绝对物理表面积定论。
+3. **$\pi-\pi$ 堆积与端基取向**：所有用户配置的截断阈值（质心距、面距、侧向滑移、平面法线夹角）均完整写入输出报告 `applied_params`，不写死为普适科学常量。
+4. **GROMACS XVG 与 CSV 导出**：支持多曲线 XVG 解析与 Excel UTF-8 BOM 兼容 CSV 导出（附带单位、参数与源文件 SHA-256）。
+
+---
+
+## 7. 体数据等值面与 2D 切片 (Volume & Isosurfaces)
+- 支持 `.cube`、`.dx`、`.mrc`、`.phi`、`.xsf` 标量场流式分块加载，超大规模网格自动磁盘分页避免 OOM。
+- **Marching Cubes 等值面**：支持正/负双阈值（HOMO/LUMO 轨道瓣）、显存预算限制与可取消生成。
+- **2D 正交切片**：支持 X/Y/Z 轴半透明切片与 Viridis / Cool-Warm / Jet / Turbo / Grayscale 科学色图。
+
+---
+
+## 8. 工程存档、导出与基准测试文件校验 (Project, Export & Reference SHA-256)
+- **工程存档（`.mproj`）**：采用临时文件 + `fsync` + 备份旋转原子提交；断电中断时自动清理 `.mproj.tmp` 或从 `.mproj.bak` 恢复旧工程，并严格拦截路径穿越与未授权外部路径。
+- **导出功能**：支持高分辨率 PNG（含透明/不透明背景与源数据指纹）及带单位/SHA-256 的选区/测量/科学分析 CSV。
+- **标准验证数据参考指纹**：
+  - 321,554 原子真实 OSC PDB（`ydw-PM6-FClFCl.pdb`）：`SHA-256 = 05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`
+  - 69,110 原子真实 GRO（`FClFCl_md2.gro`）：见 `evidence/P8-06/smoke_report.json`
+- **本地诊断日志**：默认保存在 `%APPDATA%\MolNova\logs`（可在「关于 MolNova v4.2」查看），完全离线、零网络遥测。

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "product": "MolNova v4.2",
+  "version": "4.2.0",
+  "privacy_sanitized": true,
+  "contains_private_paths_or_credentials": false,
+  "quality_evidence_artifacts": [
+    {
+      "category": "user_guide",
+      "path": "docs/release/USER_GUIDE.md",
+      "status": "VERIFIED"
+    },
+    {
+      "category": "final_gate",
+      "path": "docs/qa/FINAL_GATE.md",
+      "status": "VERIFIED"
+    },
+    {
+      "category": "benchmarks",
+      "path": "docs/qa/final_benchmarks.md",
+      "raw_data": "docs/qa/final_benchmarks_raw.json",
+      "status": "VERIFIED_WIN10_RTX5060TI"
+    },
+    {
+      "category": "release_metrics",
+      "path": "docs/qa/release_metrics.md",
+      "raw_data": "docs/qa/release_metrics_raw.json",
+      "status": "VERIFIED"
+    },
+    {
+      "category": "scientific_validation",
+      "path": "docs/qa/science_validation.md",
+      "status": "VERIFIED"
+    },
+    {
+      "category": "ui_accessibility",
+      "path": "docs/ui/final_review.md",
+      "screenshots_dir": "evidence/ui/",
+      "status": "VERIFIED_WIN10_WIN11_BLOCKED_EXTERNAL"
+    },
+    {
+      "category": "windows_smoke_matrix",
+      "path": "docs/qa/windows_matrix.md",
+      "status": "VERIFIED_WIN10_WIN11_BLOCKED_EXTERNAL"
+    },
+    {
+      "category": "portable_package",
+      "path": "packaging/portable_manifest.json",
+      "archive": "dist/MolNova-portable.zip",
+      "status": "VERIFIED_UNSIGNED"
+    },
+    {
+      "category": "installer_spec",
+      "path": "docs/release/installer_qa.md",
+      "spec": "packaging/installer.iss",
+      "status": "SPEC_VERIFIED_ISCC_BLOCKED_TOOL"
+    },
+    {
+      "category": "ux_rehearsal",
+      "path": "docs/qa/final_ux.md",
+      "storybook": "docs/release/ux_storybook.md",
+      "status": "VERIFIED"
+    },
+    {
+      "category": "licenses_and_branding",
+      "path": "docs/release/licenses.md",
+      "branding_dir": "assets/branding/",
+      "status": "VERIFIED"
+    }
+  ]
+}

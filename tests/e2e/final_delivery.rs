@@ -540,3 +540,137 @@ fn verify_p8_07_ux_full_rehearsal_zh_onboarding_corrupt_recovery_and_cancel_clos
 
     let _ = fs::remove_dir_all(&ux_dir);
 }
+
+fn contains_private_path_or_secret(text: &str) -> Option<&'static str> {
+    let patterns: &[(&str, &str)] = &[
+        ("c:\\users\\", "Windows user home path"),
+        ("e:\\ydw\\", "local workstation path"),
+        ("administrator", "local account name"),
+        ("begin private key", "private key material"),
+        ("ghp_", "GitHub personal token"),
+        ("akia", "AWS access key prefix"),
+        ("password=", "inline password"),
+    ];
+    let lower = text.to_ascii_lowercase();
+    for &(pat, label) in patterns {
+        if lower.contains(pat) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+#[test]
+fn verify_p8_08_user_guide_release_examples_privacy_sanitization_and_final_evidence_bundle() {
+    use std::process::Command;
+
+    let root = get_project_root();
+    let guide_path = root.join("docs/release/USER_GUIDE.md");
+    let gate_path = root.join("docs/qa/FINAL_GATE.md");
+    let bundle_index_path = root.join("evidence/final/QUALITY_EVIDENCE_INDEX.json");
+
+    let guide = fs::read_to_string(&guide_path).expect("read USER_GUIDE.md");
+    let gate = fs::read_to_string(&gate_path).expect("read FINAL_GATE.md");
+    let bundle_text =
+        fs::read_to_string(&bundle_index_path).expect("read QUALITY_EVIDENCE_INDEX.json");
+
+    // 1. 正例：用户手册完整覆盖格式、操控、LOD 标签、100M 流式边界、轨迹、OSC 参数、导出、硬件与测试文件 SHA
+    for required in [
+        "MolNova v4.2",
+        "AutoLOD",
+        "StreamingProxyLOD",
+        "不保证逐原子全精度 1 亿实例满帧绘制",
+        "选择语言 DSL",
+        "几何结构精确测量",
+        "动力学轨迹回放与时间轴",
+        "有机太阳能电池 (OSC) 科学分析",
+        "is_heuristic_proxy = true",
+        "applied_params",
+        "体数据等值面与 2D 切片",
+        "05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936",
+        "未签名",
+    ] {
+        assert!(
+            guide.contains(required),
+            "USER_GUIDE.md missing required section/caveat: {required}"
+        );
+    }
+
+    assert!(gate.contains("P8-08"));
+    assert!(gate.contains("QUALITY_EVIDENCE_INDEX.json"));
+
+    // 2. 隐私与凭据审计：USER_GUIDE.md 与 evidence/final/QUALITY_EVIDENCE_INDEX.json 严禁泄露本机私有路径或凭据
+    assert_eq!(
+        contains_private_path_or_secret(&guide),
+        None,
+        "USER_GUIDE.md leaked private host path or secret"
+    );
+    assert_eq!(
+        contains_private_path_or_secret(&bundle_text),
+        None,
+        "QUALITY_EVIDENCE_INDEX.json leaked private host path or secret"
+    );
+
+    // 3. 核对 evidence/final/QUALITY_EVIDENCE_INDEX.json 列出的每一个证据文件真实存在
+    let bundle_json: serde_json::Value = serde_json::from_str(&bundle_text).unwrap();
+    assert_eq!(bundle_json["privacy_sanitized"].as_bool(), Some(true));
+    let items = bundle_json["quality_evidence_artifacts"]
+        .as_array()
+        .expect("quality_evidence_artifacts array");
+    assert!(items.len() >= 10);
+    for item in items {
+        let rel = item["path"].as_str().unwrap();
+        assert!(
+            root.join(rel).exists(),
+            "Final quality evidence bundle references missing path: {rel}"
+        );
+    }
+
+    // 4. 真实使用发布二进制复现用户手册中的 CLI 诊断与渲染示例
+    let release_exe = root.join("target/release/molnova.exe");
+    assert!(release_exe.is_file(), "Release molnova.exe must exist");
+    let tmp = std::env::temp_dir().join(format!("molnova_p8_08_guide_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let sample_pdb = tmp.join("guide_sample.pdb");
+    fs::write(
+        &sample_pdb,
+        "ATOM      1  C   MOL A   1       0.000   0.000   0.000  1.00  0.00           C\n\
+         ATOM      2  O   MOL A   1       1.230   0.000   0.000  1.00  0.00           O\n\
+         ATOM      3  N   MOL A   1      -1.300   0.900   0.000  1.00  0.00           N\n\
+         END\n",
+    )
+    .unwrap();
+    let diag_out = tmp.join("diag.json");
+    let scene_out = tmp.join("scene.json");
+    let png_out = tmp.join("scene.png");
+    let out = Command::new(&release_exe)
+        .args([
+            "--diagnose-json",
+            diag_out.to_str().unwrap(),
+            "--open",
+            sample_pdb.to_str().unwrap(),
+            "--scene-json",
+            scene_out.to_str().unwrap(),
+            "--screenshot",
+            png_out.to_str().unwrap(),
+            "--width",
+            "800",
+            "--height",
+            "450",
+        ])
+        .output()
+        .expect("reproduce USER_GUIDE CLI example with release binary");
+    assert!(out.status.success());
+    let sc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&scene_out).unwrap()).unwrap();
+    assert_eq!(sc["atom_count"].as_u64(), Some(3));
+    assert!(png_out.is_file());
+    let _ = fs::remove_dir_all(&tmp);
+
+    // 5. 反例/边界：隐私扫描器必须拦截个人路径、私钥与 token
+    assert!(contains_private_path_or_secret(r"C:\Users\Alice\Desktop\work.pdb").is_some());
+    assert!(contains_private_path_or_secret(r"E:\YDW\secret\file.gro").is_some());
+    assert!(contains_private_path_or_secret("-----BEGIN PRIVATE KEY-----").is_some());
+    assert!(contains_private_path_or_secret("token=ghp_1234567890").is_some());
+}

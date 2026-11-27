@@ -122,3 +122,16 @@ cargo test --workspace
 3. **100M 原子流式代理视图**：超大规模体系采用 `< 2 GiB` 进程 Private Bytes 预算的流式代理渲染（`StreamingProxyLOD`），精确坐标与测量均按需从磁盘/精确冷区读取，不伪称全量 1 亿逐原子驻留显存。
 4. **未签名二进制与安装包工具说明**：本地无代码签名证书与 Inno Setup (`ISCC.exe`)，便携版明确声明未签名与 SHA-256 校验方式。
 
+---
+
+## 8. P8-08 最终质量证据包汇总（Release Quality Evidence Bundle）
+
+- **Cargo 测试与代码质量**：全工作区 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -- --test-threads=2` 全绿通过（零 Warning / 零 Error）。
+- **原生 Release 指标（`P8-05`）**：`molnova.exe` = `10,831,360 B`（`10.33 MB < 50 MB`），`MolNova-portable.zip` = `4,687,635 B`（`4.47 MB`），3 轮真冷启动中位数 `1089.52 ms < 2000 ms`，321,554 原子 PDB 全链路加载渲染 `2766.2 ms`。
+- **GPU / 内存 / UI / 安装实测汇总**：
+  - GPU 基准（`P7-06`）：RTX 5060 Ti 1080p 320k (`1297.19 fps`) / 10M 代理 (`1567.15 fps`) / 100M 代理 (`1542.97 fps`)，100M 流式 CPU Private Bytes `< 2 GiB` 且无渐进泄漏（`P7-04`）。
+  - UI 与可访问性（`P7-08`）：`evidence/ui/` 覆盖 1024×768 / 1440×900 / 1920×1080、DPI 100%/200%、中/英文、浅/深主题全部 5 组实测 GPU+egui 复合截图。
+  - Windows 10 22H2 便携版 Smoke（`P8-06`）：Clean extract 打开 321,554 原子 PDB 与 69,110 原子 GRO 均通过像素非黑屏校验。
+  - 外部前置缺口诚实标注：Windows 11 / Intel / AMD / WARP 标 `BLOCKED_EXTERNAL`，Inno Setup `ISCC.exe` 标 `BLOCKED_TOOL`；证据包总索引见 `evidence/final/QUALITY_EVIDENCE_INDEX.json`。
+
+
