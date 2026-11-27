@@ -1,0 +1,22 @@
+{
+    "task_id":  "P8-04",
+    "test_selector":  "verify_p8_04",
+    "code_commit":  "850fbc415d0465fd722de3fde2737bf5ac356b32",
+    "checks":  [
+                   {
+                       "evidence":  "run-0001.stdout",
+                       "name":  "Implemented MolNova v4.2 (4.2.0) AboutInfo/AboutPanel with offline non-blocking init, GPU/commit/crash-log path, unsigned \u0026 zero-telemetry disclosures, assets/branding/ \u0026 docs/release/licenses.md 1:1 audit (zero Qt/Python/unlicensed fonts)",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "scene.png",
+                       "name":  "Real 1024x640 GPU + egui About dialog screenshot",
+                       "passed":  true
+                   },
+                   {
+                       "evidence":  "run-0002.stdout",
+                       "name":  "Full workspace test suite green",
+                       "passed":  true
+                   }
+               ]
+}
