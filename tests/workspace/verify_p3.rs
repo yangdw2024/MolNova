@@ -2175,3 +2175,215 @@ fn verify_p3_14_panel_scroll_collapse_and_shortcut_conflict_isolation() {
         }
     }
 }
+
+// ============================================================================
+// P7-08 · UI 人工核验与可访问性（分辨率/DPI/双语/浅深主题/字体许可/禁用态）
+// ============================================================================
+
+#[test]
+fn verify_p7_08_ui_matrix_accessibility_shortcuts_font_license_and_disabled_unimplemented() {
+    use molnova_app::events::InputRouter;
+    use molnova_app::i18n::{
+        Locale, contains_bundled_font_files, install_cjk_fallback_fonts,
+        install_cjk_fallback_fonts_from, wrap_error_preserving_path,
+    };
+    use molnova_app::input::ViewportAction;
+    use molnova_app::panels::osc::OscPanel;
+    use molnova_app::render_composite_offscreen;
+    use molnova_render::camera::Camera;
+    use molnova_render::context::RenderContext;
+    use molnova_render::renderer::SceneRenderer;
+    use molnova_render::upload::GpuScene;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use winit::keyboard::Key;
+
+    let root = repo_root();
+
+    // 1. 字体许可审计：assets/ 绝不可捆绑任何未经许可的系统/商业字体文件
+    assert!(
+        !contains_bundled_font_files(&root.join("assets")),
+        "assets/ must NOT bundle unlicensed system/commercial fonts"
+    );
+
+    // 2. 反例：候选字体列表为空时优雅降级不 panic
+    let empty_ctx = egui::Context::default();
+    let missing_report =
+        install_cjk_fallback_fonts_from(&empty_ctx, &[PathBuf::from("Z:/nonexistent_font.ttc")]);
+    assert!(!missing_report.installed);
+    assert!(!missing_report.bundled_unlicensed_font);
+
+    // 3. 长错误消息安全换行且不截断路径字符（错误信息可访问与可复制）
+    let long_err = r"无法读取工程文件：E:\YDW\Research\OrganicSolarCells\Batch_2026\very_long_molecular_trajectory_filename_v4.mproj (CRC mismatch at offset 4096)";
+    let wrapped = wrap_error_preserving_path(long_err, 48);
+    assert!(wrapped.len() >= 3);
+    let rejoined: String = wrapped.concat();
+    assert_eq!(
+        rejoined, long_err,
+        "Wrapping must preserve 100% of error path characters"
+    );
+
+    // 4. 未满足前置条件的功能绝不以 Enabled 假装可用（空命令栈 Undo/Redo 禁用；无映射规则时 OSC 禁用）
+    let app_default = AppState::new();
+    assert!(!app_default.commands.can_undo());
+    assert!(!app_default.commands.can_redo());
+    let osc_panel = OscPanel::new();
+    let sample_mol = sample_molecule("osc_disabled_check");
+    assert!(
+        !osc_panel.has_user_labels() && !osc_panel.can_run_analysis(Some(&sample_mol)),
+        "OSC analysis must stay disabled until user provides explicit donor/acceptor label mapping"
+    );
+
+    // 5. 文本输入框获得焦点时，单键视口快捷键绝不误触发 3D 视图操作
+    let mut router = InputRouter::new();
+    let mut cam = Camera::new();
+    for ch in ["r", "t", "s", "p", "=", "f"] {
+        assert_eq!(
+            router.handle_key_press(&Key::Character(ch.into()), true, true, &mut cam),
+            ViewportAction::None,
+            "Text focus must suppress viewport shortcut '{ch}'"
+        );
+    }
+
+    // 6. 真实 GPU + egui 渲染分辨率/DPI/双语/浅深主题矩阵（1024x768, 1440x900, 1920x1080; DPI 100/200; zh/en; Light/Dark）
+    let ctx = RenderContext::probe_headless().expect("Windows GPU headless context");
+    let mut renderer = SceneRenderer::new(&ctx);
+    let mol = sample_molecule("p7_08_ui_matrix");
+    let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol).expect("upload");
+    renderer
+        .camera
+        .fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+
+    let capture_repo = std::env::var("MOLNOVA_CAPTURE_UI_EVIDENCE").as_deref() == Ok("1");
+    let ui_dir = root.join("evidence/ui");
+    let tmp_dir = std::env::temp_dir().join(format!("molnova_p7_08_ui_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    if capture_repo {
+        std::fs::create_dir_all(&ui_dir).unwrap();
+    }
+
+    struct UiCase {
+        filename: &'static str,
+        size: (u32, u32),
+        dpi: f32,
+        locale: Locale,
+        light: bool,
+        show_dialogs: bool,
+    }
+    let cases = [
+        UiCase {
+            filename: "1024x768_dpi100_zh_dark.png",
+            size: (1024, 768),
+            dpi: 1.0,
+            locale: Locale::ZhCn,
+            light: false,
+            show_dialogs: false,
+        },
+        UiCase {
+            filename: "1440x900_dpi100_zh_light.png",
+            size: (1440, 900),
+            dpi: 1.0,
+            locale: Locale::ZhCn,
+            light: true,
+            show_dialogs: false,
+        },
+        UiCase {
+            filename: "1920x1080_dpi100_en_dark.png",
+            size: (1920, 1080),
+            dpi: 1.0,
+            locale: Locale::EnUs,
+            light: false,
+            show_dialogs: false,
+        },
+        UiCase {
+            filename: "1920x1080_dpi200_zh_dark.png",
+            size: (1920, 1080),
+            dpi: 2.0,
+            locale: Locale::ZhCn,
+            light: false,
+            show_dialogs: true,
+        },
+        UiCase {
+            filename: "1440x900_dpi100_en_light_dialog.png",
+            size: (1440, 900),
+            dpi: 1.0,
+            locale: Locale::EnUs,
+            light: true,
+            show_dialogs: true,
+        },
+    ];
+
+    let mut egui_renderer = egui_wgpu::Renderer::new(
+        &ctx.device,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        egui_wgpu::RendererOptions::default(),
+    );
+
+    for c in &cases {
+        let egui_ctx = egui::Context::default();
+        let font_rep = install_cjk_fallback_fonts(&egui_ctx);
+        assert!(
+            font_rep.installed && !font_rep.bundled_unlicensed_font,
+            "Windows host must install system CJK fallback font cleanly for {}",
+            c.filename
+        );
+        egui_ctx.set_visuals(if c.light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        });
+
+        let mut app = AppState::new();
+        app.set_locale(c.locale);
+        app.resize(c.size.0, c.size.1);
+        app.camera = renderer.camera.clone();
+        app.active_scene = Some(Arc::new(mol.clone()));
+        app.load_status = LoadStatus::Ready;
+        if c.show_dialogs {
+            app.open_dialog_open = true;
+            app.error_dialog = Some(long_err.to_string());
+        }
+
+        let out_path = if capture_repo {
+            ui_dir.join(c.filename)
+        } else {
+            tmp_dir.join(c.filename)
+        };
+        render_composite_offscreen(
+            &ctx,
+            &mut renderer,
+            &egui_ctx,
+            &mut egui_renderer,
+            &mut app,
+            Some(&gpu_scene),
+            c.size,
+            c.dpi,
+            Some(&out_path),
+        )
+        .expect("render UI matrix screenshot");
+
+        let bytes = std::fs::read(&out_path).expect("read rendered PNG");
+        assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
+        // 校验 PNG IHDR 实际宽高与请求尺寸一致
+        let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((w, h), c.size, "PNG dimensions mismatch for {}", c.filename);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // 7. 核验仓库内 docs/ui/final_review.md 与 evidence/ui/ 产物完整且诚实披露 Win11 外部前置条件
+    let review_md = std::fs::read_to_string(root.join("docs/ui/final_review.md"))
+        .expect("docs/ui/final_review.md must exist");
+    assert!(review_md.contains("Windows 10"));
+    assert!(review_md.contains("BLOCKED_EXTERNAL"));
+    for c in &cases {
+        let p = ui_dir.join(c.filename);
+        assert!(
+            p.is_file(),
+            "Committed UI evidence missing: {}",
+            p.display()
+        );
+        assert!(review_md.contains(c.filename));
+    }
+}

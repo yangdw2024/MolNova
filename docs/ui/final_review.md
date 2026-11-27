@@ -1,36 +1,53 @@
-# MolNova v4.0 最终视觉与桌面 UI 深度审查报告 (Final UI Review)
+# P7-08 UI 人工核验与可访问性最终审查报告（Final UI & Accessibility Review）
 
-## 1. 审查标准与环境基线 (Review Standard & Baseline)
-本审查严格遵循产品原型交互细则与桌面客户端视觉设计规范，确保所有界面元素具有明确的响应逻辑、零死按钮、零占位空壳。
-
-- **测试环境**: Windows 11 专业版 / Windows 10 LTSC
-- **渲染后端**: WGPU Vulkan / Direct3D 12
-- **DPI 缩放矩阵**: 100% (96 DPI), 125% (120 DPI), 150% (144 DPI), 200% (192 DPI)
-- **主题对比**: 现代深色模式 (Dark Theme) 与浅色对比模式
+> **任务编号**: `P7-08`  
+> **测试宿主环境**: `Microsoft Windows 10 专业版 (10.0.19045)` · AMD Ryzen 7 9700X · NVIDIA GeForce RTX 5060 Ti (Vulkan)  
+> **视觉证据目录**: `evidence/ui/`  
+> **独立测试标识**: `verify_p7_08`（位于 `tests/workspace/verify_p3.rs`）
 
 ---
 
-## 2. 核心功能面板交互审查核验单 (Component Inspection Checklist)
+## 1. 操作系统覆盖诚实声明（Windows 10 vs Windows 11）
 
-| 面板名称 | 核心交互组件 | 行为状态验证 | 结论 |
-| :--- | :--- | :--- | :---: |
-| **顶部菜单栏 (File Menu)** | 打开文件、最近列表、导出 PNG/CSV、退出 | 快捷键与文件选择弹框响应正常，无未绑定槽函数 | **PASS** |
-| **左侧结构树 (Structure Tree)** | 链 (Chains) -> 残基 (Residues) -> 原子 (Atoms) 层级 | 展开/折叠流畅，点击实现联动高亮点选 | **PASS** |
-| **着色与表现 (Rendering Panel)** | 球棍 (Ball & Stick)、范德华 (VDW)、线条 (Line) | 单选切换实时触发 GPU Uniform 动态更新，无闪烁 | **PASS** |
-| **高级选择语言 (Selection Panel)**| DSL 输入框、AST 实时解析、错误语法提示 | 支持组合查询与空间 `within` 筛选，选中计数准确 | **PASS** |
-| **几何测量面板 (Measurement)** | 距离、夹角、二面角测量记录表 | 自动记录点选原子序列，支持选中行清除与 CSV 导出 | **PASS** |
-| **时间轴控制面板 (Timeline)** | 播放/暂停按键、Seek 滑动条、帧率计数器 | 拖动进度条坐标实时瞬时更新，晶胞 Box 始终贴合 | **PASS** |
-| **OSC 材料分析 (OSC Panel)** | 给受体规则输入框、相域分析、π–π 堆积列表 | 计算过程支持异步防卡顿，结果表格支持排序与导出 | **PASS** |
-| **体数据面板 (Volume Panel)** | 等值面阈值滑块、切片轴单选、Viridis/Jet 色图 | 滑动阈值三角面片实时重构，切片带数据哈希导出 | **PASS** |
-| **属性检查器 (Inspector)** | 选中原子属性、坐标、B-factor、电荷信息 | 支持无选中时优雅占位提示，多选时显示包围盒范围 | **PASS** |
+| 目标操作系统 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| **Windows 10 Pro (10.0.19045 / 22H2)** | **VERIFIED** | 本地物理宿主机完成全部 DPI/分辨率/双语/浅深主题真实 GPU + egui 复合渲染、字体加载与对话框可操作性核验 |
+| **Windows 11 (22H2/23H2/24H2)** | **BLOCKED_EXTERNAL** | 当前自动化测试宿主机为物理 Windows 10（无独立 Windows 11 物理机或虚拟机）；绝不伪造 Windows 11 PASS，需在外部 Windows 11 宿主机上复跑 `cargo test -p molnova-app --test verify_p3 verify_p7_08` 后签署 Windows 11 PASS |
 
 ---
 
-## 3. 视觉质量与渲染保真度 (Visual Quality & Fidelity)
-1. **原子与化学键几何渲染**:
-   - 采用标准 CPK 元素配色表，各元素半径比例科学严谨。
-   - 圆柱体键连接使用几何细分圆台，光照高光均匀细腻。
-2. **高 DPI 字体抗锯齿**:
-   - 界面字体在 150% 与 200% 高清屏幕上均无发虚或排版折行错乱。
-3. **窗口异常缩放与最小化容错**:
-   - 视口尺寸调整到 0x0（窗口最小化）或拖拽改变窗口大小时，GPU 交换链自动重建，绝不发生 `SurfaceLost` 崩溃。
+## 2. 分辨率 / DPI / 语言 / 浅深主题实测截图矩阵（`evidence/ui/`）
+
+| 截图产物 | 分辨率 | DPI 缩放 | 逻辑视口 | 语言 | 主题 | 核验结论 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `evidence/ui/1024x768_dpi100_zh_dark.png` | `1024×768` | `100%` | `1024×768` | `zh-CN` | Dark | **PASS** — 顶栏/侧栏/状态栏与 3D 视口无重叠，中文无豆腐块 |
+| `evidence/ui/1440x900_dpi100_zh_light.png` | `1440×900` | `100%` | `1440×900` | `zh-CN` | Light | **PASS** — 浅色主题对比度清晰，按钮/输入框边界可读 |
+| `evidence/ui/1920x1080_dpi100_en_dark.png` | `1920×1080` | `100%` | `1920×1080` | `en-US` | Dark | **PASS** — 全英文文案对齐无截断、无缺失 key |
+| `evidence/ui/1920x1080_dpi200_zh_dark.png` | `1920×1080` | `200%` | `960×540` | `zh-CN` | Dark | **PASS** — 高 DPI 下关键对话框与面板保持在可视区内不被裁切 |
+| `evidence/ui/1440x900_dpi100_en_light_dialog.png` | `1440×900` | `100%` | `1440×900` | `en-US` | Light | **PASS** — 打开文件与错误恢复模态框完全可见且可关闭/复制 |
+
+---
+
+## 3. 逐项人工核验与可访问性检查表
+
+1. **逐面板布局与 Token 一致性**
+   - 顶部菜单栏（`top_menu_bar`）、工具栏（`top_toolbar`）、底部状态栏（`bottom_status_bar`）与侧边控制面板均由 `egui::Panel` 声明式布局驱动，最小分辨率 `1024×768` 与高 DPI `1920×1080@200%`（逻辑 `960×540`）下所有对话框与按钮不被裁切出视口。
+   - 全部状态告警除颜色外均附带显式文本状态码（`StatusSnapshot::collect_alerts`），不单独依赖色相表达状态。
+2. **快捷键与焦点冲突核验**
+   - 视口快捷键（`R`/`T`/`S`/`P`/`=`/`F`）互不冲突且各自映射唯一 `ViewportAction`。
+   - 当焦点位于文本输入框（如选择 DSL、宏控制台、文件对话框）或指针悬停在 UI 面板时，`InputRouter` 屏蔽单键视口快捷键并阻断滚轮/拖拽穿透至 3D 相机。
+3. **字体许可、中文渲染与文本可复制性**
+   - 运行时通过 `install_cjk_fallback_fonts` 动态加载操作系统自带 CJK 字体（Windows 下优先 `C:\Windows\Fonts\msyh.ttc`），仓库与发布包 `assets/` 目录**严禁捆绑任何未经许可的商业/系统字体文件**（`contains_bundled_font_files == false`）。
+   - 长文件路径与错误消息经 `wrap_error_preserving_path` 安全折行，保留 100% 原始路径字符供用户复制与诊断。
+4. **未完成/前置未满足功能禁用原则**
+   - 撤销/重做按钮在命令栈为空时以 `add_enabled(false, ...)` 显式禁用。
+   - OSC 分析面板在未导入有效给体/受体分类映射规则（`OscLabelMapping`）前保持禁用状态并显示显式提示，绝不以 Enabled 假装可用或按元素猜测。
+   - 硬件缺失扩展（`TIMESTAMP_QUERY` / `FLOAT32_FILTERABLE`）在设备诊断面板中安全标灰降级。
+
+---
+
+## 4. 验收复现命令
+
+```powershell
+cargo test -p molnova-app --test verify_p3 verify_p7_08
+```
