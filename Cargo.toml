@@ -15,7 +15,7 @@ version = "4.0.0"
 edition = "2024"
 license = "MIT"
 authors = ["MolNova Team"]
-repository = "https://github.com/molnova/molnova"
+repository = "https://github.com/yangdw2024/MolNova"
 
 [workspace.dependencies]
 # Core utilities

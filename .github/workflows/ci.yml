@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  check-and-test:
+    name: Windows Rust Check & Headless Unit Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Workspace cargo check (locked)
+        run: cargo check --workspace --locked
+
+      - name: Run non-GPU workspace unit tests
+        run: cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib --locked
