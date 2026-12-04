@@ -18,3 +18,18 @@
 - `molnova [--open <PATH>] [--diagnose-json <JSON_PATH|->] [--screenshot <PNG_PATH>]`
 - 未知参数或 `--open` 指向不存在/空文件时退出非 0，不 panic。
 - `--diagnose-json` 输出与 `mnbench inspect` 对齐的诊断 JSON，用于无头自动化验收。
+
+---
+
+## Ecosystem Headless CLI & JSON IPC Contract (v4.2)
+
+For one-click integration from `MolForge`, `WaveCraft`, and `GROMACS-GUI`, `molnova` supports trajectory seeking, Gaussian Cube metadata inspection, VMD-Tcl camera scripts, and structured JSON IPC batching:
+
+```bash
+# Direct CLI invocation
+molnova --open blend.gro --traj prod.xtc --frame 42 --cube esp.cub --iso 0.02 \
+        --tcl view.tcl --screenshot render.png --scene-json meta.json --width 1920 --height 1080
+
+# JSON IPC invocation (file or '-' stdin)
+echo '{"open":"blend.gro","rotate_y_deg":35,"screenshot":"out.png","width":1280,"height":720}' | molnova --ipc-json -
+```

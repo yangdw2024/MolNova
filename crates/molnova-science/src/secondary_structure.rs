@@ -1031,6 +1031,7 @@ mod verify_p5_06_tests {
         {
             cam_bytes.extend_from_slice(&v.to_ne_bytes());
         }
+        cam_bytes.resize(std::mem::size_of_val(&uniforms), 0);
         let cam_buf = ctx
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {

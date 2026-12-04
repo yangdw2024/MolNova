@@ -122,9 +122,13 @@ impl InputRouter {
         };
         let mode = self.state.current_drag_mode();
         match mode {
-            DragMode::Orbit => camera.orbit(-dx * 0.01, -dy * 0.01),
-            DragMode::Pan => camera.pan(-dx * 0.05, dy * 0.05),
-            DragMode::Zoom => camera.zoom(dy * 0.01),
+            DragMode::Orbit => camera.orbit(-dx * 0.008, -dy * 0.008),
+            DragMode::Pan => {
+                let dist = (camera.eye - camera.target).norm().max(1.0);
+                let pan_scale = dist * 0.0018;
+                camera.pan(-dx * pan_scale, dy * pan_scale);
+            }
+            DragMode::Zoom => camera.zoom(dy * 0.008),
             DragMode::BoxSelect | DragMode::None => {}
         }
         mode

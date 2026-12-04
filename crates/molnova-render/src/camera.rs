@@ -3,7 +3,7 @@
 //! 支持轨道相机（orbit）和漫游相机（walk），
 //! 用于分子可视化的 3D 视图变换。
 
-use nalgebra::{Matrix3, Matrix4, Point3, Quaternion, Rotation3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Matrix4, Point3, Quaternion, Rotation3, Unit, UnitQuaternion, Vector3};
 use serde::{Deserialize, Serialize};
 
 /// WebGPU 坐标系适配矩阵（将 OpenGL [-1, 1] 深度映射至 WebGPU [0, 1] 深度）
@@ -15,7 +15,7 @@ pub const OPENGL_TO_WGPU_MATRIX: Matrix4<f32> = Matrix4::new(
     0.0, 0.0, 0.0, 1.0,
 );
 
-/// 相机 Uniform 缓冲区数据（与 WGSL `CameraUniforms` 内存布局严格 1:1 对齐）
+/// 相机 Uniform 缓冲区数据（与 WGSL `CameraUniforms` 内存布局严格 1:1 对齐，256 字节）
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CameraUniforms {
@@ -33,7 +33,14 @@ pub struct CameraUniforms {
     pub far: f32,
     /// 原子半径比例缩放因子（VDW: 1.0, BallStick: 0.35, Line: 0.1）
     pub radius_scale: f32,
+    /// `[is_ortho (0/1), target_distance]`
     pub _pad1: [f32; 2],
+    /// 渲染材质参数：`[shading_mode, outline_strength, specular_strength, ambient_ao]`
+    pub style_params: [f32; 4],
+    /// 深度雾参数：`[fog_r, fog_g, fog_b, fog_density]`（线性颜色空间）
+    pub fog_color_density: [f32; 4],
+    /// 自定义主光源方向与扩展参数：`[light_x, light_y, light_z, rim_boost]`
+    pub light_dir_and_extra: [f32; 4],
 }
 
 /// 相机模式
@@ -53,6 +60,14 @@ impl CameraMode {
     pub const Freefly: Self = Self::FreeFly;
 }
 
+/// 投影模式（透视 / 正交）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProjectionMode {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
 /// 预设观察视角
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresetView {
@@ -62,6 +77,18 @@ pub enum PresetView {
     Side,
     /// 俯视图 (Y+ 观察)
     Top,
+}
+
+/// 扩展标准工程与分子视角预设（供 3D 视口 HUD 与坐标轴点击使用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StandardView {
+    Front,     // +Z
+    Back,      // -Z
+    Right,     // +X
+    Left,      // -X
+    Top,       // +Y
+    Bottom,    // -Y
+    Isometric, // (1, 1, 1)
 }
 
 /// 可序列化的相机书签（P3-11 契约：保存四元数 / target / distance / FOV / near / far）
@@ -109,6 +136,8 @@ pub struct Camera {
     pub aspect: f32,
     /// 相机模式
     pub mode: CameraMode,
+    /// 投影模式（透视 / 正交）
+    pub projection: ProjectionMode,
 }
 
 impl Camera {
@@ -123,6 +152,7 @@ impl Camera {
             far: 1000.0,
             aspect: 16.0 / 9.0,
             mode: CameraMode::Orbit,
+            projection: ProjectionMode::Perspective,
         }
     }
 
@@ -131,9 +161,30 @@ impl Camera {
         Matrix4::look_at_rh(&self.eye, &self.target, &self.up)
     }
 
-    /// 计算透视投影矩阵
+    /// 动态计算安全近/远裁剪面（彻底根治放大裁切分子、缩小整个分子消失的问题）
+    pub fn effective_clip_planes(&self) -> (f32, f32) {
+        let dist = (self.eye - self.target).norm().max(0.2);
+        let eff_near = (dist * 0.002).clamp(0.05, 5.0);
+        let eff_far = (dist * 20.0).max(self.far).max(5_000.0);
+        (eff_near, eff_far)
+    }
+
+    /// 计算投影矩阵（支持透视与正交投影，自动适配近/远裁剪面永不意外裁切分子）
     pub fn projection_matrix(&self) -> Matrix4<f32> {
-        Matrix4::new_perspective(self.aspect, self.fov_y, self.near, self.far)
+        let (eff_near, eff_far) = self.effective_clip_planes();
+        match self.projection {
+            ProjectionMode::Perspective => {
+                Matrix4::new_perspective(self.aspect, self.fov_y, eff_near, eff_far)
+            }
+            ProjectionMode::Orthographic => {
+                let dist = (self.eye - self.target).norm().max(0.2);
+                let half_h = (dist * (self.fov_y * 0.5).tan()).max(0.15);
+                let half_w = half_h * self.aspect.max(0.05);
+                let z_near = -eff_far * 0.5;
+                let z_far = eff_far;
+                Matrix4::new_orthographic(-half_w, half_w, -half_h, half_h, z_near, z_far)
+            }
+        }
     }
 
     /// 计算视图 * 投影矩阵
@@ -157,6 +208,21 @@ impl Camera {
     }
 
     pub fn build_uniforms_with_scale(&self, radius_scale: f32) -> CameraUniforms {
+        self.build_uniforms_full(
+            radius_scale,
+            [0.0, 0.0, 0.38, 0.22],
+            [0.004, 0.006, 0.011, 0.0],
+            [0.38, 0.56, 0.74, 1.0],
+        )
+    }
+
+    pub fn build_uniforms_full(
+        &self,
+        radius_scale: f32,
+        style_params: [f32; 4],
+        fog_color_density: [f32; 4],
+        light_dir_and_extra: [f32; 4],
+    ) -> CameraUniforms {
         let view = self.view_matrix();
         let proj = self.wgpu_projection_matrix();
         let view_proj = proj * view;
@@ -166,15 +232,25 @@ impl Camera {
         v_arr.copy_from_slice(view.as_slice());
         let mut p_arr = [0.0f32; 16];
         p_arr.copy_from_slice(proj.as_slice());
+        let (eff_near, eff_far) = self.effective_clip_planes();
+        let dist = (self.eye - self.target).norm().max(0.2);
+        let is_ortho = if self.projection == ProjectionMode::Orthographic {
+            1.0
+        } else {
+            0.0
+        };
         CameraUniforms {
             view_proj: vp_arr,
             view: v_arr,
             proj: p_arr,
             camera_pos: [self.eye.x, self.eye.y, self.eye.z],
-            near: self.near,
-            far: self.far,
+            near: eff_near,
+            far: eff_far,
             radius_scale,
-            _pad1: [0.0, 0.0],
+            _pad1: [is_ortho, dist],
+            style_params,
+            fog_color_density,
+            light_dir_and_extra,
         }
     }
 
@@ -195,8 +271,51 @@ impl Camera {
 
         self.target = center;
         self.eye = center + Vector3::new(0.0, 0.0, distance);
-        self.near = (distance - radius * 1.5).max(0.1).min(distance * 0.5);
-        self.far = (distance + radius * 3.0).max(10.0);
+        self.up = Vector3::y();
+        self.near = (distance * 0.005).clamp(0.1, 5.0);
+        self.far = (distance * 10.0).max(radius * 12.0).max(500.0);
+    }
+
+    /// 切换扩展标准视角（+Z / -Z / +X / -X / +Y / -Y / 等轴测），保留当前投影模式与宽高比
+    pub fn set_standard_view(&mut self, view: StandardView, bbox: Option<([f32; 3], [f32; 3])>) {
+        let (center, dist, radius) = if let Some((min, max)) = bbox
+            && min.iter().chain(max.iter()).all(|v| v.is_finite())
+        {
+            let c = Point3::new(
+                (min[0] + max[0]) * 0.5,
+                (min[1] + max[1]) * 0.5,
+                (min[2] + max[2]) * 0.5,
+            );
+            let dx = (max[0] - min[0]).abs();
+            let dy = (max[1] - min[1]).abs();
+            let dz = (max[2] - min[2]).abs();
+            let r = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(1.0);
+            let half_fov = (self.fov_y * 0.5).clamp(0.05, 1.5);
+            let d = (r / half_fov.sin()) * 1.35;
+            (c, d, r)
+        } else {
+            let d = (self.eye - self.target).norm().clamp(2.0, 5000.0);
+            (self.target, d, d * 0.35)
+        };
+
+        let (dir, up) = match view {
+            StandardView::Front => (Vector3::new(0.0, 0.0, 1.0), Vector3::y()),
+            StandardView::Back => (Vector3::new(0.0, 0.0, -1.0), Vector3::y()),
+            StandardView::Right => (Vector3::new(1.0, 0.0, 0.0), Vector3::y()),
+            StandardView::Left => (Vector3::new(-1.0, 0.0, 0.0), Vector3::y()),
+            StandardView::Top => (Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, -1.0)),
+            StandardView::Bottom => (Vector3::new(0.0, -1.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
+            StandardView::Isometric => (
+                Vector3::new(1.0, 0.78, 1.0).normalize(),
+                Vector3::y(),
+            ),
+        };
+
+        self.target = center;
+        self.eye = center + dir * dist;
+        self.up = up;
+        self.near = (dist * 0.005).clamp(0.1, 5.0);
+        self.far = (dist * 10.0).max(radius * 12.0).max(500.0);
     }
 
     /// 适应 AABB 包围盒（别名接口契约；当 atom_count==0 时重置为安全默认相机）
@@ -221,9 +340,60 @@ impl Camera {
         } else {
             Vector3::new(0.0, 0.0, 1.0)
         };
-        // 距离除以 k 或乘以 1/k
+        // 距离除以 k 或乘以 1/k，并动态更新 near/far 防止缩放裁切
         let new_distance = (distance / k).clamp(0.1, 100_000.0);
         self.eye = self.target + dir * new_distance;
+        self.near = (new_distance * 0.002).clamp(0.05, 5.0);
+        self.far = (new_distance * 20.0).max(self.far).max(5_000.0);
+    }
+
+    /// 精确绕指定轴旋转指定角度（度），支持世界坐标轴 X/Y/Z 或相机屏幕局部轴（兼容 VMD `rotate x/y/z by <deg>`）
+    pub fn rotate_around_axis_deg(&mut self, axis: [f32; 3], degrees: f32) {
+        if !degrees.is_finite() || degrees.abs() < 1e-6 {
+            return;
+        }
+        let v = Vector3::new(axis[0], axis[1], axis[2]);
+        let Some(unit_axis) = nalgebra::Unit::try_new(v, 1e-6) else {
+            return;
+        };
+        let rad = degrees.to_radians();
+        let rot = nalgebra::UnitQuaternion::from_axis_angle(&unit_axis, rad);
+        let offset = self.eye - self.target;
+        let new_offset = rot.transform_vector(&offset);
+        let new_up = rot.transform_vector(&self.up).normalize();
+        self.eye = self.target + new_offset;
+        self.up = new_up;
+    }
+
+    /// 绕当前相机视图局部右/上/前轴精确旋转（X=俯仰, Y=偏航, Z=滚转，等价于 VMD 视角交互旋转）
+    pub fn rotate_camera_local_deg(&mut self, axis_idx: u8, degrees: f32) {
+        if !degrees.is_finite() || degrees.abs() < 1e-6 {
+            return;
+        }
+        let offset = self.eye - self.target;
+        let dist = offset.norm();
+        if dist < 1e-5 {
+            return;
+        }
+        let view_z = offset / dist; // 从目标指向相机
+        let view_y = self.up.normalize();
+        let view_x = view_y.cross(&view_z);
+        let view_x = if view_x.norm() > 1e-5 {
+            view_x.normalize()
+        } else {
+            Vector3::x()
+        };
+        let axis = match axis_idx {
+            0 => [view_x.x, view_x.y, view_x.z],
+            1 => [view_y.x, view_y.y, view_y.z],
+            _ => [view_z.x, view_z.y, view_z.z],
+        };
+        self.rotate_around_axis_deg(axis, degrees);
+    }
+
+    /// 兼容 VMD `scale by <factor>` 的缩放别名
+    pub fn scale_view_by(&mut self, factor: f32) {
+        self.zoom_factor(factor);
     }
 
     /// 设置预设视角（前视 Front、侧视 Side、俯视 Top）并定位到中心
@@ -387,27 +557,47 @@ impl Camera {
         }
     }
 
-    /// 轨道旋转（水平和垂直角度，弧度；内置极点夹紧，防止奇异点与翻转）
+    /// 无万向节死锁 360° 四元数轨迹球轨道旋转（同步旋转 eye 与 up，上下任意翻转不撞墙）
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
+        if !delta_yaw.is_finite() || !delta_pitch.is_finite() {
+            return;
+        }
         let offset = self.eye - self.target;
         let distance = offset.norm().max(0.1);
+        let back = if offset.norm() > 1e-5 {
+            offset / offset.norm()
+        } else {
+            Vector3::z()
+        };
 
-        // 当前球坐标（防除以零与超出 asin 范围）
-        let yaw = offset.z.atan2(offset.x);
-        let sin_pitch = (offset.y / distance).clamp(-0.999, 0.999);
-        let pitch = sin_pitch.asin();
+        // 构造与当前相机姿态严格正交的局部坐标基 (right, ortho_up, back)
+        let mut up = if self.up.iter().all(|v| v.is_finite()) && self.up.norm() > 1e-5 {
+            self.up.normalize()
+        } else {
+            Vector3::y()
+        };
+        let mut right = up.cross(&back);
+        if right.norm() < 1e-5 {
+            right = Vector3::y().cross(&back);
+        }
+        if right.norm() < 1e-5 {
+            right = Vector3::x().cross(&back);
+        }
+        let right = right.normalize();
+        up = back.cross(&right).normalize();
 
-        let new_yaw = yaw + delta_yaw;
-        let new_pitch = (pitch + delta_pitch).clamp(-1.55, 1.55); // 限制俯仰角在 ±88.8°
+        // 绕当前屏幕纵轴 (up) 做水平偏航，绕当前屏幕横轴 (right) 做垂直俯仰（完全无极点夹紧）
+        let q_yaw = UnitQuaternion::from_axis_angle(&Unit::new_normalize(up), delta_yaw);
+        let q_pitch = UnitQuaternion::from_axis_angle(&Unit::new_normalize(right), delta_pitch);
+        let q = q_yaw * q_pitch;
 
-        // 新的偏移
-        let new_offset = Vector3::new(
-            distance * new_pitch.cos() * new_yaw.cos(),
-            distance * new_pitch.sin(),
-            distance * new_pitch.cos() * new_yaw.sin(),
-        );
+        let new_offset = q.transform_vector(&back).normalize() * distance;
+        let new_up = q.transform_vector(&up).normalize();
 
-        self.eye = self.target + new_offset;
+        if new_offset.iter().all(|v| v.is_finite()) && new_up.iter().all(|v| v.is_finite()) {
+            self.eye = self.target + new_offset;
+            self.up = new_up;
+        }
     }
 
     /// 缩放（改变距离，支持微观到宏观数十万埃范围，防负距离与 NaN）
@@ -424,6 +614,8 @@ impl Camera {
         let new_distance = (distance * factor).clamp(0.1, 100_000.0);
 
         self.eye = self.target + dir * new_distance;
+        self.near = (new_distance * 0.002).clamp(0.05, 5.0);
+        self.far = (new_distance * 20.0).max(self.far).max(5_000.0);
     }
 
     /// 平移（在相机观察平面内平移目标和视点，防共线奇异点）

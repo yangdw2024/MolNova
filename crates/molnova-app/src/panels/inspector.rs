@@ -150,14 +150,18 @@ impl InspectorPanel {
         selected: Option<&SelectedAtomInfo>,
     ) -> Option<usize> {
         let mut jump_to_id = None;
-        ui.heading("Inspector");
 
         if let Some(mol) = mol {
-            // 手动按 AtomId 跳转查询
+            // 手动按 AtomId 跳转查询（自适应宽度防止 Go 按钮被裁切）
             ui.horizontal(|ui| {
-                ui.label("Go to AtomId:");
-                ui.text_edit_singleline(&mut self.manual_id_input);
-                if ui.button("Go").clicked() {
+                ui.label("AtomId:");
+                let input_w = (ui.available_width() - 56.0).max(70.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.manual_id_input)
+                        .hint_text("0..N-1")
+                        .desired_width(input_w),
+                );
+                if ui.button("跳转").clicked() {
                     match self.manual_id_input.trim().parse::<usize>() {
                         Ok(id) if id < mol.atoms.len() => {
                             self.last_warning = None;
@@ -231,9 +235,12 @@ impl InspectorPanel {
             // Bond Ambiguity 统计展示
             let dup = mol.bonds.conect_stats.duplicate_source_labels;
             let amb = mol.bonds.ambiguous.len();
-            ui.label(format!(
-                "Bond Ambiguity: duplicate_labels={dup}, ambiguous_pairs={amb}"
-            ));
+            ui.add(
+                egui::Label::new(format!(
+                    "Bond Ambiguity: duplicate_labels={dup}, ambiguous_pairs={amb}"
+                ))
+                .wrap(),
+            );
         } else {
             ui.label("No molecule loaded.");
         }

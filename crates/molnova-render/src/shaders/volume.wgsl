@@ -10,6 +10,9 @@ struct CameraUniforms {
     far: f32,
     radius_scale: f32,
     _pad1: vec2<f32>,
+    style_params: vec4<f32>,
+    fog_color_density: vec4<f32>,
+    light_dir_and_extra: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -44,20 +47,35 @@ fn vs_iso(in: IsoVertexInput) -> IsoVertexOutput {
 fn fs_iso(in: IsoVertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let raw_n = normalize(in.normal);
     let n = select(-raw_n, raw_n, front_facing);
-    let v = normalize(camera.camera_pos - in.world_pos);
 
-    let l1 = normalize(vec3<f32>(0.5, 0.8, 0.6));
+    // 兼容透视与正交投影的精确视线向量
+    let is_ortho = camera._pad1.x > 0.5;
+    let ortho_v = normalize(vec3<f32>(camera.view[0][2], camera.view[1][2], camera.view[2][2]));
+    let v = select(normalize(camera.camera_pos - in.world_pos), ortho_v, is_ortho);
+
+    // 联动主光源方向（camera.light_dir_and_extra.xyz）+ 柔光补光，复刻 VMD EdgyGlass / Glossy 高级玻璃感
+    let l1_raw = camera.light_dir_and_extra.xyz;
+    let l1 = select(normalize(vec3<f32>(0.45, 0.78, 0.55)), normalize(l1_raw), length(l1_raw) > 0.1);
     let diff1 = max(dot(n, l1), 0.0);
     let h1 = normalize(l1 + v);
-    let spec1 = pow(max(dot(n, h1), 0.0), 36.0);
+    let spec_mul = clamp(camera.style_params.z, 0.15, 1.5);
+    let spec1 = pow(max(dot(n, h1), 0.0), 48.0) * 0.34 * spec_mul;
 
-    let l2 = normalize(vec3<f32>(-0.6, -0.3, -0.5));
-    let diff2 = max(dot(n, l2), 0.0) * 0.35;
+    let l2 = normalize(vec3<f32>(-0.55, -0.35, -0.50));
+    let diff2 = max(dot(n, l2), 0.0) * 0.28;
+    let amb = clamp(camera.style_params.w, 0.18, 0.58);
 
-    let fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.5);
-    let shaded = in.color.rgb * (0.28 + diff1 * 0.72 + diff2) + vec3<f32>(spec1 * 0.32 + fresnel * 0.18);
-    let alpha = clamp(in.color.a + fresnel * 0.20, 0.0, 1.0);
-    return vec4<f32>(clamp(shaded, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    // VMD EdgyGlass 菲涅尔边缘透明度增强：正面清透可见内部骨架，轮廓边缘立体饱满
+    let ndotv = max(dot(n, v), 0.0);
+    let fresnel = pow(1.0 - ndotv, 2.2);
+    let base_rgb = in.color.rgb * (amb + diff1 * (1.0 - amb * 0.6) + diff2);
+    let rim = vec3<f32>(0.96, 0.98, 1.0) * (spec1 + fresnel * 0.16);
+    let shaded = clamp(base_rgb + rim, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    // EdgyGlass 透射调制：不透明度 < 0.95 时按菲涅尔曲线在边缘微增不透明度
+    let base_a = clamp(in.color.a, 0.05, 1.0);
+    let alpha = select(clamp(base_a * (0.72 + 0.55 * fresnel), 0.08, 0.96), base_a, base_a > 0.95);
+    return vec4<f32>(shaded, alpha);
 }
 
 // -------------------- Transparent Slice Plane Pass --------------------

@@ -2,26 +2,58 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [main, master]
   pull_request:
-    branches: [master, main]
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
-    name: Windows Rust Check & Headless Unit Tests
+  linux-core-and-lavapipe:
+    name: Linux Core, Science & Software Vulkan (Lavapipe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Mesa Lavapipe (software Vulkan)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - name: Clippy core/io/science/compat/render
+        run: cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render --lib -- -D warnings
+      - name: Test core/io/science/compat
+        run: cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib
+      - name: Test molnova-render shaders & offscreen (Lavapipe)
+        env:
+          WGPU_BACKEND: vulkan
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: cargo test -p molnova-render --lib
+
+  windows-workspace-check:
+    name: Windows Full Workspace (build + clippy + WARP render tests)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.99.1"
-
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-
-      - name: Workspace cargo check (locked)
-        run: cargo check --workspace --locked
-
-      - name: Run non-GPU workspace unit tests
-        run: cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib --locked
+      - name: Clippy workspace libraries & binaries
+        run: |
+          cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render -p molnova-app --lib -- -D warnings
+          cargo clippy -p molnova-app --bin molnova -- -D warnings
+          cargo clippy -p molnova-bench --lib --bins -- -D warnings
+      - name: Build desktop binary
+        run: cargo build -p molnova-app --bin molnova
+      - name: Run core, science, render (WARP) & app tests
+        run: |
+          cargo test -p molnova-core --lib
+          cargo test -p molnova-io --lib
+          cargo test -p molnova-science --lib
+          cargo test -p molnova-render --lib
+          cargo test -p molnova-app --lib -- --test-threads=2
+          cargo test -p molnova-app --test verify_p2_02

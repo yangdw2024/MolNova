@@ -51,11 +51,12 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let center_view = (uniforms.view * vec4<f32>(in.center, 1.0)).xyz;
     let r_scale = max(uniforms.radius_scale, 0.05);
     let effective_radius = in.radius * r_scale;
-    let billboard_radius = effective_radius * 1.35;
+    let is_ortho = uniforms._pad1.x > 0.5;
+    let billboard_radius = effective_radius * select(1.35, 1.08, is_ortho);
 
     // 近裁剪面/相机穿透保护分支
     var billboard_z = center_view.z;
-    if (center_view.z < 0.0 && (center_view.z + effective_radius) >= -uniforms.near) {
+    if (!is_ortho && center_view.z < 0.0 && (center_view.z + effective_radius) >= -uniforms.near) {
         billboard_z = min(center_view.z, -uniforms.near - 0.005);
     }
 
@@ -77,34 +78,44 @@ struct FragmentOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> FragmentOutput {
-    let ray_dir = normalize(in.pos_view);
-    let oc = in.center_view;
-    let b = dot(ray_dir, oc);
-    let c = dot(oc, oc) - in.radius * in.radius;
-    let discriminant = b * b - c;
+    let is_ortho = uniforms._pad1.x > 0.5;
+    var hit_pos: vec3<f32>;
 
-    // 未击中真实球面，discard
-    if (discriminant < 0.0) {
-        discard;
-    }
+    if (is_ortho) {
+        let dxy = in.pos_view.xy - in.center_view.xy;
+        let r2 = in.radius * in.radius;
+        let d2 = dot(dxy, dxy);
+        if (d2 > r2) {
+            discard;
+        }
+        let dz = sqrt(max(r2 - d2, 0.0));
+        hit_pos = vec3<f32>(in.pos_view.xy, in.center_view.z + dz);
+    } else {
+        let ray_dir = normalize(in.pos_view);
+        let oc = in.center_view;
+        let b = dot(ray_dir, oc);
+        let c = dot(oc, oc) - in.radius * in.radius;
+        let discriminant = b * b - c;
 
-    let sqrt_d = sqrt(discriminant);
-    var t = b - sqrt_d;
+        if (discriminant < 0.0) {
+            discard;
+        }
 
-    // 相机在球内保护
-    if (c < 0.0) {
-        t = b + sqrt_d;
-    }
+        let sqrt_d = sqrt(discriminant);
+        var t = b - sqrt_d;
 
-    if (t <= 0.0) {
-        discard;
-    }
+        if (c < 0.0) {
+            t = b + sqrt_d;
+        }
 
-    let hit_pos = ray_dir * t;
+        if (t <= 0.0) {
+            discard;
+        }
 
-    // 近/远裁剪面保护
-    if (hit_pos.z > -uniforms.near || hit_pos.z < -uniforms.far) {
-        discard;
+        hit_pos = ray_dir * t;
+        if (hit_pos.z > -uniforms.near || hit_pos.z < -uniforms.far) {
+            discard;
+        }
     }
 
     // 投影至裁剪空间写入真实深度

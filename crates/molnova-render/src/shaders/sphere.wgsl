@@ -15,6 +15,9 @@ struct CameraUniforms {
     far: f32,
     radius_scale: f32,
     _pad1: vec2<f32>,
+    style_params: vec4<f32>,
+    fog_color_density: vec4<f32>,
+    light_dir_and_extra: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -52,15 +55,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
     let r_scale = max(uniforms.radius_scale, 0.05);
     let effective_radius = in.radius * r_scale;
+    let is_ortho = uniforms._pad1.x > 0.5;
 
-    // Billboard 扩展尺寸：放大 1.35 倍确保透视投影下球体轮廓边缘不被四边形裁剪
-    let billboard_radius = effective_radius * 1.35;
+    // Billboard 扩展尺寸：透视投影放大 1.35 倍防轮廓裁剪，正交投影 1.08 倍即可
+    let billboard_radius = effective_radius * select(1.35, 1.08, is_ortho);
 
-    // 近裁剪面/相机穿透保护分支：
-    // 在右手法则视图空间下，相机朝向 -Z 方向，可见物体深度 center_view.z < 0。
-    // 近裁剪面位于 z = -uniforms.near。
+    // 近裁剪面/相机穿透保护分支（仅透视模式需要）
     var billboard_z = center_view.z;
-    if (center_view.z < 0.0 && (center_view.z + effective_radius) >= -uniforms.near) {
+    if (!is_ortho && center_view.z < 0.0 && (center_view.z + effective_radius) >= -uniforms.near) {
         billboard_z = min(center_view.z, -uniforms.near - 0.005);
     }
 
@@ -82,38 +84,51 @@ struct FragmentOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> FragmentOutput {
-    // 1. 视图空间视线方向：相机在原点 (0, 0, 0)，指向四边形顶点位置
-    let ray_dir = normalize(in.pos_view);
+    let is_ortho = uniforms._pad1.x > 0.5;
+    var hit_pos: vec3<f32>;
+    var view_dir: vec3<f32>;
 
-    // 2. 解 Ray-Sphere 方程: |t * ray_dir - center_view|^2 = radius^2
-    //    t^2 - 2 * t * (ray_dir · center_view) + (|center_view|^2 - radius^2) = 0
-    let oc = in.center_view;
-    let b = dot(ray_dir, oc);
-    let c = dot(oc, oc) - in.radius * in.radius;
-    let discriminant = b * b - c;
+    if (is_ortho) {
+        let dxy = in.pos_view.xy - in.center_view.xy;
+        let r2 = in.radius * in.radius;
+        let d2 = dot(dxy, dxy);
+        if (d2 > r2) {
+            discard;
+        }
+        let dz = sqrt(max(r2 - d2, 0.0));
+        hit_pos = vec3<f32>(in.pos_view.xy, in.center_view.z + dz);
+        view_dir = vec3<f32>(0.0, 0.0, 1.0);
+    } else {
+        // 1. 视图空间视线方向：相机在原点 (0, 0, 0)，指向四边形顶点位置
+        let ray_dir = normalize(in.pos_view);
 
-    // 判别式小于 0 说明光线未击中球体，直接 discard
-    if (discriminant < 0.0) {
-        discard;
-    }
+        // 2. 解 Ray-Sphere 方程: |t * ray_dir - center_view|^2 = radius^2
+        let oc = in.center_view;
+        let b = dot(ray_dir, oc);
+        let c = dot(oc, oc) - in.radius * in.radius;
+        let discriminant = b * b - c;
 
-    let sqrt_d = sqrt(discriminant);
-    var t = b - sqrt_d;
+        if (discriminant < 0.0) {
+            discard;
+        }
 
-    // 相机在球内保护分支：若 c < 0，说明相机位于球体内部，前方第一个交点在背后，取退出交点
-    if (c < 0.0) {
-        t = b + sqrt_d;
-    }
+        let sqrt_d = sqrt(discriminant);
+        var t = b - sqrt_d;
 
-    if (t <= 0.0) {
-        discard;
-    }
+        // 相机在球内保护分支
+        if (c < 0.0) {
+            t = b + sqrt_d;
+        }
 
-    let hit_pos = ray_dir * t;
+        if (t <= 0.0) {
+            discard;
+        }
 
-    // 近/远裁剪面深度保护分支
-    if (hit_pos.z > -uniforms.near || hit_pos.z < -uniforms.far) {
-        discard;
+        hit_pos = ray_dir * t;
+        if (hit_pos.z > -uniforms.near || hit_pos.z < -uniforms.far) {
+            discard;
+        }
+        view_dir = normalize(-hit_pos);
     }
 
     // 视图空间球面真实单位法线
@@ -127,21 +142,86 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
         discard;
     }
 
-    // 3. 真实光照计算（视图空间双光源 + Blinn-Phong 高光）
-    let view_dir = normalize(-hit_pos);
+    // 3. 多模式科研渲染材质（Studio PBR / ChimeraX 柔光 / 论文插画 Goodsell / 高光琉璃 / 学术平铺）
+    let shading_mode = uniforms.style_params.x;
+    let outline_strength = clamp(uniforms.style_params.y, 0.0, 1.0);
+    let spec_strength = clamp(uniforms.style_params.z, 0.0, 1.8);
+    let ambient_ao = clamp(uniforms.style_params.w, 0.05, 0.85);
 
-    let key_light = normalize(vec3<f32>(0.35, 0.55, 0.75));
-    let fill_light = normalize(vec3<f32>(-0.4, -0.3, 0.6));
-
-    let diff_key = max(dot(normal, key_light), 0.0);
-    let diff_fill = max(dot(normal, fill_light), 0.0) * 0.35;
-    let ambient = 0.22;
-
+    let raw_light = uniforms.light_dir_and_extra.xyz;
+    let key_light = select(normalize(vec3<f32>(0.38, 0.56, 0.74)), normalize(raw_light), length(raw_light) > 0.1);
+    let fill_light = normalize(vec3<f32>(-key_light.x * 0.85, -key_light.y * 0.45, max(key_light.z, 0.35)));
+    let ndotk = dot(normal, key_light);
+    let diff_key = max(ndotk, 0.0);
+    let diff_fill = max(dot(normal, fill_light), 0.0);
+    let ndotv = max(dot(normal, view_dir), 0.0);
     let half_vec = normalize(key_light + view_dir);
-    let spec = pow(max(dot(normal, half_vec), 0.0), 32.0) * 0.45;
+    let ndoth = max(dot(normal, half_vec), 0.0);
 
-    let lighting = ambient + diff_key * 0.75 + diff_fill;
-    let rgb = in.color.rgb * lighting + vec3<f32>(1.0, 1.0, 1.0) * spec;
+    var rgb = in.color.rgb;
+    // ChimeraX / PyMOL 级三点半球天光漫反射（暖白主光 + 顶部柔天光 + 底部冷反射，彻底告别廉价单光塑料感）
+    let hemi_t = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+    let hemi_env = mix(vec3<f32>(0.78, 0.84, 0.94), vec3<f32>(1.03, 1.01, 0.98), hemi_t);
+    if (shading_mode < 0.5) {
+        // 0: Studio PBR（影棚写实三点光照 + 半球柔光）
+        let spec = pow(ndoth, 56.0) * spec_strength;
+        let soft_sheen = pow(ndoth, 14.0) * (spec_strength * 0.14);
+        let rim = pow(1.0 - ndotv, 2.8) * 0.16;
+        let lighting = ambient_ao * hemi_env + vec3<f32>(diff_key * 0.78 + diff_fill * 0.24);
+        rgb = in.color.rgb * lighting
+            + vec3<f32>(0.88, 0.94, 1.0) * rim
+            + vec3<f32>(1.0, 1.0, 1.0) * (spec + soft_sheen);
+    } else if (shading_mode < 1.5) {
+        // 1: ChimeraX Soft Clay（柔光瓷器 / 半兰伯特半球软阴影）
+        let wrap = clamp((ndotk + 0.52) / 1.52, 0.0, 1.0);
+        let soft_ao = mix(0.64, 1.0, pow(ndotv, 0.42));
+        let spec = pow(ndoth, 24.0) * spec_strength * 0.32;
+        rgb = in.color.rgb * (ambient_ao * 0.85 * hemi_env + vec3<f32>(wrap * 0.78 + diff_fill * 0.16)) * soft_ao
+            + vec3<f32>(1.0, 1.0, 1.0) * spec;
+    } else if (shading_mode < 2.5) {
+        // 2: Publication Goodsell / Toon（顶级期刊插画分层色阶 + 锐利描边）
+        let band = select(select(0.66, 0.88, ndotk > 0.12), 1.06, ndotk > 0.62);
+        let spec = select(0.0, 0.22 * spec_strength, ndoth > 0.94);
+        rgb = in.color.rgb * band + vec3<f32>(1.0, 1.0, 1.0) * spec;
+    } else if (shading_mode < 3.5) {
+        // 3: Glossy Metallic（高光琉璃 / 封面大片双高光）
+        let spec1 = pow(ndoth, 96.0) * (spec_strength * 1.45);
+        let spec2 = pow(ndoth, 18.0) * (spec_strength * 0.32);
+        let fresnel = pow(1.0 - ndotv, 2.5) * 0.40;
+        let lighting = ambient_ao * 0.72 + diff_key * 0.88 + diff_fill * 0.24;
+        rgb = in.color.rgb * lighting
+            + mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), 0.55) * (spec2 + fresnel)
+            + vec3<f32>(1.0, 1.0, 1.0) * spec1;
+    } else if (shading_mode < 4.5) {
+        // 4: Flat Technical（平铺学术简图）
+        let subtle = mix(0.88, 1.04, clamp(ndotk * 0.5 + 0.5, 0.0, 1.0));
+        rgb = in.color.rgb * subtle;
+    } else {
+        // 5: Rim Glow / X-Ray（荧光轮廓封面大片）
+        let glow = pow(1.0 - ndotv, 2.1);
+        let core = in.color.rgb * (0.14 + diff_key * 0.22);
+        let edge = mix(in.color.rgb, vec3<f32>(0.85, 0.96, 1.0), 0.45) * (glow * 1.45);
+        let spec = pow(ndoth, 64.0) * (spec_strength * 0.65);
+        rgb = core + edge + vec3<f32>(1.0, 1.0, 1.0) * spec;
+    }
+
+    // 4. 解析级黑色轮廓描边（任意放大倍率下零锯齿）
+    if (outline_strength > 0.01) {
+        let edge_width = 0.20 + outline_strength * 0.28;
+        let edge_factor = smoothstep(edge_width - 0.07, edge_width + 0.05, ndotv);
+        let ink_color = vec3<f32>(0.012, 0.016, 0.024);
+        rgb = mix(ink_color, rgb, mix(1.0, edge_factor, outline_strength));
+    }
+
+    // 5. 大气深度雾效（以目标中心距离为基准，远处原子自然融入画布底色）
+    let fog_density = clamp(uniforms.fog_color_density.w, 0.0, 1.0);
+    if (fog_density > 0.01) {
+        let target_dist = max(uniforms._pad1.y, 1.0);
+        let frag_dist = -hit_pos.z;
+        let rel = (frag_dist - target_dist * 0.82) / max(target_dist * 1.15, 1.0);
+        let fog_t = clamp(rel, 0.0, 1.0) * fog_density * 0.88;
+        rgb = mix(rgb, uniforms.fog_color_density.xyz, fog_t);
+    }
 
     var out: FragmentOutput;
     out.color = vec4<f32>(rgb, in.color.a);

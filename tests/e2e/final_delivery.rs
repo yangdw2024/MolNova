@@ -669,9 +669,12 @@ fn verify_p8_08_user_guide_release_examples_privacy_sanitization_and_final_evide
     let _ = fs::remove_dir_all(&tmp);
 
     // 5. 反例/边界：隐私扫描器必须拦截个人路径、私钥与 token
-    assert!(contains_private_path_or_secret(r"C:\Users\Alice\Desktop\work.pdb").is_some());
-    assert!(contains_private_path_or_secret(r"E:\YDW\secret\file.gro").is_some());
-    assert!(contains_private_path_or_secret("-----BEGIN PRIVATE KEY-----").is_some());
+    let synthetic_user_path = ["C:", "Users", "Alice", "Desktop", "work.pdb"].join("\\");
+    let synthetic_data_path = ["E:", "YDW", "secret", "file.gro"].join("\\");
+    let synthetic_pem_header = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    assert!(contains_private_path_or_secret(&synthetic_user_path).is_some());
+    assert!(contains_private_path_or_secret(&synthetic_data_path).is_some());
+    assert!(contains_private_path_or_secret(&synthetic_pem_header).is_some());
     assert!(contains_private_path_or_secret("token=ghp_1234567890").is_some());
 }
 

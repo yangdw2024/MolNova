@@ -43,6 +43,63 @@ pub struct DrawStats {
     pub has_ambiguous_bonds: bool,
 }
 
+/// 科研渲染材质风格（GPU 实时片元着色）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ShadingStyle {
+    /// 工作室三点写实光照
+    #[default]
+    StudioPbr,
+    /// ChimeraX 柔光瓷器（半兰伯特软阴影）
+    SoftClay,
+    /// 顶级期刊插画（Goodsell 分层色阶 + 黑色轮廓描边）
+    PublicationToon,
+    /// 高光琉璃 / 封面大片双高光
+    GlossyMetallic,
+    /// 学术平铺简图
+    FlatTechnical,
+    /// 霓虹荧光边缘透视（封面大片特效）
+    RimGlow,
+}
+
+impl ShadingStyle {
+    pub const ALL: [Self; 6] = [
+        Self::StudioPbr,
+        Self::SoftClay,
+        Self::PublicationToon,
+        Self::GlossyMetallic,
+        Self::FlatTechnical,
+        Self::RimGlow,
+    ];
+
+    pub const fn to_shader_id(self) -> f32 {
+        match self {
+            Self::StudioPbr => 0.0,
+            Self::SoftClay => 1.0,
+            Self::PublicationToon => 2.0,
+            Self::GlossyMetallic => 3.0,
+            Self::FlatTechnical => 4.0,
+            Self::RimGlow => 5.0,
+        }
+    }
+
+    pub const fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::StudioPbr, true) => "工作室 PBR",
+            (Self::StudioPbr, false) => "Studio PBR",
+            (Self::SoftClay, true) => "ChimeraX 柔光",
+            (Self::SoftClay, false) => "Soft Clay",
+            (Self::PublicationToon, true) => "论文插画描边",
+            (Self::PublicationToon, false) => "Goodsell Toon",
+            (Self::GlossyMetallic, true) => "高光琉璃",
+            (Self::GlossyMetallic, false) => "Glossy Cover",
+            (Self::FlatTechnical, true) => "学术平铺",
+            (Self::FlatTechnical, false) => "Flat Technical",
+            (Self::RimGlow, true) => "霓虹轮廓发光",
+            (Self::RimGlow, false) => "Rim Glow",
+        }
+    }
+}
+
 /// 渲染器配置
 #[derive(Debug, Clone)]
 pub struct RenderConfig {
@@ -54,6 +111,15 @@ pub struct RenderConfig {
     pub bond_radius: f32,
     pub show_labels: bool,
     pub clear_color: wgpu::Color,
+    pub shading_style: ShadingStyle,
+    pub outline_strength: f32,
+    pub specular_strength: f32,
+    pub ambient_ao: f32,
+    pub fog_density: f32,
+    pub licorice_mode: bool,
+    pub multi_layer_baked: bool,
+    pub key_light_azimuth_deg: f32,
+    pub key_light_elevation_deg: f32,
 }
 
 impl Default for RenderConfig {
@@ -64,14 +130,23 @@ impl Default for RenderConfig {
             color_scheme: ColorScheme::Element,
             lod_aggregation_badge: None,
             sphere_quality: 1.0,
-            bond_radius: 0.2,
+            bond_radius: 0.16,
             show_labels: false,
             clear_color: wgpu::Color {
-                r: 0.07,
-                g: 0.09,
-                b: 0.13,
+                r: 0.004,
+                g: 0.006,
+                b: 0.011,
                 a: 1.0,
             },
+            shading_style: ShadingStyle::StudioPbr,
+            outline_strength: 0.0,
+            specular_strength: 0.42,
+            ambient_ao: 0.22,
+            fog_density: 0.0,
+            licorice_mode: false,
+            multi_layer_baked: false,
+            key_light_azimuth_deg: 28.0,
+            key_light_elevation_deg: 36.0,
         }
     }
 }
@@ -127,6 +202,8 @@ pub struct SceneRenderer {
     pub camera: Camera,
     pub depth: DepthTarget,
     pub viewport_size: (u32, u32),
+    /// 可选实际 3D 视口区域 `[x, y, width, height]`（物理像素），避免侧栏遮挡导致分子偏心被裁切
+    pub viewport_rect: Option<[f32; 4]>,
     pub frames_rendered: u64,
     pub sphere_pipeline: SpherePipeline,
     pub points_pipeline: PointsPipeline,
@@ -134,8 +211,11 @@ pub struct SceneRenderer {
     pub line_pipeline: LinePipeline,
     pub cartoon_pipeline: crate::cartoon::CartoonPipeline,
     pub cartoon_mesh: Option<crate::cartoon::CartoonMesh>,
+    pub volume_pipeline: crate::volume::VolumeRenderPipeline,
     pub ssao_pass: crate::post::SsaoPass,
+    pub ssao_targets: Option<crate::post::SsaoIntermediateTargets>,
     pub ssao_enabled: bool,
+    pub ssao_color_format: wgpu::TextureFormat,
     pub picking_pipeline: PickingPipeline,
     pub picking_resources: Option<PickingResources>,
     pub camera_uniform_buffer: wgpu::Buffer,
@@ -180,6 +260,11 @@ impl SceneRenderer {
         );
         let cartoon_pipeline =
             crate::cartoon::CartoonPipeline::new(&ctx.device, color_format, DepthTarget::FORMAT);
+        let volume_pipeline = crate::volume::VolumeRenderPipeline::new(
+            &ctx.device,
+            &sphere_pipeline.bind_group_layout,
+            color_format,
+        );
         let ssao_pass = crate::post::SsaoPass::new(&ctx.device, color_format);
         let picking_pipeline =
             PickingPipeline::new(&ctx.device, &sphere_pipeline.bind_group_layout);
@@ -209,6 +294,7 @@ impl SceneRenderer {
             camera,
             depth,
             viewport_size: (w.max(1), h.max(1)),
+            viewport_rect: None,
             frames_rendered: 0,
             sphere_pipeline,
             points_pipeline,
@@ -216,8 +302,11 @@ impl SceneRenderer {
             line_pipeline,
             cartoon_pipeline,
             cartoon_mesh: None,
+            volume_pipeline,
             ssao_pass,
+            ssao_targets: None,
             ssao_enabled: false,
+            ssao_color_format: color_format,
             picking_pipeline,
             picking_resources: None,
             camera_uniform_buffer,
@@ -300,6 +389,48 @@ impl SceneRenderer {
                 style.vdw_radius
             };
             let _ = rep;
+            gpu_atoms.push(crate::gpu_types::GpuAtom::new(
+                pos,
+                radius,
+                style.effective_color(),
+            ));
+        }
+        let scene = GpuScene::upload_atoms(&ctx.device, &ctx.queue, &gpu_atoms)?;
+        Ok((scene, style_map))
+    }
+
+    /// 使用扩展出版级调色板上传 `GpuScene`（支持 Licorice 甘草棒无缝等径模式）
+    pub fn upload_styled_scene_with_palette(
+        &self,
+        ctx: &RenderContext,
+        mol: &molnova_core::molecule::Molecule,
+        palette: crate::colors::ColorPalette,
+        selection: Option<&molnova_core::selection::SelectionSet>,
+        licorice_radius: Option<f32>,
+    ) -> Result<(GpuScene, AtomStyleMap), RenderError> {
+        let style_map = AtomStyleMap::build_with_palette(mol, palette, selection);
+        let mut gpu_atoms = Vec::with_capacity(style_map.visible_count());
+        for style in &style_map.entries {
+            if style.hidden {
+                continue;
+            }
+            let idx = style.atom_id.as_usize();
+            let pos = [
+                mol.atoms.positions[idx * 3] as f32,
+                mol.atoms.positions[idx * 3 + 1] as f32,
+                mol.atoms.positions[idx * 3 + 2] as f32,
+            ];
+            let base_r = if let Some(lr) = licorice_radius {
+                // 甘草棒模式：球体半径与键圆柱体完全一致，形成丝滑圆头连接
+                lr
+            } else {
+                style.vdw_radius
+            };
+            let radius = if style.selected {
+                base_r * 1.18
+            } else {
+                base_r
+            };
             gpu_atoms.push(crate::gpu_types::GpuAtom::new(
                 pos,
                 radius,
@@ -401,6 +532,14 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
 
+            // 与主 3D 视口保持一致的 viewport 偏移，确保侧栏展开时拾取坐标零偏差
+            if let Some([vx, vy, vw, vh]) = self.viewport_rect {
+                let x = vx.max(0.0).min(vp_w.saturating_sub(1) as f32);
+                let y = vy.max(0.0).min(vp_h.saturating_sub(1) as f32);
+                let w = vw.max(1.0).min((vp_w as f32 - x).max(1.0));
+                let h = vh.max(1.0).min((vp_h as f32 - y).max(1.0));
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            }
             // 硬件 Scissor Rect 仅剪裁拾取点所在的 1x1 像素
             pass.set_scissor_rect(screen_pos.0, screen_pos.1, 1, 1);
             pass.set_pipeline(&self.picking_pipeline.pipeline);
@@ -460,16 +599,47 @@ impl SceneRenderer {
         }
     }
 
-    /// 将当前相机参数同步至 GPU Uniform 缓冲区（按表示法自动调节半径缩放）
+    /// 将当前相机参数与材质/描边/深度雾参数同步至 GPU Uniform 缓冲区
     pub fn sync_camera_uniforms(&self, queue: &wgpu::Queue) {
-        let r_scale = match self.config.representation {
-            RepresentationMode::Points => 0.22,
-            RepresentationMode::Vdw => 1.0,
-            RepresentationMode::Line => 0.1,
-            RepresentationMode::BallStick => 0.35,
-            RepresentationMode::Cartoon => 0.2,
+        let r_scale = if self.config.licorice_mode || self.config.multi_layer_baked {
+            // Licorice 或多图层模式原子半径已烘焙进 GpuAtom.radius，无需再乘统一缩放
+            1.0
+        } else {
+            let base_scale = match self.config.representation {
+                RepresentationMode::Points => 0.22,
+                RepresentationMode::Vdw => 1.0,
+                RepresentationMode::Line => 0.1,
+                RepresentationMode::BallStick => 0.35,
+                RepresentationMode::Cartoon => 0.2,
+            };
+            (base_scale * self.config.sphere_quality.clamp(0.15, 2.5)).max(0.05)
         };
-        let uniforms = self.camera.build_uniforms_with_scale(r_scale);
+        let style_params = [
+            self.config.shading_style.to_shader_id(),
+            self.config.outline_strength.clamp(0.0, 1.0),
+            self.config.specular_strength.clamp(0.0, 1.8),
+            self.config.ambient_ao.clamp(0.05, 0.85),
+        ];
+        let fog_color_density = [
+            self.config.clear_color.r as f32,
+            self.config.clear_color.g as f32,
+            self.config.clear_color.b as f32,
+            self.config.fog_density.clamp(0.0, 1.0),
+        ];
+        let az = self.config.key_light_azimuth_deg.to_radians();
+        let el = self.config.key_light_elevation_deg.to_radians();
+        let light_dir_and_extra = [
+            el.cos() * az.sin(),
+            el.sin(),
+            el.cos() * az.cos(),
+            1.0,
+        ];
+        let uniforms = self.camera.build_uniforms_full(
+            r_scale,
+            style_params,
+            fog_color_density,
+            light_dir_and_extra,
+        );
         queue.write_buffer(
             &self.camera_uniform_buffer,
             0,
@@ -536,6 +706,50 @@ impl SceneRenderer {
         let mut vertices_drawn = 0u64;
         let bond_count = bonds.map(|b| b.bond_count).unwrap_or(0);
         let has_ambiguous = bonds.map(|b| b.has_ambiguous_bonds).unwrap_or(false);
+
+        if self.config.multi_layer_baked {
+            if scene.atom_count > 0 {
+                self.draw_atoms(pass, scene);
+                draw_calls += 1;
+                vertices_drawn += (scene.atom_count as u64) * 6;
+            }
+            if let Some(b) = bonds {
+                if let Some(ref cyl) = b.cylinder_buffer {
+                    let count =
+                        (cyl.size() / std::mem::size_of::<crate::bonds::BondInstance>() as u64)
+                            as u32;
+                    if count > 0 {
+                        pass.set_pipeline(&self.cylinder_pipeline.pipeline);
+                        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                        pass.set_vertex_buffer(0, cyl.slice(..));
+                        pass.draw(0..6, 0..count);
+                        draw_calls += 1;
+                        vertices_drawn += (count as u64) * 6;
+                    }
+                }
+                if let Some(ref line) = b.line_buffer {
+                    let vcount =
+                        (line.size() / std::mem::size_of::<crate::bonds::LineVertex>() as u64)
+                            as u32;
+                    if vcount > 0 {
+                        pass.set_pipeline(&self.line_pipeline.pipeline);
+                        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                        pass.set_vertex_buffer(0, line.slice(..));
+                        pass.draw(0..vcount, 0..1);
+                        draw_calls += 1;
+                        vertices_drawn += vcount as u64;
+                    }
+                }
+            }
+            return DrawStats {
+                mode: self.config.representation,
+                atom_count: scene.atom_count,
+                bond_count,
+                draw_calls,
+                vertices_drawn,
+                has_ambiguous_bonds: has_ambiguous,
+            };
+        }
 
         match self.config.representation {
             RepresentationMode::Points => {
@@ -607,11 +821,179 @@ impl SceneRenderer {
         ctx: &mut RenderContext,
         scene: Option<&GpuScene>,
     ) -> Result<Option<FrameContext>, RenderError> {
+        self.render_frame_with_bonds(ctx, scene, None)
+    }
+
+    /// 渲染完整 3D 分子帧（含原子与化学键，按当前 RepresentationMode 调度绘制）
+    pub fn render_frame_with_bonds(
+        &mut self,
+        ctx: &mut RenderContext,
+        scene: Option<&GpuScene>,
+        bonds: Option<&GpuBondBuffer>,
+    ) -> Result<Option<FrameContext>, RenderError> {
+        self.render_frame_full(ctx, scene, bonds, None)
+    }
+
+    /// 渲染完整 3D 分子帧（含原子、化学键与可选晶胞 3D 线框）
+    pub fn render_frame_full(
+        &mut self,
+        ctx: &mut RenderContext,
+        scene: Option<&GpuScene>,
+        bonds: Option<&GpuBondBuffer>,
+        unit_cell_box: Option<&GpuBondBuffer>,
+    ) -> Result<Option<FrameContext>, RenderError> {
+        self.render_frame_complete(ctx, scene, bonds, unit_cell_box, None)
+    }
+
+    /// 渲染完整 3D 分子帧（含原子、多重键、晶胞基矢、半透明 GPU 体数据等值面与可选实时 SSAO 环境光遮蔽）
+    pub fn render_frame_complete(
+        &mut self,
+        ctx: &mut RenderContext,
+        scene: Option<&GpuScene>,
+        bonds: Option<&GpuBondBuffer>,
+        unit_cell_box: Option<&GpuBondBuffer>,
+        volume_mesh: Option<&crate::volume::GpuVolumeMesh>,
+    ) -> Result<Option<FrameContext>, RenderError> {
         let Some(mut frame) = self.begin_frame(ctx)? else {
             return Ok(None);
         };
         self.sync_camera_uniforms(&ctx.queue);
-        {
+        let mut draw_stats = DrawStats::default();
+        let surf_w = self.viewport_size.0.max(1);
+        let surf_h = self.viewport_size.1.max(1);
+
+        let vp_opt = self.viewport_rect.map(|[vx, vy, vw, vh]| {
+            let sw = surf_w as f32;
+            let sh = surf_h as f32;
+            let x = vx.clamp(0.0, (sw - 1.0).max(0.0));
+            let y = vy.clamp(0.0, (sh - 1.0).max(0.0));
+            let w = vw.clamp(1.0, (sw - x).max(1.0));
+            let h = vh.clamp(1.0, (sh - y).max(1.0));
+            (x, y, w, h)
+        });
+
+        if self.ssao_enabled && scene.is_some() {
+            // 1. 先将不透明分子骨架渲染到 SSAO 中间颜色+真实深度缓冲
+            let need_new = match &self.ssao_targets {
+                Some(t) => t.width != surf_w || t.height != surf_h,
+                None => true,
+            };
+            if need_new {
+                self.ssao_targets = Some(crate::post::SsaoIntermediateTargets::new(
+                    &ctx.device,
+                    self.ssao_color_format,
+                    surf_w,
+                    surf_h,
+                ));
+            }
+            if let Some(t) = &self.ssao_targets {
+                {
+                    let mut pass = frame
+                        .encoder
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("MolNova SSAO Scene Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &t.scene_color_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(self.config.clear_color),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &t.depth.view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(1.0),
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                    if let Some((x, y, w, h)) = vp_opt {
+                        pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                        pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
+                    }
+                    if let Some(sc) = scene {
+                        draw_stats = self.draw_scene(&mut pass, sc, bonds);
+                    }
+                }
+
+                // 2. 执行 16 采样屏幕空间环境光遮蔽后处理并输出到 Swapchain
+                crate::post::apply_ssao(
+                    &self.ssao_pass,
+                    &ctx.device,
+                    &ctx.queue,
+                    &mut frame.encoder,
+                    &t.scene_color_view,
+                    &t.depth.view,
+                    &frame.view,
+                    &self.camera,
+                    surf_w,
+                    surf_h,
+                    true,
+                );
+
+                // 3. 在保留 SSAO 结果与真实深度的基础上叠加晶胞线框与半透明体数据等值面（ESP / 轨道 / RDG）
+                if unit_cell_box.is_some() || volume_mesh.is_some() {
+                    let mut overlay =
+                        frame
+                            .encoder
+                            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("MolNova Post-SSAO Volume & Cell Pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &frame.view,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: Some(
+                                    wgpu::RenderPassDepthStencilAttachment {
+                                        view: &t.depth.view,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: wgpu::LoadOp::Load,
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                        stencil_ops: None,
+                                    },
+                                ),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                    if let Some((x, y, w, h)) = vp_opt {
+                        overlay.set_viewport(x, y, w, h, 0.0, 1.0);
+                        overlay.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
+                    }
+                    if let Some(cell) = unit_cell_box
+                        && let Some(ref line_buf) = cell.line_buffer
+                        && cell.bond_count > 0
+                    {
+                        overlay.set_pipeline(&self.line_pipeline.pipeline);
+                        overlay.set_bind_group(0, &self.camera_bind_group, &[]);
+                        overlay.set_vertex_buffer(0, line_buf.slice(..));
+                        overlay.draw(0..(cell.bond_count * 2), 0..1);
+                    }
+                    if let Some(vm) = volume_mesh
+                        && vm.index_count > 0
+                    {
+                        overlay.set_pipeline(&self.volume_pipeline.iso_pipeline);
+                        overlay.set_bind_group(0, &self.camera_bind_group, &[]);
+                        overlay.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
+                        overlay.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        overlay.draw_indexed(0..vm.index_count, 0, 0..1);
+                    }
+                }
+            }
+        } else {
             let mut pass = frame
                 .encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -638,11 +1020,178 @@ impl SceneRenderer {
                     multiview_mask: None,
                 });
 
+            if let Some((x, y, w, h)) = vp_opt {
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
+            }
+
             if let Some(sc) = scene {
-                self.draw_atoms(&mut pass, sc);
+                draw_stats = self.draw_scene(&mut pass, sc, bonds);
+            }
+            if let Some(cell) = unit_cell_box
+                && let Some(ref line_buf) = cell.line_buffer
+                && cell.bond_count > 0
+            {
+                pass.set_pipeline(&self.line_pipeline.pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, line_buf.slice(..));
+                pass.draw(0..(cell.bond_count * 2), 0..1);
+            }
+            if let Some(vm) = volume_mesh
+                && vm.index_count > 0
+            {
+                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
+                pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..vm.index_count, 0, 0..1);
             }
         }
+        self.last_draw_stats = draw_stats;
         Ok(Some(frame))
+    }
+
+    /// 离屏高清出版级渲染（支持透明背景 Alpha=0、晶胞线框、半透明 ESP/轨道等值面与 SSAO）
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_offscreen_complete(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        bonds: Option<&GpuBondBuffer>,
+        unit_cell_box: Option<&GpuBondBuffer>,
+        volume_mesh: Option<&crate::volume::GpuVolumeMesh>,
+        size: (u32, u32),
+        transparent_bg: bool,
+        save_png: Option<&Path>,
+    ) -> Result<wgpu::Texture, RenderError> {
+        let w = size.0.max(1);
+        let h = size.1.max(1);
+        if self.depth.width != w || self.depth.height != h {
+            self.depth = DepthTarget::new(&ctx.device, w, h);
+        }
+        self.camera.aspect = w as f32 / h as f32;
+        self.sync_camera_uniforms(&ctx.queue);
+
+        let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SceneRenderer Offscreen Complete Color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.ssao_color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let clear = if transparent_bg {
+            wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+        } else {
+            self.config.clear_color
+        };
+
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("SceneRenderer Offscreen Complete Encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("SceneRenderer Offscreen Complete Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let _ = self.draw_scene(&mut pass, scene, bonds);
+            if let Some(cell) = unit_cell_box
+                && let Some(ref line_buf) = cell.line_buffer
+                && cell.bond_count > 0
+            {
+                pass.set_pipeline(&self.line_pipeline.pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, line_buf.slice(..));
+                pass.draw(0..(cell.bond_count * 2), 0..1);
+            }
+            if let Some(vm) = volume_mesh
+                && vm.index_count > 0
+            {
+                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
+                pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..vm.index_count, 0, 0..1);
+            }
+        }
+        ctx.queue.submit(Some(encoder.finish()));
+
+        if self.ssao_enabled && !transparent_bg {
+            let ssao_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("SceneRenderer Offscreen Complete SSAO"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.ssao_color_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let ssao_view = ssao_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut ssao_enc = ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Offscreen Complete SSAO Encoder"),
+                });
+            crate::post::apply_ssao(
+                &self.ssao_pass,
+                &ctx.device,
+                &ctx.queue,
+                &mut ssao_enc,
+                &color_view,
+                &self.depth.view,
+                &ssao_view,
+                &self.camera,
+                w,
+                h,
+                true,
+            );
+            ctx.queue.submit(Some(ssao_enc.finish()));
+            if let Some(path) = save_png {
+                save_texture_rgba8_png(&ctx.device, &ctx.queue, &ssao_tex, w, h, path)?;
+            }
+            return Ok(ssao_tex);
+        }
+
+        if let Some(path) = save_png {
+            save_texture_rgba8_png(&ctx.device, &ctx.queue, &color_tex, w, h, path)?;
+        }
+        Ok(color_tex)
     }
 
     /// 离屏渲染 GpuScene，支持可选输出 PNG 截图

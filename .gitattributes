@@ -1,0 +1,6 @@
+tests/fixtures/** linguist-vendored
+evidence/** linguist-generated
+scripts/** linguist-generated
+docs/** linguist-documentation
+packaging/npm/** linguist-vendored
+packaging/pypi/** linguist-vendored

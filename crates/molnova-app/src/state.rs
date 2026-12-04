@@ -91,6 +91,101 @@ pub struct AppState {
     pub soft_deleted_atoms: std::collections::BTreeSet<AtomId>,
     /// 待用户二次确认的软删除原子列表（默认必须经过一次确认）
     pub pending_delete_confirmation: Option<Vec<AtomId>>,
+    /// 桌面交互界面开关与原生对话框请求标志
+    pub dark_mode: bool,
+    pub sidebar_tab: crate::theme::SidebarTab,
+    pub backdrop: crate::theme::BackdropPreset,
+    pub show_left_panel: bool,
+    pub show_right_inspector: bool,
+    pub show_timeline_dock: bool,
+    pub show_about_dialog: bool,
+    pub show_diagnostics_window: bool,
+    pub show_console_window: bool,
+    pub show_view_window: bool,
+    pub show_volume_window: bool,
+    pub pending_native_open: bool,
+    pub pending_native_save_project: bool,
+    pub pending_native_export_png: bool,
+    pub about_info: Option<crate::about::AboutInfo>,
+    pub diagnostics_panel: crate::panels::DeviceDiagnosticsPanel,
+    pub diagnostics: crate::diagnostics::Diagnostics,
+    pub console_panel: crate::panels::MacroConsolePanel,
+    pub view_panel: crate::panels::ViewPanel,
+    pub volume_panel: crate::panels::VolumePanel,
+    pub status_toast: Option<String>,
+    /// 高级出版级可视化渲染状态（10 种配色 / 5 种材质 / 甘草棒 / 描边 / 深度雾 / 晶胞框）
+    pub color_palette: molnova_render::colors::ColorPalette,
+    pub shading_style: molnova_render::renderer::ShadingStyle,
+    pub licorice_mode: bool,
+    pub bond_radius: f32,
+    pub outline_strength: f32,
+    pub specular_strength: f32,
+    pub ambient_ao: f32,
+    pub fog_density: f32,
+    pub show_unit_cell: bool,
+    pub export_png_scale: u32,
+    /// 用户深度自定义系统（逐元素 RGB 覆盖 / 自定义背景与晶胞色 / 主光源角度 / FOV / 隐藏氢 / VMD 多图层 / 可保存预设）
+    pub hide_hydrogens: bool,
+    pub use_custom_bg: bool,
+    pub custom_bg_rgb: [u8; 3],
+    pub unit_cell_rgb: [u8; 3],
+    pub key_light_azimuth_deg: f32,
+    pub key_light_elevation_deg: f32,
+    pub fov_deg: f32,
+    pub custom_colors: molnova_render::colors::CustomColorOverrides,
+    pub multi_layer_enabled: bool,
+    pub layers: Vec<crate::layers::VisualLayer>,
+    pub user_presets: Vec<crate::layers::UserStylePreset>,
+    pub new_preset_name: String,
+    /// 实际可见 3D 视口逻辑矩形 `[x, y, w, h]`（消除侧栏遮挡导致的偏心与裁切）
+    pub last_central_rect: Option<[f32; 4]>,
+    /// 全 118 号元素周期表 & 专业 2D 调色器窗口状态
+    pub show_periodic_table: bool,
+    pub pro_color_picker: crate::periodic_table::ProColorPickerState,
+    /// 全局主题与专业字体自定义（8 套设计师主题 + 7 种强调色 + 6 套静态字体 + 任意本机字体导入）
+    pub show_appearance_window: bool,
+    pub ui_theme: crate::theme::UiThemePreset,
+    pub ui_accent: crate::theme::UiAccentChoice,
+    pub ui_font_preset: crate::i18n::UiFontPreset,
+    pub custom_font_path: Option<PathBuf>,
+    pub pending_native_open_font: bool,
+    pub ui_font_scale: f32,
+    pub ui_corner_radius: u8,
+    /// 3D 视口原子/几何测量浮动标签叠加
+    pub show_3d_labels: bool,
+    /// VMD 级科学分析工作台（Dimer 提取 / MD 轨迹 RMSD-RMSF / RDF / XVG）
+    pub analysis: crate::analysis::AnalysisWorkbench,
+    pub pending_native_open_trajectory: bool,
+    pub pending_native_open_xvg: bool,
+    pub pending_export_dimer: Option<(usize, crate::analysis::DimerExportFormat)>,
+    pub pending_export_csv: Option<String>,
+    /// VESTA 超胞扩展倍率 (`a × b × c`) 与透明底出版导出开关
+    pub supercell: [u8; 3],
+    pub export_transparent_bg: bool,
+    /// VMD + VESTA 分子类别分组显隐管理器与片段扩选器
+    pub components: crate::components::ComponentManager,
+    /// Multiwfn + VMD GPU 体数据等值面（轨道 / ESP / RDG）与量子化学联动工作台
+    pub qc_studio: crate::qc_studio::QcVolumeStudio,
+    pub pending_volume_rebuild: bool,
+    pub pending_open_surface_cube: bool,
+    pub pending_open_color_cube: bool,
+    pub pending_locate_multiwfn: bool,
+    pub pending_open_wfn: bool,
+    pub pending_run_multiwfn: Option<crate::qc_studio::MultiwfnPresetTask>,
+    /// 3D 视口精确旋转轴与角度步长（X=0, Y=1, Z=2）
+    pub hud_rot_axis: u8,
+    pub hud_rot_step_deg: f32,
+    /// 按 load_generation 缓存的场景 AABB 包围盒，避免每帧 O(N) 遍历数十万原子
+    #[allow(clippy::type_complexity)]
+    pub cached_bbox: Option<(u64, ([f32; 3], [f32; 3]))>,
+    /// 内置 VMD-Tcl 兼容命令控制台与脚本运行器
+    pub show_tcl_console: bool,
+    pub tcl_console: crate::vmd_tcl::VmdTclConsoleState,
+    pub pending_open_tcl: bool,
+    /// 全套科研分析工作室（OPV形貌/Dimer+G16/MD动力学/非共价相互作用/ESP+RDG/SVG导出）
+    pub analysis_studio: crate::analysis_studio::AnalysisStudioState,
+    pub pending_export_svg: Option<String>,
+    pub pending_export_g16_bundle: bool,
 }
 
 impl Default for AppState {
@@ -134,7 +229,585 @@ impl AppState {
             pending_overwrite_path: None,
             soft_deleted_atoms: std::collections::BTreeSet::new(),
             pending_delete_confirmation: None,
+            dark_mode: true,
+            sidebar_tab: crate::theme::SidebarTab::Structure,
+            backdrop: crate::theme::BackdropPreset::Obsidian,
+            show_left_panel: true,
+            show_right_inspector: false,
+            show_timeline_dock: false,
+            show_about_dialog: false,
+            show_diagnostics_window: false,
+            show_console_window: false,
+            show_view_window: false,
+            show_volume_window: false,
+            pending_native_open: false,
+            pending_native_save_project: false,
+            pending_native_export_png: false,
+            about_info: None,
+            diagnostics_panel: crate::panels::DeviceDiagnosticsPanel::new(),
+            diagnostics: crate::diagnostics::Diagnostics::new(),
+            console_panel: crate::panels::MacroConsolePanel::new(),
+            view_panel: crate::panels::ViewPanel::new(),
+            volume_panel: crate::panels::VolumePanel::new(),
+            status_toast: None,
+            color_palette: molnova_render::colors::ColorPalette::StudioCpk,
+            shading_style: molnova_render::renderer::ShadingStyle::StudioPbr,
+            licorice_mode: false,
+            bond_radius: 0.16,
+            outline_strength: 0.0,
+            specular_strength: 0.42,
+            ambient_ao: 0.22,
+            fog_density: 0.0,
+            show_unit_cell: true,
+            export_png_scale: 2,
+            hide_hydrogens: false,
+            use_custom_bg: false,
+            custom_bg_rgb: [13, 17, 26],
+            unit_cell_rgb: [56, 189, 248],
+            key_light_azimuth_deg: 28.0,
+            key_light_elevation_deg: 36.0,
+            fov_deg: 45.0,
+            custom_colors: molnova_render::colors::CustomColorOverrides::default(),
+            multi_layer_enabled: false,
+            layers: vec![crate::layers::VisualLayer::default()],
+            user_presets: crate::layers::load_user_presets(),
+            new_preset_name: String::new(),
+            last_central_rect: None,
+            show_periodic_table: false,
+            pro_color_picker: crate::periodic_table::ProColorPickerState::default(),
+            show_appearance_window: false,
+            ui_theme: crate::theme::UiThemePreset::LinearCharcoal,
+            ui_accent: crate::theme::UiAccentChoice::ThemeDefault,
+            ui_font_preset: crate::i18n::UiFontPreset::StudioYaHei,
+            custom_font_path: None,
+            pending_native_open_font: false,
+            ui_font_scale: 1.0,
+            ui_corner_radius: 6,
+            show_3d_labels: true,
+            analysis: crate::analysis::AnalysisWorkbench::default(),
+            pending_native_open_trajectory: false,
+            pending_native_open_xvg: false,
+            pending_export_dimer: None,
+            pending_export_csv: None,
+            supercell: [1, 1, 1],
+            export_transparent_bg: false,
+            components: crate::components::ComponentManager::default(),
+            qc_studio: crate::qc_studio::QcVolumeStudio::default(),
+            pending_volume_rebuild: false,
+            pending_open_surface_cube: false,
+            pending_open_color_cube: false,
+            pending_locate_multiwfn: false,
+            pending_open_wfn: false,
+            pending_run_multiwfn: None,
+            hud_rot_axis: 1,
+            hud_rot_step_deg: 15.0,
+            cached_bbox: None,
+            show_tcl_console: false,
+            tcl_console: crate::vmd_tcl::VmdTclConsoleState::default(),
+            pending_open_tcl: false,
+            analysis_studio: crate::analysis_studio::AnalysisStudioState::default(),
+            pending_export_svg: None,
+            pending_export_g16_bundle: false,
         }
+    }
+
+    /// 聚焦镜头到指定原子索引子集（不修改显隐状态）
+    pub fn fit_camera_to_atoms(&mut self, atoms: &[usize]) {
+        let Some(mol) = self.active_scene.as_ref() else {
+            return;
+        };
+        let n = mol.atoms.len();
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for &i in atoms {
+            if i < n {
+                let x = mol.atoms.positions[i * 3] as f32;
+                let y = mol.atoms.positions[i * 3 + 1] as f32;
+                let z = mol.atoms.positions[i * 3 + 2] as f32;
+                mn[0] = mn[0].min(x);
+                mn[1] = mn[1].min(y);
+                mn[2] = mn[2].min(z);
+                mx[0] = mx[0].max(x);
+                mx[1] = mx[1].max(y);
+                mx[2] = mx[2].max(z);
+            }
+        }
+        if mn[0].is_finite() {
+            self.camera.fit_bounds(mn, mx);
+        }
+    }
+
+    /// 一键复刻 VMD OSC 形貌经典分层风格（对标 `vmd_osc_style.tcl`）
+    pub fn apply_vmd_osc_layers_preset(&mut self) {
+        self.camera.projection = molnova_render::camera::ProjectionMode::Orthographic;
+        self.use_custom_bg = false;
+        self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+        self.hide_hydrogens = true;
+        self.show_unit_cell = true;
+        self.unit_cell_rgb = [28, 86, 224];
+        self.shading_style = molnova_render::renderer::ShadingStyle::SoftClay;
+        self.outline_strength = 0.25;
+        self.fog_density = 0.0;
+        self.multi_layer_enabled = true;
+        self.layers = vec![
+            crate::layers::VisualLayer {
+                name: "给体 Donor".to_string(),
+                enabled: true,
+                selection_expr: "resname DON DO PM6 D18 PT1 PT2 PT3 PT4 PD1 PD2 PD3 PD4".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Licorice,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: true,
+                custom_rgb: [0, 64, 230], // VMD 经典给体蓝
+                atom_scale: 0.9,
+                bond_radius: 0.16,
+                opacity: 1.0,
+            },
+            crate::layers::VisualLayer {
+                name: "受体 Acceptor".to_string(),
+                enabled: true,
+                selection_expr: "resname ACC AC Y6 FCL IC1 BTP IC2".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Licorice,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: true,
+                custom_rgb: [242, 89, 13], // VMD 经典受体橙红
+                atom_scale: 0.9,
+                bond_radius: 0.16,
+                opacity: 1.0,
+            },
+            crate::layers::VisualLayer {
+                name: "溶剂 Solvent (CF/SOL)".to_string(),
+                enabled: true,
+                selection_expr: "resname CF CLF SOL HOH WAT".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Wireframe,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: true,
+                custom_rgb: [170, 175, 185], // 淡灰弱化溶剂
+                atom_scale: 0.5,
+                bond_radius: 0.08,
+                opacity: 0.35,
+            },
+            crate::layers::VisualLayer {
+                name: "添加剂 Additive (DIO)".to_string(),
+                enabled: true,
+                selection_expr: "resname DIO CN".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Licorice,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: true,
+                custom_rgb: [0, 204, 51], // 鲜绿高亮添加剂
+                atom_scale: 1.0,
+                bond_radius: 0.24,
+                opacity: 1.0,
+            },
+        ];
+        self.pending_upload = true;
+        self.status_toast = Some("已应用 VMD OSC 经典分层预设（给体蓝 / 受体橙 / 溶剂灰 / 添加剂绿）".to_string());
+    }
+
+    /// 一键应用 VESTA 经典晶体论文风格（VESTA 配色 + 纯白底 + RGB a/b/c 晶胞基矢 + 高明度光影）
+    pub fn apply_vesta_crystal_preset(&mut self) {
+        self.multi_layer_enabled = false;
+        self.licorice_mode = false;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::BallStick;
+        self.render_panel.radius_scale = 0.85;
+        self.bond_radius = 0.14;
+        self.color_palette = molnova_render::colors::ColorPalette::VestaClassic;
+        self.shading_style = molnova_render::renderer::ShadingStyle::StudioPbr;
+        self.use_custom_bg = false;
+        self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+        self.show_unit_cell = true;
+        self.unit_cell_rgb = [55, 65, 81];
+        self.outline_strength = 0.15;
+        self.specular_strength = 0.65;
+        self.ambient_ao = 0.34;
+        self.fog_density = 0.0;
+        self.pending_upload = true;
+        self.status_toast = Some("已应用 VESTA 经典晶体风格（明快白底 + RGB a/b/c 晶胞基矢）".to_string());
+    }
+
+    /// 将当前 3D 视口聚焦并孤立显示指定原子子集（供 Dimer 提取一键预览使用）
+    pub fn focus_and_isolate_atoms(&mut self, atoms: &[usize]) {
+        let Some(mol) = self.active_scene.as_ref() else {
+            return;
+        };
+        if atoms.is_empty() {
+            return;
+        }
+        let n = mol.atoms.len();
+        let keep: std::collections::HashSet<usize> = atoms.iter().copied().collect();
+        self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for i in 0..n {
+            let id = AtomId(i as u32);
+            if keep.contains(&i) {
+                self.selection.set(id, true);
+                let x = mol.atoms.positions[i * 3] as f32;
+                let y = mol.atoms.positions[i * 3 + 1] as f32;
+                let z = mol.atoms.positions[i * 3 + 2] as f32;
+                mn[0] = mn[0].min(x);
+                mn[1] = mn[1].min(y);
+                mn[2] = mn[2].min(z);
+                mx[0] = mx[0].max(x);
+                mx[1] = mx[1].max(y);
+                mx[2] = mx[2].max(z);
+            } else {
+                self.selection_panel.hidden_atoms.insert(id);
+            }
+        }
+        if mn[0].is_finite() {
+            self.camera.fit_bounds(mn, mx);
+        }
+        self.pending_upload = true;
+    }
+
+    /// 3D 焦点孤立 + 15% 半透明环境分子衬托模式（用于 Dimer 耦合、渗流通道与非共价键定位）
+    pub fn isolate_with_ghost_context(&mut self, focus_atoms: &[usize], focus_label: &str) {
+        let Some(mol) = self.active_scene.as_ref() else {
+            return;
+        };
+        if focus_atoms.is_empty() {
+            return;
+        }
+        let n = mol.atoms.len();
+        self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for &i in focus_atoms {
+            if i < n {
+                self.selection.set(AtomId(i as u32), true);
+                let x = mol.atoms.positions[i * 3] as f32;
+                let y = mol.atoms.positions[i * 3 + 1] as f32;
+                let z = mol.atoms.positions[i * 3 + 2] as f32;
+                mn[0] = mn[0].min(x);
+                mn[1] = mn[1].min(y);
+                mn[2] = mn[2].min(z);
+                mx[0] = mx[0].max(x);
+                mx[1] = mx[1].max(y);
+                mx[2] = mx[2].max(z);
+            }
+        }
+        if mn[0].is_finite() {
+            self.camera.fit_bounds(mn, mx);
+        }
+
+        self.multi_layer_enabled = true;
+        self.layers = vec![
+            crate::layers::VisualLayer {
+                name: format!("焦点: {focus_label}"),
+                enabled: true,
+                selection_expr: "selected".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Licorice,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: false,
+                custom_rgb: [56, 189, 248],
+                atom_scale: 1.0,
+                bond_radius: 0.20,
+                opacity: 1.0,
+            },
+            crate::layers::VisualLayer {
+                name: "周围环境 (15% 透明衬托)".to_string(),
+                enabled: true,
+                selection_expr: "all".to_string(),
+                draw_mode: crate::layers::LayerDrawMode::Wireframe,
+                palette: molnova_render::colors::ColorPalette::StudioCpk,
+                use_custom_color: true,
+                custom_rgb: [148, 163, 184],
+                atom_scale: 0.4,
+                bond_radius: 0.08,
+                opacity: 0.15,
+            },
+        ];
+        self.pending_upload = true;
+    }
+
+    /// 统一处理科学分析工作室发出的 2D↔3D 联动与导出动作
+    pub fn apply_studio_action(&mut self, sa: crate::analysis_studio::StudioAction, zh: bool) {
+        if sa.legacy.request_open_trajectory {
+            self.pending_native_open_trajectory = true;
+        }
+        if sa.legacy.request_open_xvg {
+            self.pending_native_open_xvg = true;
+        }
+        if let Some(atoms) = sa.legacy.focus_dimer_atoms {
+            self.focus_and_isolate_atoms(&atoms);
+        }
+        if let Some((atoms, lbl)) = sa.isolate_with_ghost {
+            self.isolate_with_ghost_context(&atoms, &lbl);
+            self.status_toast = Some(if zh {
+                format!("已聚焦 `{lbl}` ({} 原子) + 15% 透明背景", atoms.len())
+            } else {
+                format!("Focused `{lbl}` ({} atoms) + 15% ghost context", atoms.len())
+            });
+        }
+        if let Some((atoms, lbl)) = sa.isolate_plain {
+            self.focus_and_isolate_atoms(&atoms);
+            self.status_toast = Some(if zh {
+                format!("已孤立聚焦 `{lbl}` ({} 原子)", atoms.len())
+            } else {
+                format!("Isolated `{lbl}` ({} atoms)", atoms.len())
+            });
+        }
+        if sa.legacy.restore_all_visibility {
+            self.multi_layer_enabled = false;
+            self.dispatch(crate::commands::Command::UnhideAll);
+            self.dispatch(crate::commands::Command::FitBounds);
+        }
+        if let Some(frame_idx) = sa.seek_traj_frame
+            && let Some(traj) = &mut self.trajectory
+            && traj.seek(frame_idx).is_ok()
+        {
+            self.timeline_panel.sync_from_cache(traj);
+            self.apply_trajectory_frame();
+        }
+        if let Some(pairs) = sa.map_rmsf_to_3d
+            && !pairs.is_empty()
+        {
+            let mut sorted = pairs.clone();
+            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top_k = (sorted.len() / 4).max(1);
+            let hot_atoms: Vec<usize> = sorted.into_iter().take(top_k).map(|(i, _)| i).collect();
+            self.isolate_with_ghost_context(&hot_atoms, "Top-25% 高柔性原子 (RMSF)");
+        }
+        if let Some(exp) = sa.legacy.export_dimer {
+            self.pending_export_dimer = Some(exp);
+        }
+        if let Some(csv) = sa.legacy.export_csv_content {
+            self.pending_export_csv = Some(csv);
+        }
+        if let Some(svg) = sa.export_svg_content {
+            self.pending_export_svg = Some(svg);
+        }
+        if sa.export_g16_bundle {
+            self.pending_export_g16_bundle = true;
+        }
+        if let Some(msg) = sa.legacy.status_message {
+            self.status_toast = Some(msg);
+        }
+
+        // QC Volume Studio sync
+        if sa.qc.request_open_surface_cube {
+            self.pending_open_surface_cube = true;
+        }
+        if sa.qc.request_open_color_cube {
+            self.pending_open_color_cube = true;
+        }
+        if sa.qc.request_locate_multiwfn {
+            self.pending_locate_multiwfn = true;
+        }
+        if sa.qc.request_open_wfn {
+            self.pending_open_wfn = true;
+        }
+        if let Some(task) = sa.qc.run_multiwfn_task {
+            self.pending_run_multiwfn = Some(task);
+        }
+        if sa.qc.rebuild_volume_mesh {
+            self.pending_volume_rebuild = true;
+        }
+        if sa.qc.clear_volume {
+            self.qc_studio.surface_grid = None;
+            self.qc_studio.color_grid = None;
+            self.qc_studio.surface_cube_path = None;
+            self.qc_studio.color_cube_path = None;
+            self.qc_studio.last_triangle_count = 0;
+            self.analysis_studio.esp_stats = None;
+            self.analysis_studio.rdg_scatter.clear();
+            self.analysis_studio.slice_2d = None;
+            self.pending_volume_rebuild = true;
+        }
+        if sa.qc.apply_vmd_white_paper {
+            self.use_custom_bg = false;
+            self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+            self.camera.projection = molnova_render::camera::ProjectionMode::Orthographic;
+            self.shading_style = molnova_render::renderer::ShadingStyle::StudioPbr;
+            self.outline_strength = 0.0;
+            self.fog_density = 0.0;
+            self.pending_upload = true;
+        }
+        if let Some((lo, hi)) = sa.sync_rdg_color_range {
+            self.qc_studio.color_min_au = lo;
+            self.qc_studio.color_max_au = hi;
+            self.pending_volume_rebuild = true;
+        }
+    }
+
+    /// 切换全局主题并同步 `dark_mode` 标志
+    pub fn set_ui_theme(&mut self, theme: crate::theme::UiThemePreset) {
+        self.ui_theme = theme;
+        self.dark_mode = theme.is_dark();
+    }
+
+    /// 将当前全部渲染与配色参数保存为命名自定义预设并持久化到磁盘
+    pub fn save_current_as_user_preset(&mut self, name: String) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let preset = crate::layers::UserStylePreset {
+            name: trimmed.to_string(),
+            dark_mode: self.dark_mode,
+            use_custom_bg: self.use_custom_bg,
+            custom_bg_rgb: self.custom_bg_rgb,
+            shading_style: self.shading_style,
+            color_palette: self.color_palette,
+            outline_strength: self.outline_strength,
+            fog_density: self.fog_density,
+            specular_strength: self.specular_strength,
+            ambient_ao: self.ambient_ao,
+            key_light_azimuth_deg: self.key_light_azimuth_deg,
+            key_light_elevation_deg: self.key_light_elevation_deg,
+            fov_deg: self.fov_deg,
+            show_unit_cell: self.show_unit_cell,
+            unit_cell_rgb: self.unit_cell_rgb,
+            hide_hydrogens: self.hide_hydrogens,
+            custom_colors: self.custom_colors.clone(),
+            multi_layer_enabled: self.multi_layer_enabled,
+            layers: self.layers.clone(),
+        };
+        if let Some(slot) = self.user_presets.iter_mut().find(|p| p.name == preset.name) {
+            *slot = preset;
+        } else {
+            self.user_presets.push(preset);
+        }
+        match crate::layers::save_user_presets(&self.user_presets) {
+            Ok(()) => {
+                self.status_toast = Some(format!("已保存自定义风格预设: {trimmed}"));
+            }
+            Err(e) => {
+                self.status_toast = Some(format!("保存预设失败: {e}"));
+            }
+        }
+    }
+
+    /// 应用已保存的用户自定义风格预设
+    pub fn apply_user_preset(&mut self, preset: &crate::layers::UserStylePreset) {
+        self.dark_mode = preset.dark_mode;
+        self.use_custom_bg = preset.use_custom_bg;
+        self.custom_bg_rgb = preset.custom_bg_rgb;
+        self.shading_style = preset.shading_style;
+        self.color_palette = preset.color_palette;
+        self.outline_strength = preset.outline_strength;
+        self.fog_density = preset.fog_density;
+        self.specular_strength = preset.specular_strength;
+        self.ambient_ao = preset.ambient_ao;
+        self.key_light_azimuth_deg = preset.key_light_azimuth_deg;
+        self.key_light_elevation_deg = preset.key_light_elevation_deg;
+        self.fov_deg = preset.fov_deg;
+        self.camera.fov_y = self.fov_deg.clamp(15.0, 80.0).to_radians();
+        self.show_unit_cell = preset.show_unit_cell;
+        self.unit_cell_rgb = preset.unit_cell_rgb;
+        self.hide_hydrogens = preset.hide_hydrogens;
+        self.custom_colors = preset.custom_colors.clone();
+        self.multi_layer_enabled = preset.multi_layer_enabled;
+        if !preset.layers.is_empty() {
+            self.layers = preset.layers.clone();
+        }
+        self.pending_upload = true;
+    }
+
+    /// 预设 1：Nature / JACS 论文白底插画（Goodsell 描边 + 马卡龙 + 正交投影 + 球棍）
+    pub fn apply_preset_nature_paper(&mut self) {
+        self.dark_mode = false;
+        self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+        self.shading_style = molnova_render::renderer::ShadingStyle::PublicationToon;
+        self.color_palette = molnova_render::colors::ColorPalette::PastelGoodsell;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::BallStick;
+        self.display_mode = DisplayMode::BallAndStick;
+        self.licorice_mode = false;
+        self.render_panel.radius_scale = 1.05;
+        self.bond_radius = 0.17;
+        self.outline_strength = 0.72;
+        self.specular_strength = 0.25;
+        self.ambient_ao = 0.26;
+        self.fog_density = 0.15;
+        self.camera.projection = molnova_render::camera::ProjectionMode::Orthographic;
+        self.pending_upload = true;
+    }
+
+    /// 预设 2：ChimeraX 柔光甘草棒（丝滑等径棍棒 + 柔和瓷器阴影 + 轻度描边与深度雾）
+    pub fn apply_preset_chimerax_soft(&mut self) {
+        self.dark_mode = true;
+        self.backdrop = crate::theme::BackdropPreset::Obsidian;
+        self.shading_style = molnova_render::renderer::ShadingStyle::SoftClay;
+        self.color_palette = molnova_render::colors::ColorPalette::StudioCpk;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::BallStick;
+        self.display_mode = DisplayMode::BallAndStick;
+        self.licorice_mode = true;
+        self.bond_radius = 0.22;
+        self.outline_strength = 0.30;
+        self.specular_strength = 0.30;
+        self.ambient_ao = 0.28;
+        self.fog_density = 0.25;
+        self.pending_upload = true;
+    }
+
+    /// 预设 3：高光暗夜期刊封面（PyMOL 青绿碳 + 琉璃双高光 + 深空蓝背景 + 深度雾）
+    pub fn apply_preset_glossy_cover(&mut self) {
+        self.dark_mode = true;
+        self.backdrop = crate::theme::BackdropPreset::Midnight;
+        self.shading_style = molnova_render::renderer::ShadingStyle::GlossyMetallic;
+        self.color_palette = molnova_render::colors::ColorPalette::PymolTeal;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::BallStick;
+        self.display_mode = DisplayMode::BallAndStick;
+        self.licorice_mode = false;
+        self.render_panel.radius_scale = 1.0;
+        self.bond_radius = 0.15;
+        self.outline_strength = 0.0;
+        self.specular_strength = 1.15;
+        self.ambient_ao = 0.20;
+        self.fog_density = 0.30;
+        self.camera.projection = molnova_render::camera::ProjectionMode::Perspective;
+        self.pending_upload = true;
+    }
+
+    /// 预设 4：OSC 给受体相分离形态分析（珊瑚橙 Donor vs 电光青 Acceptor + 范德华 + 晶胞框）
+    pub fn apply_preset_osc_morphology(&mut self) {
+        self.dark_mode = true;
+        self.backdrop = crate::theme::BackdropPreset::Obsidian;
+        self.shading_style = molnova_render::renderer::ShadingStyle::SoftClay;
+        self.color_palette = molnova_render::colors::ColorPalette::OscDonorAcceptor;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::Vdw;
+        self.display_mode = DisplayMode::Vdw;
+        self.licorice_mode = false;
+        self.render_panel.radius_scale = 0.95;
+        self.outline_strength = 0.18;
+        self.specular_strength = 0.28;
+        self.ambient_ao = 0.26;
+        self.fog_density = 0.35;
+        self.show_unit_cell = true;
+        self.pending_upload = true;
+    }
+
+    /// 加载内置咖啡因 3D 示例分子（一键体验球棍/范德华/拾取/测量）
+    pub fn load_sample_caffeine(&mut self) {
+        if let Some(job) = self.active_job.take() {
+            job.cancel();
+        }
+        let mol = crate::native_dialog::build_sample_caffeine();
+        if let Some((min_b, max_b)) = mol.bounding_box() {
+            self.camera.fit_bounds(
+                [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32],
+                [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32],
+            );
+        }
+        self.active_scene = Some(Arc::new(mol));
+        self.load_status = LoadStatus::Ready;
+        self.selected_atom = None;
+        self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+        self.soft_deleted_atoms.clear();
+        self.measurement_panel.pending_atoms.clear();
+        self.measurement_panel.records.clear();
+        self.error_dialog = None;
+        self.status_toast = Some(if self.i18n.locale == Locale::ZhCn {
+            "已加载内置示例分子：咖啡因 (C8H10N4O2, 24 原子, 25 化学键)".to_string()
+        } else {
+            "Loaded sample molecule: Caffeine (C8H10N4O2, 24 atoms, 25 bonds)".to_string()
+        });
+        self.pending_upload = true;
     }
 
     /// 计算当前有效可见原子数（总原子数减去隐藏与软删除并集，绝不重排 AtomId）
@@ -247,6 +920,7 @@ impl AppState {
         self.trajectory = None;
         self.secondary_structure = None;
         self.error_dialog = None;
+        self.status_toast = None;
         self.load_status = LoadStatus::Empty;
         self.pending_upload = true;
     }
@@ -320,6 +994,14 @@ impl AppState {
             }
             Command::SetDisplayMode(mode) => {
                 let before = self.display_mode;
+                self.render_panel.representation = match mode {
+                    DisplayMode::BallAndStick => {
+                        molnova_render::renderer::RepresentationMode::BallStick
+                    }
+                    DisplayMode::Vdw => molnova_render::renderer::RepresentationMode::Vdw,
+                    DisplayMode::Wireframe => molnova_render::renderer::RepresentationMode::Line,
+                    DisplayMode::Cartoon => molnova_render::renderer::RepresentationMode::Cartoon,
+                };
                 if before != mode {
                     self.display_mode = mode;
                     self.pending_upload = true;
@@ -330,6 +1012,7 @@ impl AppState {
                         });
                     ("SetDisplayMode", true, format!("{before:?} -> {mode:?}"))
                 } else {
+                    self.pending_upload = true;
                     ("SetDisplayMode", false, format!("already {mode:?}"))
                 }
             }
@@ -678,29 +1361,33 @@ impl AppState {
 
     /// 时间轴动作处理
     pub fn handle_timeline_action(&mut self, action: TimelineAction) {
+        if matches!(action, TimelineAction::None) {
+            return;
+        }
+        let mut frame_changed = false;
         if let Some(traj) = &mut self.trajectory {
             match action {
-                TimelineAction::None => {}
+                TimelineAction::None => return,
                 TimelineAction::Play => traj.play(),
                 TimelineAction::Pause => traj.pause(),
                 TimelineAction::TogglePlay => traj.toggle_play(),
                 TimelineAction::StepForward => {
-                    let _ = traj.step_forward();
+                    frame_changed = traj.step_forward().is_ok();
                 }
                 TimelineAction::StepBackward => {
-                    let _ = traj.step_backward();
+                    frame_changed = traj.step_backward().is_ok();
                 }
                 TimelineAction::FirstFrame => {
-                    let _ = traj.seek(0);
+                    frame_changed = traj.seek(0).is_ok();
                 }
                 TimelineAction::LastFrame => {
                     let total = traj.frame_count();
                     if total > 0 {
-                        let _ = traj.seek(total - 1);
+                        frame_changed = traj.seek(total - 1).is_ok();
                     }
                 }
                 TimelineAction::Seek(idx) => {
-                    let _ = traj.seek(idx);
+                    frame_changed = traj.seek(idx).is_ok();
                 }
                 TimelineAction::SpeedChanged(s) => traj.set_speed(s),
                 TimelineAction::LoopChanged(l) => traj.set_loop(l),
@@ -709,6 +1396,8 @@ impl AppState {
                 }
             }
             self.timeline_panel.sync_from_cache(traj);
+        }
+        if frame_changed {
             self.apply_trajectory_frame();
         }
     }
@@ -815,6 +1504,7 @@ impl AppState {
                     self.load_status = LoadStatus::Ready;
                     self.pending_upload = true;
                     self.error_dialog = None;
+                    self.status_toast = None;
                     true
                 }
                 Err(e) => {

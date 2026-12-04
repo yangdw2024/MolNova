@@ -141,9 +141,24 @@ impl StructureTree {
             return rows;
         }
 
+        // 预先 O(N) 统计每个残基的真实起止 AtomId（彻底修复全部显示 [0..0] 的缺陷）
+        let n_res = mol.residues.len();
+        let mut res_ranges: Vec<(usize, usize, usize)> = vec![(usize::MAX, 0, 0); n_res];
+        for (atom_id, &ri) in mol.atoms.residue_indices.iter().enumerate() {
+            if ri >= 0 && (ri as usize) < n_res {
+                let entry = &mut res_ranges[ri as usize];
+                if atom_id < entry.0 {
+                    entry.0 = atom_id;
+                }
+                if atom_id > entry.1 {
+                    entry.1 = atom_id;
+                }
+                entry.2 += 1;
+            }
+        }
+
         // 按真实 chain_idx 分组全部残基，确保跨链同 resid 显示为严格独立的条目
         let mut chain_groups: BTreeMap<i8, Vec<usize>> = BTreeMap::new();
-        let n_res = mol.residues.len();
         for r_idx in 0..n_res {
             if let Some(res) = mol.residues.get(r_idx as i32) {
                 chain_groups.entry(res.chain_idx).or_default().push(r_idx);
@@ -184,13 +199,15 @@ impl StructureTree {
                 if !query.is_empty() && !res_label.to_ascii_lowercase().contains(&query) {
                     continue;
                 }
+                let (a_start, a_end, a_cnt) = res_ranges[r_idx];
+                let (s, e) = if a_cnt > 0 { (a_start, a_end) } else { (0, 0) };
                 rows.push(TreeRow::Residue {
                     res_idx: r_idx,
                     chain_name: chain_name.clone(),
                     name: res.res_name.clone(),
                     res_seq: res.res_seq,
-                    atom_start: 0,
-                    atom_end: 0,
+                    atom_start: s,
+                    atom_end: e,
                 });
                 if rows.len() >= MAX_VIRTUAL_TREE_ROWS {
                     break 'chains;
@@ -241,11 +258,15 @@ impl StructureTree {
     ) -> Option<usize> {
         let mut clicked_atom = None;
 
-        ui.heading("Structure Tree");
         ui.horizontal(|ui| {
-            ui.label("Filter:");
-            ui.text_edit_singleline(&mut self.search_query);
+            ui.label(egui::RichText::new("筛选:").weak());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .hint_text("残基名 / 链 / 序号...")
+                    .desired_width(ui.available_width()),
+            );
         });
+        ui.add_space(4.0);
 
         let rows = self.build_virtual_rows(mol);
         if let Some(warn) = &self.warning_message {
@@ -268,7 +289,7 @@ impl StructureTree {
                             residue_count,
                         } => {
                             let collapsed = self.collapsed_chains.contains(name);
-                            let icon = if collapsed { "▶" } else { "▼" };
+                            let icon = if collapsed { ">" } else { "v" };
                             if ui
                                 .button(format!("{icon} Chain {name} ({residue_count} res)"))
                                 .clicked()
@@ -285,7 +306,7 @@ impl StructureTree {
                             atom_end,
                         } => {
                             let expanded = self.expanded_residues.contains(res_idx);
-                            let icon = if expanded { "▼" } else { "▶" };
+                            let icon = if expanded { "v" } else { ">" };
                             if ui
                                 .selectable_label(
                                     false,

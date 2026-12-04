@@ -315,7 +315,7 @@ pub fn export_xvg_csv_selected(
     out.push_str(&format!("# SampleCount: {}\n", dataset.x_values.len()));
     out.push_str("# StatisticalMethod: sample_mean_and_unbiased_stddev_ddof1\n");
     out.push_str(&format!("# SourceHash: {}\n", src_hash));
-    out.push_str("# Exporter: MolNova v4.1 Science\n");
+    out.push_str("# Exporter: MolNova v4.2 Science\n");
 
     let valid_indices: Vec<usize> = selected_indices
         .iter()
@@ -368,7 +368,7 @@ pub fn report_csv(
     for (k, v) in parameters {
         out.push_str(&format!("# Param.{}: {}\n", k, v));
     }
-    out.push_str("# Generator: MolNova v4.1 Science\n");
+    out.push_str("# Generator: MolNova v4.2 Science\n");
 
     for (i, h) in headers.iter().enumerate() {
         if i > 0 {
@@ -403,7 +403,7 @@ pub fn export_report_csv(
     for (k, v) in metadata {
         out.push_str(&format!("# {}: {}\n", k, v));
     }
-    out.push_str("# Generator: MolNova v4.1 Science\n");
+    out.push_str("# Generator: MolNova v4.2 Science\n");
 
     for (i, h) in headers.iter().enumerate() {
         if i > 0 {

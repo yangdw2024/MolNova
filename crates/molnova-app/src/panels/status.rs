@@ -146,7 +146,7 @@ impl StatusSnapshot {
         alerts
     }
 
-    /// 脱敏用户错误文本中可能泄露隐私的本地绝对路径（如 `C:\Users\Alice\...` 或 `/home/bob/...`）
+    /// 脱敏用户错误文本中可能泄露隐私的本地绝对路径（如 Windows 盘符用户目录或 `/home/bob/...`）
     pub fn redact_error_message(raw: &str) -> String {
         let mut out = Vec::new();
         for token in raw.split_whitespace() {

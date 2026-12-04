@@ -297,7 +297,16 @@ fn verify_p3_02_cjk_system_font_fallback_and_layout_switch() {
 fn verify_p3_02_long_error_wraps_without_truncating_file_path() {
     use molnova_app::i18n::{Locale, tr, wrap_error_preserving_path};
 
-    let long_path = "E:\\科研数据\\2026_MolNova_超长目录名称_含空格 与 中文\\sub_folder_alpha\\deep_nested_project\\structure_1ABC_final_checked.pdb";
+    let long_path_owned = [
+        "fixtures",
+        "科研数据",
+        "2026_MolNova_超长目录名称_含空格 与 中文",
+        "sub_folder_alpha",
+        "deep_nested_project",
+        "structure_1ABC_final_checked.pdb",
+    ]
+    .join("\\");
+    let long_path = long_path_owned.as_str();
     let msg = tr(
         Locale::ZhCn,
         "error.load_failed",
@@ -2214,7 +2223,7 @@ fn verify_p7_08_ui_matrix_accessibility_shortcuts_font_license_and_disabled_unim
     assert!(!missing_report.bundled_unlicensed_font);
 
     // 3. 长错误消息安全换行且不截断路径字符（错误信息可访问与可复制）
-    let long_err = r"无法读取工程文件：E:\YDW\Research\OrganicSolarCells\Batch_2026\very_long_molecular_trajectory_filename_v4.mproj (CRC mismatch at offset 4096)";
+    let long_err = "无法读取工程文件：/data/Research/OrganicSolarCells/Batch_2026/very_long_molecular_trajectory_filename_v4.mproj (CRC mismatch at offset 4096)";
     let wrapped = wrap_error_preserving_path(long_err, 48);
     assert!(wrapped.len() >= 3);
     let rejoined: String = wrapped.concat();

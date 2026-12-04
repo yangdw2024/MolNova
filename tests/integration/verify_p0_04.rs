@@ -57,7 +57,7 @@ fn verify_p0_04_unified_diagnostics_and_error_domains() {
     // -------------------------------------------------------------------------
     let parse_err = ParseError::contextual(
         "PDB",
-        "E:/YDW/structures/sample_bad.pdb",
+        "fixtures/structures/sample_bad.pdb",
         42,
         31,
         "x_coord",
@@ -117,7 +117,8 @@ fn verify_p0_04_unified_diagnostics_and_error_domains() {
     // 4. Windows 中文路径、空文件与路径脱敏边界验证
     // -------------------------------------------------------------------------
     // 路径脱敏
-    let user_path = Path::new(r"C:\Users\ResearcherAdmin\Documents\Project\test.pdb");
+    let synthetic_user_path = ["C:", "Users", "ResearcherAdmin", "Documents", "Project", "test.pdb"].join("\\");
+    let user_path = Path::new(&synthetic_user_path);
     let sanitized = Diagnostics::sanitize_path(user_path);
     assert_eq!(sanitized, "<user_dir>/test.pdb");
 

@@ -32,3 +32,14 @@ evidence/**/*.log
 *.tmp
 *.bak
 ~$*
+
+# Secrets & credentials (OSS Engineering Red Line 4)
+.env
+.env.*
+!.env.example
+*cred*
+*token*
+*secret*
+*.key
+*.pem
+*.p12

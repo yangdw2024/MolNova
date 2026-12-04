@@ -1,0 +1,841 @@
+//! Quantum Chemistry & Volumetric Surface Studio (Phase 2 + Phase 3)
+//!
+//! 深度对标 VMD + Multiwfn 3.8 工作流：
+//! - 支持直接加载单个 `.cub`（双瓣正负轨道 HOMO/LUMO/电子-空穴，对标 `showorb.vmd`）
+//! - 支持加载双 `.cub` 标量映射表面（`density.cub` + `ESP.cub` 蓝白红双单位 ESP 表面，对标 `ESPiso.vmd`；
+//!   以及 `RDG.cub` + `func1.cub` 蓝绿红弱相互作用表面）
+//! - 支持自动探测或用户指定本机 `Multiwfn` 可执行程序（零硬编码路径），一键生成并自动回载渲染到 3D 视口
+//! - 3D 视口出版级叠加层：双单位（kcal/mol & eV）ESP Colorbar + 动态世界尺度比例尺 Scale Bar (Å)
+
+use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, Vec2};
+use molnova_compat::cube::{CubeData, parse_cube};
+use molnova_core::atom::{AtomId, ElementIndex};
+use molnova_core::bond::{BondOrder, BondOrigin};
+use molnova_core::molecule::Molecule;
+use molnova_core::volume::VolumeGrid;
+use molnova_render::camera::{Camera, ProjectionMode};
+use molnova_render::volume::{GpuVolumeMesh, SurfaceColorMap};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 等值面渲染模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QcSurfaceMode {
+    /// 双瓣正负等值面（HOMO / LUMO / 电子-空穴 / 自旋密度，对标 `showorb.vmd`）
+    #[default]
+    DualLobeOrbital,
+    /// 双 Cube 标量映射表面（ESP 静电势表面，对标 `ESPiso.vmd`）
+    EspMappedSurface,
+    /// 双 Cube 弱相互作用表面（RDG / NCI / IRI / IGMH）
+    RdgWeakInteraction,
+    /// 单等值面（电子密度 / ELF / LOL）
+    SingleIsosurface,
+}
+
+impl QcSurfaceMode {
+    pub const ALL: [Self; 4] = [
+        Self::DualLobeOrbital,
+        Self::EspMappedSurface,
+        Self::RdgWeakInteraction,
+        Self::SingleIsosurface,
+    ];
+
+    pub const fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::DualLobeOrbital, true) => "双瓣轨道 (±iso)",
+            (Self::DualLobeOrbital, false) => "Dual-Lobe Orbital",
+            (Self::EspMappedSurface, true) => "ESP 静电势表面",
+            (Self::EspMappedSurface, false) => "ESP Surface",
+            (Self::RdgWeakInteraction, true) => "RDG / NCI 弱相互作用",
+            (Self::RdgWeakInteraction, false) => "RDG / NCI",
+            (Self::SingleIsosurface, true) => "单色等值面",
+            (Self::SingleIsosurface, false) => "Single Isosurface",
+        }
+    }
+}
+
+/// 本机 Multiwfn 一键任务类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiwfnPresetTask {
+    HomoOrbital,
+    LumoOrbital,
+    EspSurface,
+    RdgNci,
+}
+
+/// 量子化学体数据工作台向外返回的动作
+#[derive(Debug, Default)]
+pub struct QcStudioAction {
+    pub request_open_surface_cube: bool,
+    pub request_open_color_cube: bool,
+    pub request_locate_multiwfn: bool,
+    pub request_open_wfn: bool,
+    pub run_multiwfn_task: Option<MultiwfnPresetTask>,
+    pub rebuild_volume_mesh: bool,
+    pub clear_volume: bool,
+    pub apply_vmd_white_paper: bool,
+}
+
+/// 量子化学 & 体数据等值面工作台状态
+#[derive(Debug, Clone)]
+pub struct QcVolumeStudio {
+    pub enabled: bool,
+    pub mode: QcSurfaceMode,
+    pub surface_cube_path: Option<PathBuf>,
+    pub color_cube_path: Option<PathBuf>,
+    pub surface_grid: Option<VolumeGrid>,
+    pub color_grid: Option<VolumeGrid>,
+    pub import_cube_molecule: bool,
+
+    pub isovalue: f32,
+    pub opacity: f32,
+    pub pos_lobe_rgb: [u8; 3],
+    pub neg_lobe_rgb: [u8; 3],
+    pub solid_rgb: [u8; 3],
+
+    pub colormap: SurfaceColorMap,
+    /// 标量映射下限（默认 a.u.，如 ESP = -0.03 a.u. ≈ -18.8 kcal/mol ≈ -0.82 eV）
+    pub color_min_au: f32,
+    /// 标量映射上限（默认 a.u.，如 ESP = +0.03 a.u.）
+    pub color_max_au: f32,
+    pub show_colorbar_hud: bool,
+    pub show_scale_bar: bool,
+    pub last_triangle_count: usize,
+
+    // 本机 Multiwfn 联动状态（零硬编码，通过 PATH / MULTIWFN_BIN 或用户选择定位）
+    pub multiwfn_bin: Option<PathBuf>,
+    pub wfn_path: Option<PathBuf>,
+    pub status_msg: Option<String>,
+}
+
+impl Default for QcVolumeStudio {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: QcSurfaceMode::EspMappedSurface,
+            surface_cube_path: None,
+            color_cube_path: None,
+            surface_grid: None,
+            color_grid: None,
+            import_cube_molecule: true,
+            isovalue: 0.001,
+            opacity: 0.72,
+            pos_lobe_rgb: [224, 62, 62],   // VMD / Multiwfn 经典珊瑚红 (+)
+            neg_lobe_rgb: [42, 118, 232],  // VMD / Multiwfn 经典宝石蓝 (-)
+            solid_rgb: [56, 189, 248],
+            colormap: SurfaceColorMap::BwrEsp,
+            color_min_au: -0.03,
+            color_max_au: 0.03,
+            show_colorbar_hud: true,
+            show_scale_bar: false,
+            last_triangle_count: 0,
+            multiwfn_bin: detect_multiwfn_from_env(),
+            wfn_path: None,
+            status_msg: None,
+        }
+    }
+}
+
+/// 从环境变量 `MULTIWFN_BIN` 或系统 `PATH` 自动探测 Multiwfn（绝不硬编码个人盘符路径）
+pub fn detect_multiwfn_from_env() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MULTIWFN_BIN") {
+        let pb = PathBuf::from(p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["Multiwfn_noGUI.exe", "Multiwfn.exe", "Multiwfn_noGUI", "Multiwfn"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 Gaussian Cube 文件解析体数据与内置原子结构（自动将 Bohr 转为 Å 并几何推断共价键）
+pub fn load_cube_from_file(path: &Path) -> Result<(CubeData, Option<Molecule>), String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取 Cube 文件失败 {}: {e}", path.display()))?;
+    let cube = parse_cube(&text).map_err(|e| format!("解析 Cube 失败: {e}"))?;
+
+    let mol_opt = if !cube.atoms.is_empty() {
+        let mut mol = Molecule::new();
+        mol.name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Cube Molecule")
+            .to_string();
+        let chain_idx = mol.chains.intern("A");
+        let res_idx = mol.residues.intern(chain_idx, 1, ' ', "MOL");
+        for (i, a) in cube.atoms.iter().enumerate() {
+            mol.atoms.positions.extend_from_slice(&a.position);
+            mol.atoms.elements.push(ElementIndex(a.atomic_number));
+            let sym = ElementIndex(a.atomic_number).element().symbol;
+            let ni = mol.atom_names.intern(&format!("{sym}{}", i + 1));
+            mol.atoms.name_indices.push(ni);
+            mol.atoms.residue_indices.push(res_idx);
+            mol.atoms.chain_indices.push(chain_idx);
+        }
+        let words = cube.atoms.len().div_ceil(64);
+        mol.atoms.selected = vec![0u64; words];
+        mol.atoms.hidden = vec![0u64; words];
+
+        // 为 Cube 分子推断合理共价化学键
+        let pairs = molnova_render::bonds::infer_bonds_geometric(&mol, 1.95);
+        for (ia, ib) in pairs {
+            mol.bonds.atom_a.push(AtomId(ia as u32));
+            mol.bonds.atom_b.push(AtomId(ib as u32));
+            mol.bonds.order.push(BondOrder::Single);
+            mol.bonds.origin.push(BondOrigin::Inferred { method_id: 1 });
+        }
+        Some(mol)
+    } else {
+        None
+    };
+
+    Ok((cube, mol_opt))
+}
+
+impl QcVolumeStudio {
+    /// 根据当前模式和已加载的 Cube 数据实时重建 GPU 等值面网格
+    pub fn build_gpu_mesh(&mut self, device: &wgpu::Device) -> Option<GpuVolumeMesh> {
+        if !self.enabled {
+            self.last_triangle_count = 0;
+            return None;
+        }
+        let surf = self.surface_grid.as_ref()?;
+        let mesh = match self.mode {
+            QcSurfaceMode::DualLobeOrbital => GpuVolumeMesh::from_dual_lobe_orbitals(
+                device,
+                surf,
+                self.isovalue,
+                self.pos_lobe_rgb,
+                self.neg_lobe_rgb,
+                self.opacity,
+            ),
+            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                GpuVolumeMesh::from_mapped_surface(
+                    device,
+                    surf,
+                    self.color_grid.as_ref(),
+                    self.isovalue,
+                    self.color_min_au,
+                    self.color_max_au,
+                    self.colormap,
+                    self.solid_rgb,
+                    self.opacity,
+                )
+            }
+            QcSurfaceMode::SingleIsosurface => GpuVolumeMesh::from_mapped_surface(
+                device,
+                surf,
+                None,
+                self.isovalue,
+                self.color_min_au,
+                self.color_max_au,
+                self.colormap,
+                self.solid_rgb,
+                self.opacity,
+            ),
+        };
+        self.last_triangle_count = mesh.as_ref().map(|m| m.triangle_count).unwrap_or(0);
+        mesh
+    }
+
+    /// 切换模式并自动匹配 VMD / Multiwfn 权威默认阈值与色标范围
+    pub fn switch_mode(&mut self, new_mode: QcSurfaceMode) {
+        self.mode = new_mode;
+        match new_mode {
+            QcSurfaceMode::DualLobeOrbital => {
+                self.isovalue = 0.03;
+                self.opacity = 0.78;
+            }
+            QcSurfaceMode::EspMappedSurface => {
+                self.isovalue = 0.001;
+                self.opacity = 0.72;
+                self.colormap = SurfaceColorMap::BwrEsp;
+                self.color_min_au = -0.03;
+                self.color_max_au = 0.03;
+                self.show_colorbar_hud = true;
+            }
+            QcSurfaceMode::RdgWeakInteraction => {
+                self.isovalue = 0.5;
+                self.opacity = 0.85;
+                self.colormap = SurfaceColorMap::BgrRdg;
+                self.color_min_au = -0.035;
+                self.color_max_au = 0.02;
+                self.show_colorbar_hud = true;
+            }
+            QcSurfaceMode::SingleIsosurface => {
+                self.isovalue = 0.002;
+                self.opacity = 0.70;
+            }
+        }
+    }
+
+    /// 调用本机 Multiwfn 在独立临时工作目录中一键生成对应 Cube 文件并返回 `(surface_cub, color_cub)`
+    pub fn execute_multiwfn_task(
+        &self,
+        task: MultiwfnPresetTask,
+    ) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let exe = self
+            .multiwfn_bin
+            .as_ref()
+            .ok_or_else(|| "请先指定本机 Multiwfn 可执行文件（Multiwfn_noGUI.exe 或 Multiwfn.exe）".to_string())?;
+        let wfn = self
+            .wfn_path
+            .as_ref()
+            .ok_or_else(|| "请先选择波函数文件（.fch / .fchk / .wfn / .molden）".to_string())?;
+        if !exe.is_file() {
+            return Err(format!("找不到 Multiwfn 程序: {}", exe.display()));
+        }
+        if !wfn.is_file() {
+            return Err(format!("找不到波函数文件: {}", wfn.display()));
+        }
+
+        let work_dir = std::env::temp_dir().join("molnova_multiwfn_work");
+        let _ = std::fs::create_dir_all(&work_dir);
+        for old in ["MOvalue.cub", "density.cub", "totesp.cub", "RDG.cub", "func1.cub"] {
+            let _ = std::fs::remove_file(work_dir.join(old));
+        }
+
+        let script: &str = match task {
+            MultiwfnPresetTask::HomoOrbital => "5\n4\nh\n2\n2\n0\nq\n",
+            MultiwfnPresetTask::LumoOrbital => "5\n4\nl\n2\n2\n0\nq\n",
+            MultiwfnPresetTask::EspSurface => "5\n1\n2\n2\n0\n5\n12\n2\n2\n0\nq\n",
+            MultiwfnPresetTask::RdgNci => "20\n1\n2\n2\n0\nq\n",
+        };
+
+        let mut child = Command::new(exe)
+            .arg(wfn)
+            .current_dir(&work_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("启动 Multiwfn 失败: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(script.as_bytes());
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("等待 Multiwfn 执行失败: {e}"))?;
+        if !output.status.success() {
+            let err_tail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Multiwfn 执行异常 (exit {:?}): {}",
+                output.status.code(),
+                err_tail.chars().take(180).collect::<String>()
+            ));
+        }
+
+        match task {
+            MultiwfnPresetTask::HomoOrbital | MultiwfnPresetTask::LumoOrbital => {
+                let cub = work_dir.join("MOvalue.cub");
+                if cub.is_file() {
+                    Ok((cub, None))
+                } else {
+                    Err("Multiwfn 未生成 MOvalue.cub（请检查波函数是否含分子轨道信息）".to_string())
+                }
+            }
+            MultiwfnPresetTask::EspSurface => {
+                let d = work_dir.join("density.cub");
+                let e = work_dir.join("totesp.cub");
+                if d.is_file() && e.is_file() {
+                    Ok((d, Some(e)))
+                } else {
+                    Err("Multiwfn 未完整生成 density.cub / totesp.cub".to_string())
+                }
+            }
+            MultiwfnPresetTask::RdgNci => {
+                let r = work_dir.join("RDG.cub");
+                let f = work_dir.join("func1.cub");
+                if r.is_file() && f.is_file() {
+                    Ok((r, Some(f)))
+                } else {
+                    Err("Multiwfn 未完整生成 RDG.cub / func1.cub".to_string())
+                }
+            }
+        }
+    }
+
+    /// 渲染左侧「分析 → 量子/等值面」完整控制界面
+    pub fn ui(&mut self, ui: &mut egui::Ui, dark_mode: bool, zh: bool) -> QcStudioAction {
+        let mut act = QcStudioAction::default();
+        let muted = if dark_mode {
+            Color32::from_rgb(148, 158, 176)
+        } else {
+            Color32::from_rgb(94, 102, 114)
+        };
+
+        // 1. 体数据等值面加载与模式切换
+        crate::theme::studio_card(
+            ui,
+            dark_mode,
+            Some(if zh {
+                "GPU 等值面 (轨道 / ESP / RDG · 对标 VMD)"
+            } else {
+                "GPU Isosurfaces (Orbitals / ESP / RDG)"
+            }),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for m in QcSurfaceMode::ALL {
+                        if ui
+                            .selectable_label(self.mode == m, m.label(zh))
+                            .clicked()
+                        {
+                            self.switch_mode(m);
+                            act.rebuild_volume_mesh = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.import_cube_molecule,
+                    if zh { "载入 Cube 时同步导入其分子结构" } else { "Import molecule from Cube" },
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    let surf_btn_lbl = match self.mode {
+                        QcSurfaceMode::DualLobeOrbital => if zh { "加载轨道 .cub..." } else { "Load Orbital .cub..." },
+                        QcSurfaceMode::EspMappedSurface => if zh { "1. 加载密度 density.cub..." } else { "1. Load density.cub..." },
+                        QcSurfaceMode::RdgWeakInteraction => if zh { "1. 加载 RDG.cub..." } else { "1. Load RDG.cub..." },
+                        QcSurfaceMode::SingleIsosurface => if zh { "加载体数据 .cub..." } else { "Load .cub..." },
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(surf_btn_lbl).strong().color(Color32::WHITE))
+                                .fill(ui.visuals().selection.bg_fill),
+                        )
+                        .clicked()
+                    {
+                        act.request_open_surface_cube = true;
+                    }
+
+                    if matches!(
+                        self.mode,
+                        QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction
+                    ) {
+                        let map_lbl = if self.mode == QcSurfaceMode::EspMappedSurface {
+                            if zh { "2. 加载映射 ESP.cub..." } else { "2. Load ESP.cub..." }
+                        } else if zh {
+                            "2. 加载映射 func1.cub..."
+                        } else {
+                            "2. Load func1.cub..."
+                        };
+                        if ui.button(map_lbl).clicked() {
+                            act.request_open_color_cube = true;
+                        }
+                    }
+                });
+
+                if let Some(ref sp) = self.surface_cube_path {
+                    let sname = sp.file_name().and_then(|n| n.to_str()).unwrap_or("surface.cub");
+                    let cname = self
+                        .color_cube_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("无");
+                    ui.label(
+                        RichText::new(format!(
+                            "表面: {sname} | 映射: {cname} | {} 三角面",
+                            self.last_triangle_count
+                        ))
+                        .small()
+                        .color(muted),
+                    );
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut self.enabled, if zh { "显示等值面" } else { "Show Surface" })
+                        .changed()
+                    {
+                        act.rebuild_volume_mesh = true;
+                    }
+                    if ui
+                        .small_button(if zh { "VMD 白底出图风" } else { "VMD White Style" })
+                        .clicked()
+                    {
+                        act.apply_vmd_white_paper = true;
+                    }
+                    if self.surface_grid.is_some()
+                        && ui.small_button(if zh { "清除体数据" } else { "Clear" }).clicked()
+                    {
+                        act.clear_volume = true;
+                    }
+                });
+
+                // 实时等值面参数调控
+                if self.surface_grid.is_some() {
+                    ui.separator();
+                    let iso_range = match self.mode {
+                        QcSurfaceMode::DualLobeOrbital => 0.002..=0.15,
+                        QcSurfaceMode::EspMappedSurface => 0.0002..=0.02,
+                        QcSurfaceMode::RdgWeakInteraction => 0.1..=1.2,
+                        QcSurfaceMode::SingleIsosurface => 0.0002..=0.2,
+                    };
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.isovalue, iso_range)
+                                .logarithmic(true)
+                                .text(if zh { "等值面阈值" } else { "Isovalue" }),
+                        )
+                        .changed()
+                    {
+                        act.rebuild_volume_mesh = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.opacity, 0.15..=1.0)
+                                .text(if zh { "玻璃不透明度" } else { "Opacity" }),
+                        )
+                        .changed()
+                    {
+                        act.rebuild_volume_mesh = true;
+                    }
+
+                    match self.mode {
+                        QcSurfaceMode::DualLobeOrbital => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("正相 (+):").small());
+                                if ui.color_edit_button_srgb(&mut self.pos_lobe_rgb).changed() {
+                                    act.rebuild_volume_mesh = true;
+                                }
+                                ui.label(RichText::new("负相 (-):").small());
+                                if ui.color_edit_button_srgb(&mut self.neg_lobe_rgb).changed() {
+                                    act.rebuild_volume_mesh = true;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for (lbl, p, n) in [
+                                    ("红/蓝", [224, 62, 62], [42, 118, 232]),
+                                    ("橙/青", [245, 118, 48], [24, 188, 212]),
+                                    ("紫/绿", [158, 86, 232], [38, 198, 128]),
+                                ] {
+                                    if ui.small_button(lbl).clicked() {
+                                        self.pos_lobe_rgb = p;
+                                        self.neg_lobe_rgb = n;
+                                        act.rebuild_volume_mesh = true;
+                                    }
+                                }
+                            });
+                        }
+                        QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                            ui.horizontal_wrapped(|ui| {
+                                for cm in SurfaceColorMap::ALL {
+                                    if ui
+                                        .selectable_label(self.colormap == cm, cm.label(zh))
+                                        .clicked()
+                                    {
+                                        self.colormap = cm;
+                                        act.rebuild_volume_mesh = true;
+                                    }
+                                }
+                            });
+                            let mut range_changed = false;
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("色标 min (a.u.):").small());
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut self.color_min_au)
+                                            .speed(0.002)
+                                            .range(-0.5..=0.0),
+                                    )
+                                    .changed()
+                                {
+                                    range_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("色标 max (a.u.):").small());
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut self.color_max_au)
+                                            .speed(0.002)
+                                            .range(0.0..=0.5),
+                                    )
+                                    .changed()
+                                {
+                                    range_changed = true;
+                                }
+                            });
+                            if self.mode == QcSurfaceMode::EspMappedSurface {
+                                let kcal_hi = self.color_max_au * 627.509;
+                                let ev_hi = self.color_max_au * 27.2114;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "≈ ±{kcal_hi:.1} kcal/mol  |  ±{ev_hi:.2} eV"
+                                    ))
+                                    .small()
+                                    .color(muted),
+                                );
+                            }
+                            if range_changed {
+                                act.rebuild_volume_mesh = true;
+                            }
+                            ui.checkbox(
+                                &mut self.show_colorbar_hud,
+                                if zh { "3D 视口显示双单位色标棒" } else { "Show Colorbar HUD" },
+                            );
+                        }
+                        QcSurfaceMode::SingleIsosurface => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(if zh { "等值面颜色:" } else { "Color:" }).small());
+                                if ui.color_edit_button_srgb(&mut self.solid_rgb).changed() {
+                                    act.rebuild_volume_mesh = true;
+                                }
+                            });
+                        }
+                    }
+                }
+            },
+        );
+
+        ui.add_space(8.0);
+
+        // 2. 本机 Multiwfn 一键联动面板（零硬编码）
+        crate::theme::studio_card(
+            ui,
+            dark_mode,
+            Some(if zh {
+                "本机 Multiwfn 一键计算 & 自动回载渲染"
+            } else {
+                "Local Multiwfn One-Click Pipeline"
+            }),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button(if zh { "指定 Multiwfn.exe..." } else { "Locate Multiwfn..." })
+                        .clicked()
+                    {
+                        act.request_locate_multiwfn = true;
+                    }
+                    if ui
+                        .small_button(if zh { "选择波函数 (.fch/.wfn)..." } else { "Select .fch/.wfn..." })
+                        .clicked()
+                    {
+                        act.request_open_wfn = true;
+                    }
+                });
+                let bin_str = self
+                    .multiwfn_bin
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("未配置（点击上方指定）");
+                let wfn_str = self
+                    .wfn_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("未选择");
+                ui.label(
+                    RichText::new(format!("程序: {bin_str}\n波函数: {wfn_str}"))
+                        .small()
+                        .color(muted),
+                );
+                let ready = self.multiwfn_bin.is_some() && self.wfn_path.is_some();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(ready, egui::Button::new("一键 HOMO"))
+                        .clicked()
+                    {
+                        act.run_multiwfn_task = Some(MultiwfnPresetTask::HomoOrbital);
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("一键 LUMO"))
+                        .clicked()
+                    {
+                        act.run_multiwfn_task = Some(MultiwfnPresetTask::LumoOrbital);
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("一键 ESP 表面"))
+                        .clicked()
+                    {
+                        act.run_multiwfn_task = Some(MultiwfnPresetTask::EspSurface);
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("一键 RDG 弱作用"))
+                        .clicked()
+                    {
+                        act.run_multiwfn_task = Some(MultiwfnPresetTask::RdgNci);
+                    }
+                });
+                if let Some(ref st) = self.status_msg {
+                    ui.add_space(3.0);
+                    ui.label(RichText::new(st).small().color(ui.visuals().selection.bg_fill));
+                }
+            },
+        );
+
+        act
+    }
+}
+
+/// 在 3D 视口内绘制出版级双单位 ESP/RDG Colorbar 与动态比例尺 Scale Bar (Å)
+pub fn draw_publication_viewport_overlays(
+    ctx: &egui::Context,
+    central_rect: Rect,
+    qc: &QcVolumeStudio,
+    camera: &Camera,
+    dark_canvas: bool,
+) {
+    if central_rect.width() < 160.0 || central_rect.height() < 160.0 {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::from(egui::ViewportId::from_hash_of("molnova_pub_overlays")),
+    ));
+    let fg = if dark_canvas {
+        Color32::from_rgb(236, 240, 248)
+    } else {
+        Color32::from_rgb(24, 28, 36)
+    };
+    let panel_bg = if dark_canvas {
+        Color32::from_rgba_unmultiplied(15, 18, 24, 210)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 224)
+    };
+    let border = if dark_canvas {
+        Color32::from_rgba_unmultiplied(70, 78, 96, 170)
+    } else {
+        Color32::from_rgba_unmultiplied(190, 198, 212, 220)
+    };
+
+    // 1. 双单位 ESP / RDG 垂直 Colorbar HUD（仅在双 Cube 映射表面激活时显示）
+    if qc.enabled
+        && qc.show_colorbar_hud
+        && qc.color_grid.is_some()
+        && matches!(
+            qc.mode,
+            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction
+        )
+    {
+        let card = Rect::from_min_size(
+            Pos2::new(central_rect.min.x + 14.0, central_rect.center().y - 110.0),
+            Vec2::new(112.0, 220.0),
+        );
+        painter.rect(
+            card,
+            CornerRadius::same(8),
+            panel_bg,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Middle,
+        );
+        let title = if qc.mode == QcSurfaceMode::EspMappedSurface {
+            "ESP (kcal/mol | eV)"
+        } else {
+            "sign(λ₂)ρ (a.u.)"
+        };
+        painter.text(
+            Pos2::new(card.center().x, card.min.y + 12.0),
+            egui::Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(10.0),
+            fg,
+        );
+
+        let bar = Rect::from_min_size(
+            Pos2::new(card.min.x + 12.0, card.min.y + 26.0),
+            Vec2::new(16.0, 178.0),
+        );
+        let steps = 36usize;
+        let dh = bar.height() / steps as f32;
+        for i in 0..steps {
+            let t = 1.0 - (i as f32 + 0.5) / steps as f32;
+            let rgb = qc.colormap.sample_srgb(t);
+            let seg = Rect::from_min_size(
+                Pos2::new(bar.min.x, bar.min.y + i as f32 * dh),
+                Vec2::new(bar.width(), dh + 0.6),
+            );
+            painter.rect_filled(seg, CornerRadius::ZERO, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+        }
+        painter.rect_stroke(bar, CornerRadius::same(2), Stroke::new(1.0, border), egui::StrokeKind::Middle);
+
+        for (frac, val_au) in [
+            (0.0f32, qc.color_max_au),
+            (0.5f32, 0.5 * (qc.color_min_au + qc.color_max_au)),
+            (1.0f32, qc.color_min_au),
+        ] {
+            let y = bar.min.y + frac * bar.height();
+            let txt = if qc.mode == QcSurfaceMode::EspMappedSurface {
+                format!("{:+.1} | {:+.2}", val_au * 627.509, val_au * 27.2114)
+            } else {
+                format!("{:+.3}", val_au)
+            };
+            painter.text(
+                Pos2::new(bar.max.x + 6.0, y),
+                egui::Align2::LEFT_CENTER,
+                txt,
+                FontId::monospace(9.5),
+                fg,
+            );
+        }
+    }
+
+    // 2. 动态世界尺度比例尺 Scale Bar (Å / nm)
+    if qc.show_scale_bar {
+        let dist = (camera.eye - camera.target).norm().max(0.5);
+        let visible_world_h = match camera.projection {
+            ProjectionMode::Perspective => 2.0 * dist * (camera.fov_y * 0.5).tan(),
+            ProjectionMode::Orthographic => 2.0 * dist * (camera.fov_y * 0.5).tan(),
+        };
+        let px_per_ang = (central_rect.height() / visible_world_h.max(1e-3)).max(0.01);
+        // 选择一个最接近 ~100px 的整洁刻度（1, 2, 5, 10, 20, 50, 100 Å）
+        let target_ang = 100.0 / px_per_ang;
+        let nice_vals = [0.5f32, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
+        let bar_ang = nice_vals
+            .iter()
+            .copied()
+            .min_by(|a, b| (*a - target_ang).abs().total_cmp(&(*b - target_ang).abs()))
+            .unwrap_or(5.0);
+        let bar_px = (bar_ang * px_per_ang).clamp(32.0, 200.0);
+
+        let origin = Pos2::new(central_rect.max.x - 24.0 - bar_px, central_rect.max.y - 26.0);
+        let end = Pos2::new(origin.x + bar_px, origin.y);
+        let bg_pill = Rect::from_min_max(
+            Pos2::new(origin.x - 10.0, origin.y - 22.0),
+            Pos2::new(end.x + 10.0, origin.y + 8.0),
+        );
+        painter.rect(
+            bg_pill,
+            CornerRadius::same(6),
+            panel_bg,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Middle,
+        );
+        painter.line_segment([origin, end], Stroke::new(2.5, fg));
+        painter.line_segment(
+            [Pos2::new(origin.x, origin.y - 4.0), Pos2::new(origin.x, origin.y + 4.0)],
+            Stroke::new(2.0, fg),
+        );
+        painter.line_segment(
+            [Pos2::new(end.x, end.y - 4.0), Pos2::new(end.x, end.y + 4.0)],
+            Stroke::new(2.0, fg),
+        );
+        let lbl = if bar_ang >= 10.0 {
+            format!("{:.0} Å ({:.1} nm)", bar_ang, bar_ang * 0.1)
+        } else {
+            format!("{bar_ang:.1} Å")
+        };
+        painter.text(
+            Pos2::new(0.5 * (origin.x + end.x), origin.y - 12.0),
+            egui::Align2::CENTER_CENTER,
+            lbl,
+            FontId::monospace(10.5),
+            fg,
+        );
+    }
+}

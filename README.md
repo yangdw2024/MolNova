@@ -1,108 +1,59 @@
 # MolNova
 
-**High-performance native Rust (`wgpu` + `egui` + WGSL) molecular, trajectory, and volumetric desktop visualizer.**
+![MolNova Demo](docs/assets/molnova_demo.gif)
 
-[![CI](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml/badge.svg)](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/yangdw2024/MolNova)](https://github.com/yangdw2024/MolNova/releases)
-[![PyPI](https://img.shields.io/pypi/v/molnova)](https://pypi.org/project/molnova/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+**MolNova** is a pure native Rust (`wgpu` + `egui` + `winit`) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer with zero Python, Conda, or Electron runtime dependencies.
 
-> **Role in the Computational Chemistry Ecosystem:** MolNova is the **pure native GPU molecular & volumetric visualization core** (zero Python/Conda/Electron runtime required). It complements — rather than replaces — [MolForge](https://github.com/yangdw2024/MolForge) (2D/3D structure preparation & QC orchestration workbench), [WaveCraft](https://github.com/yangdw2024/WaveCraft) (Multiwfn wavefunction analysis workbench), [CalChem](https://github.com/yangdw2024/CalChem) (native Rust/CUDA quantum chemistry solver), and [GROMACS-GUI](https://github.com/yangdw2024/GROMACS-GUI) (MD workflow suite).
+It serves as the high-performance native rendering and large-trajectory visualization core alongside complementary computational chemistry tools (`MolForge` for AI-assisted structure prep, `CalChem` for QC calculation, `WaveCraft` for Multiwfn wavefunction workflows, and `GROMACS-GUI` for MD execution).
 
-![MolNova Native wgpu + egui Dark UI](evidence/ui/1920x1080_dpi100_en_dark.png)
+## Highlights
 
----
+- **Publication-Grade GPU Visualization**:
+  - Ray-cast sphere & cylinder impostors with 360° gimbal-lock-free quaternion trackball navigation, exact 3D axis rotation HUD, dynamic near/far clipping, and Perspective / Orthographic projection.
+  - **VMD-Style Multi-Layer Representations & Per-Layer Opacity**: stack independent selection layers (`all`, `not element H`, `element F Cl`, `resname DON`, etc.) across Ball & Stick, Licorice, Hyperball, Spacefill VdW, Wireframe, Points, and 3D Unit Cell Box overlays, with O(N) 3D spatial-hash bond completion (`< 25 ms` on 321k atoms).
+  - **6 Real-Time GPU Shading Styles & 3-Point Studio Lighting**: ChimeraX/PyMOL Soft Clay, Studio PBR, Publication Goodsell/Toon with analytical ink outlines, Glossy Metallic, Rim Glow, and Flat Technical.
+  - **Full 118-Element Interactive Periodic Table & 5 Global UI Themes / Font Schemes**: customize per-element RGB colors, vdW radii, colormaps, canvas/box colors, and crisp pixel-aligned typography in Light or Dark mode.
+  - **Interactive VMD-Tcl Command Console**: run `.tcl` / `.vmd` scripts (`mol representation`, `mol selection`, `rotate x/y/z by`, `scale by`, `style`, `pbc box`) directly inside the desktop studio.
+- **6-Tab Scientific Analysis Studio (`molnova-science`)**:
+  - **OSC Morphology & Stacking**: Conjugated-core PCA plane normals, Face-on/Edge-on histograms & Herman $S$, O(N) D–A/D–D/A–A dimer scanner with $d_{\pi}$ & lateral slip, 3D voxel domain size & Z-percolation, and batch Gaussian 16 3-SP coupling bundle export.
+  - **MD Trajectory & Structure**: Kabsch RMSD, streaming Welford RMSF, mass-weighted $R_g(t)$, PBC-unwrapped $\text{MSD}(t)$ + Einstein $D$, 1D axial density $\rho(z)$, O(N) RDF $g(r)$ + running $N(r)$, and H-bond / Halogen-bond (`C–X···Y`) / Chalcogen-lock (`S···O/F/N`) detection.
+  - **Volumetric & Wavefunction (Multiwfn-Compatible)**: Gaussian CUBE / OpenDX / CCP4 / XSF isosurfaces, Multiwfn Module-12 ESP surface descriptors ($A_{\text{tot}}, V_{s,\max}, V_{s,\min}, \sigma^2_{\text{tot}}, \nu, \Pi, \text{MPI}$), and interactive 2D RDG scatter brushing.
 
-## Core Capabilities
+## Real Large-System Benchmark (MolNova v4.2 vs VMD 1.9.3)
 
-- **Pure Native GPU Rendering (`wgpu` 30 + WGSL + `egui` 0.37)**: Ray-cast sphere impostors with adaptive `AutoLOD` (15% hysteresis), GPU depth-buffer picking, and bounded-memory `StreamingProxyLOD` for `.mnov` out-of-core datasets.
-- **Broad Format Support** (see [`docs/qa/format_compat_matrix.md`](docs/qa/format_compat_matrix.md)):
-  - **Structures & Topologies**: `PDB` (including Hybrid-36 >99,999 serials), `GRO` (nm→Å + triclinic cells), `PQR`, `PSF`, `XYZ` / Extended XYZ, `MDL MOL/SDF` (V2000/V3000), `Tripos MOL2`, `VASP POSCAR/CONTCAR`.
-  - **MD Trajectories**: `XTC`, `TRR`, `DCD`, `LAMMPS Dump`, `VASP XDATCAR`, concatenated `.gro` with Kabsch RMSD and streaming Welford RMSF.
-  - **Volumetric Scalar Fields**: `Gaussian CUBE`, `OpenDX (APBS)`, `CCP4/MRC`, `DelPhi PHI`, `XCrySDen XSF/AXSF` with Marching Cubes isosurfaces and orthogonal 2D slices.
-- **Fast Selection DSL & Precision Measurements**: 64-bit bitmap parallel filtering (`elem C`, `name CA and resname ALA`, `within 5.0 of resname Y6`), `f64` cold-store distances/angles/dihedrals with optional PBC minimum-image convention.
-- **Organic Solar Cell (OSC) Analysis**: Explicit user-defined donor/acceptor labeling, voxel-based domain size & PBC contact interface proxy (`is_heuristic_proxy = true`), $\pi\text{--}\pi$ stacking / end-group orientation with full parameter provenance, and XVG/CSV export.
-- **Headless CLI Mode**: Scriptable diagnostics and off-screen batch screenshots (`MolNova.exe --open sample.pdb --screenshot scene.png --width 1280 --height 720`).
+Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12**) via `scripts/reproduce_benchmarks.py` (see [docs/qa/science_validation.md](docs/qa/science_validation.md) and [docs/qa/osc_reproducibility.md](docs/qa/osc_reproducibility.md)):
 
----
+| Real Dataset | Atoms | MolNova v4.2 Load | VMD 1.9.3 (`-dispdev text`) | Speedup | MolNova Peak RSS | VMD Peak RSS |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **PM6:FClFCl OPV Blend (PDB, 33.3 MB)** | **321,554** | **1,913.2 ms** | 3,246.9 ms | **1.70×** | **255.3 MB** | 484.6 MB (**-47.3%**) |
+| **FClFCl MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
 
-## Workspace Architecture
+## Quick Start
 
-MolNova is structured as a 7-crate Rust 2024 workspace:
-
-| Crate | Responsibility |
-| :--- | :--- |
-| `crates/molnova-core` | Atom/residue/element models, 64-bit selection bitmaps, `f64` measurements, SHA-256 verification |
-| `crates/molnova-io` | High-speed fixed-column and streaming parsers (PDB Hybrid-36, GRO, `.mnov` out-of-core format) |
-| `crates/molnova-compat` | Extended format parsers (`MOL/SDF`, `MOL2`, `PQR`, `PSF`, `POSCAR`, `TRR`, `DCD`, `LAMMPS`, `MRC`, `PHI`, `XSF`) |
-| `crates/molnova-science` | MD trajectory random-access indexing (`XTC`/`.gro`), Kabsch RMSD/RMSF, secondary structure, OSC phase & stacking analysis |
-| `crates/molnova-render` | `wgpu` + WGSL pipelines, ray-cast impostors, `AutoLOD`, `StreamingProxyLOD`, volumetric Marching Cubes & 2D slices |
-| `crates/molnova-app` | Desktop application shell (`egui` + `winit`), bilingual UI (`en-US` / `zh-CN`), headless CLI entry point (`molnova`) |
-| `crates/molnova-bench` | Off-screen GPU benchmark runner (`mnbench`) producing raw CSV/JSON performance ledgers |
-
----
-
-## Installation & Quick Start
-
-### 1. Prebuilt Windows x64 Binary (Recommended)
-
-Download `MolNova-portable.zip` or the Windows installer from [GitHub Releases](https://github.com/yangdw2024/MolNova/releases) and verify `SHA256SUMS.txt`.
-
-> **Note:** Release binaries are currently **unsigned** Windows x64 (`x86_64-pc-windows-msvc`) builds. Always verify the SHA-256 checksum before launching.
-
-### 2. CLI Launcher Wrappers (PyPI / npm)
+### Build from Source
 
 ```bash
-# Python wrapper (downloads & verifies the matching GitHub Release binary)
-pip install molnova
-molnova --help
-
-# npm wrapper
-npx molnova --help
+cargo build --release -p molnova-app --bin molnova
+cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib
 ```
 
-### 3. Build & Test from Source
-
-Requires Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.99.1`):
+### Headless CLI & JSON IPC (`MolForge` / `WaveCraft` / `GROMACS-GUI`)
 
 ```bash
-# Run core/IO/science/format unit tests (no discrete GPU required)
-cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib --locked
+# Direct CLI: structure + trajectory frame + Gaussian Cube + VMD-Tcl camera script -> offscreen PNG
+molnova --open blend.gro --traj prod.xtc --frame 42 --cube esp.cub --iso 0.02 \
+        --tcl view.tcl --screenshot render.png --scene-json meta.json --width 1920 --height 1080
 
-# Build release binary
-cargo build --release --locked -p molnova-app
+# JSON IPC (file or '-' stdin)
+echo '{"open":"blend.gro","rotate_y_deg":35,"screenshot":"out.png","width":1280,"height":720}' | molnova --ipc-json -
 ```
 
-> **Versioning note:** Workspace Cargo manifests keep `version = "4.0.0"` to preserve the frozen `Cargo.lock` SHA-256 release gate (`tests/e2e/final_delivery.rs`), while the product release line is `v4.2.0` (`[workspace.metadata.molnova].semver = "4.2.0"`).
+## Honest Performance & Method Boundaries
 
----
-
-## Measured Benchmarks & Honest Scope
-
-All figures below come directly from [`docs/qa/final_benchmarks.md`](docs/qa/final_benchmarks.md) (`cargo test -p molnova-bench --lib verify_p7_06`), measured on a single verified Windows 10 x64 testbed (AMD Ryzen 7 9700X, 15.1 GB RAM, NVIDIA GeForce RTX 5060 Ti, Vulkan, 1920×1080):
-
-| Scene | Total Atoms | Active Visible Instances | LOD Policy | p50 (fps) | p95 (fps) | Status |
-| :--- | ---: | ---: | :--- | ---: | ---: | :--- |
-| `320k_all_atom_lattice` | 320,000 | 320,000 | `AutoLOD` (15% hysteresis) | 1297.19 | 1143.90 | PASS |
-| `10M_streaming_proxy` | 10,000,000 | 250,000 | `StreamingProxyLOD` (`<2 GiB` RAM) | 1567.15 | 1454.55 | PASS |
-| `100M_streaming_proxy` | 100,000,000 | 250,000 | `StreamingProxyLOD` (`<2 GiB` RAM) | 1542.97 | 1507.84 | PASS |
-| Win11 / Intel Iris Xe / AMD GPU | 320,000 | — | — | N/A | N/A | `BLOCKED_EXTERNAL` (untested) |
-
-**Important Clarifications:**
-- **10M / 100M atom mode** uses out-of-core `.mnov` streaming with a bounded proxy instance budget (250k visible instances, `< 2 GiB` RAM) rather than drawing 100M full-precision spheres simultaneously; exact measurements read back lossless `f64` coordinates on demand.
-- **Platform verification**: Currently verified on Windows 10 22H2 + NVIDIA Vulkan. Windows 11, Intel/AMD GPUs, macOS, and Linux require independent external machine verification (tracked in [`docs/qa/windows_matrix.md`](docs/qa/windows_matrix.md)).
-
----
-
-## Documentation
-
-- [User Guide (中文用户手册)](docs/release/USER_GUIDE.md)
-- [Format Compatibility Matrix](docs/qa/format_compat_matrix.md)
-- [Science Validation Report](docs/qa/science_validation.md)
-- [Final Benchmarks](docs/qa/final_benchmarks.md)
-- [Changelog](docs/release/CHANGELOG.md)
-- [Third-Party Notices](docs/THIRD_PARTY.md)
+- **Hardware & CI coverage**: Physical Windows 10 + NVIDIA RTX 5060 Ti (DX12/Vulkan) verified; GitHub Actions CI covers `ubuntu-latest` (core/science + Mesa Lavapipe software Vulkan) and `windows-latest` (full workspace + D3D12 WARP). See [docs/qa/windows_matrix.md](docs/qa/windows_matrix.md).
+- **Large-scale LOD disclosure**: Interactive 10M/100M scenes use tiled `.mnov` streaming and proxy LOD (`> 250k` visible instance budget triggers the explicit `PROXY_VIEW` indicator); proxy LOD is **not** full-precision per-atom rendering of 100M spheres simultaneously.
+- **Scientific approximations**: Secondary structure uses PDB headers or an explicit backbone heuristic (`is_dssp = false`); OSC interface contact area is explicitly marked `is_heuristic_proxy = true`. See [docs/qa/science_validation.md](docs/qa/science_validation.md) for tolerances and oracle details.
 
 ## License
 
-Released under the [MIT License](./LICENSE).
+MIT License — see [LICENSE](LICENSE).

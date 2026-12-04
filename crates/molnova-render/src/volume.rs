@@ -632,6 +632,258 @@ pub struct VolumeMeshVertex {
     pub color: [f32; 4],
 }
 
+/// 出版级等值面标量映射色带（对标 Multiwfn / VMD ESP 与 RDG/NCI/IRI）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SurfaceColorMap {
+    /// ESP 经典蓝-白-红（负电势蓝 -> 中性白 -> 正电势红，对标 VMD BWR）
+    #[default]
+    BwrEsp,
+    /// ESP 反向红-白-蓝（部分化学文献习惯：负电势红 -> 中性白 -> 正电势蓝）
+    RwbEsp,
+    /// RDG / NCI / IRI / IGMH 经典蓝-绿-红（强吸引蓝 -> 范德华绿 -> 位阻红）
+    BgrRdg,
+    /// Viridis 感知均匀科学渐变
+    Viridis,
+}
+
+impl SurfaceColorMap {
+    pub const ALL: [Self; 4] = [Self::BwrEsp, Self::RwbEsp, Self::BgrRdg, Self::Viridis];
+
+    pub const fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::BwrEsp, true) => "BWR 蓝-白-红 (VMD ESP)",
+            (Self::BwrEsp, false) => "BWR Blue-White-Red (ESP)",
+            (Self::RwbEsp, true) => "RWB 红-白-蓝 (反向 ESP)",
+            (Self::RwbEsp, false) => "RWB Red-White-Blue",
+            (Self::BgrRdg, true) => "BGR 蓝-绿-红 (RDG/NCI)",
+            (Self::BgrRdg, false) => "BGR Blue-Green-Red (RDG)",
+            (Self::Viridis, true) => "Viridis 科学渐变",
+            (Self::Viridis, false) => "Viridis",
+        }
+    }
+
+    /// 计算归一化标量 `t ∈ [0, 1]` 对应的 sRGB `[u8; 3]`
+    pub fn sample_srgb(self, t: f32) -> [u8; 3] {
+        let t = t.clamp(0.0, 1.0);
+        let interp = |stops: &[[u8; 3]]| -> [u8; 3] {
+            let x = t * (stops.len() - 1) as f32;
+            let i = (x.floor() as usize).min(stops.len() - 2);
+            let f = x - i as f32;
+            let a = stops[i];
+            let b = stops[i + 1];
+            [
+                (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f).round() as u8,
+                (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f).round() as u8,
+                (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f).round() as u8,
+            ]
+        };
+        match self {
+            Self::BwrEsp => interp(&[
+                [18, 62, 214],
+                [88, 148, 245],
+                [248, 250, 252],
+                [244, 118, 102],
+                [210, 24, 34],
+            ]),
+            Self::RwbEsp => interp(&[
+                [210, 24, 34],
+                [244, 118, 102],
+                [248, 250, 252],
+                [88, 148, 245],
+                [18, 62, 214],
+            ]),
+            Self::BgrRdg => interp(&[
+                [12, 68, 232],
+                [26, 178, 224],
+                [38, 208, 88],
+                [242, 206, 36],
+                [226, 36, 36],
+            ]),
+            Self::Viridis => interp(&[
+                [68, 1, 84],
+                [59, 82, 139],
+                [33, 145, 140],
+                [94, 201, 98],
+                [253, 231, 37],
+            ]),
+        }
+    }
+}
+
+/// 在任意世界坐标 `pos`（Å）处对标量场 `grid` 执行三线性插值（支持正交与非正交晶胞基矢）
+pub fn sample_grid_world(grid: &VolumeGrid, pos: [f32; 3]) -> f32 {
+    let dx = pos[0] as f64 - grid.origin[0];
+    let dy = pos[1] as f64 - grid.origin[1];
+    let dz = pos[2] as f64 - grid.origin[2];
+    let m = grid.axis_vectors;
+    // 列向量矩阵 M = [v0, v1, v2]，求解 M * f = d
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[1][0] * (m[0][1] * m[2][2] - m[0][2] * m[2][1])
+        + m[2][0] * (m[0][1] * m[1][2] - m[0][2] * m[1][1]);
+    if det.abs() < 1e-18 {
+        return 0.0;
+    }
+    let inv_det = 1.0 / det;
+    let fx = (dx * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[1][0] * (dy * m[2][2] - dz * m[2][1])
+        + m[2][0] * (dy * m[1][2] - dz * m[1][1]))
+        * inv_det;
+    let fy = (m[0][0] * (dy * m[2][2] - dz * m[2][1])
+        - dx * (m[0][1] * m[2][2] - m[0][2] * m[2][1])
+        + m[2][0] * (m[0][1] * dz - m[0][2] * dy))
+        * inv_det;
+    let fz = (m[0][0] * (m[1][1] * dz - m[1][2] * dy)
+        - m[1][0] * (m[0][1] * dz - m[0][2] * dy)
+        + dx * (m[0][1] * m[1][2] - m[0][2] * m[1][1]))
+        * inv_det;
+    let [nx, ny, nz] = grid.dims;
+    grid.sample_fractional(
+        fx.clamp(0.0, (nx - 1) as f64),
+        fy.clamp(0.0, (ny - 1) as f64),
+        fz.clamp(0.0, (nz - 1) as f64),
+    )
+}
+
+/// 上传到 GPU 的可绘制等值面网格缓冲区（供 `SceneRenderer` 实时半透明渲染）
+pub struct GpuVolumeMesh {
+    pub vertex_buffer: wgpu::Buffer,
+    pub index_buffer: wgpu::Buffer,
+    pub index_count: u32,
+    pub triangle_count: usize,
+}
+
+impl GpuVolumeMesh {
+    fn from_vertices(device: &wgpu::Device, verts: &[VolumeMeshVertex], indices: &[u32]) -> Option<Self> {
+        if verts.is_empty() || indices.is_empty() {
+            return None;
+        }
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("MolNova GPU Volume Vertices"),
+            contents: bytemuck::cast_slice(verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("MolNova GPU Volume Indices"),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Some(Self {
+            vertex_buffer,
+            index_buffer,
+            index_count: indices.len() as u32,
+            triangle_count: indices.len() / 3,
+        })
+    }
+
+    /// 双瓣正负等值面（HOMO / LUMO / 电子-空穴 / 自旋密度，对标 Multiwfn `showorb.vmd`）
+    pub fn from_dual_lobe_orbitals(
+        device: &wgpu::Device,
+        grid: &VolumeGrid,
+        isovalue: f32,
+        pos_srgb: [u8; 3],
+        neg_srgb: [u8; 3],
+        opacity: f32,
+    ) -> Option<Self> {
+        let iso = isovalue.abs().max(1e-5);
+        let alpha = opacity.clamp(0.08, 1.0);
+        let mut pos_lin = crate::colors::srgb_to_linear_rgb(pos_srgb[0], pos_srgb[1], pos_srgb[2]);
+        pos_lin[3] = alpha;
+        let mut neg_lin = crate::colors::srgb_to_linear_rgb(neg_srgb[0], neg_srgb[1], neg_srgb[2]);
+        neg_lin[3] = alpha;
+
+        let mut all_verts = Vec::new();
+        let mut all_indices = Vec::new();
+
+        for (val, col) in [(iso, pos_lin), (-iso, neg_lin)] {
+            let settings = VolumeRenderSettings {
+                isovalue: val,
+                ..Default::default()
+            };
+            let res = extract_isosurface_chunked(
+                grid,
+                &settings,
+                DEFAULT_VOLUME_CHUNK_EDGE,
+                DEFAULT_VOLUME_VRAM_BUDGET_BYTES / 2,
+                None,
+            );
+            for (_, mesh) in res.chunks {
+                let base = all_verts.len() as u32;
+                for (p, n) in mesh.vertices.iter().zip(mesh.normals.iter()) {
+                    // 负值等值面法向量需翻转使外表面朝外
+                    let nn = if val < 0.0 { [-n[0], -n[1], -n[2]] } else { *n };
+                    all_verts.push(VolumeMeshVertex {
+                        position: *p,
+                        normal: nn,
+                        color: col,
+                    });
+                }
+                for idx in mesh.indices {
+                    all_indices.push(base + idx);
+                }
+            }
+        }
+        Self::from_vertices(device, &all_verts, &all_indices)
+    }
+
+    /// 双 Cube 标量映射等值面（对标 `ESPiso.vmd`：表面 `density.cub` + 映射 `ESP.cub`；或 RDG/NCI/IRI：`RDG.cub` + `func1.cub`）
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_mapped_surface(
+        device: &wgpu::Device,
+        surface_grid: &VolumeGrid,
+        color_grid: Option<&VolumeGrid>,
+        isovalue: f32,
+        cmin: f32,
+        cmax: f32,
+        colormap: SurfaceColorMap,
+        solid_srgb: [u8; 3],
+        opacity: f32,
+    ) -> Option<Self> {
+        let alpha = opacity.clamp(0.08, 1.0);
+        let settings = VolumeRenderSettings {
+            isovalue,
+            ..Default::default()
+        };
+        let res = extract_isosurface_chunked(
+            surface_grid,
+            &settings,
+            DEFAULT_VOLUME_CHUNK_EDGE,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            None,
+        );
+        let mut all_verts = Vec::new();
+        let mut all_indices = Vec::new();
+        let span = (cmax - cmin).abs().max(1e-6);
+        let mut solid_lin =
+            crate::colors::srgb_to_linear_rgb(solid_srgb[0], solid_srgb[1], solid_srgb[2]);
+        solid_lin[3] = alpha;
+
+        for (_, mesh) in res.chunks {
+            let base = all_verts.len() as u32;
+            for (p, n) in mesh.vertices.iter().zip(mesh.normals.iter()) {
+                let col = if let Some(cg) = color_grid {
+                    let sv = sample_grid_world(cg, *p);
+                    let t = ((sv - cmin) / span).clamp(0.0, 1.0);
+                    let rgb = colormap.sample_srgb(t);
+                    let mut lin = crate::colors::srgb_to_linear_rgb(rgb[0], rgb[1], rgb[2]);
+                    lin[3] = alpha;
+                    lin
+                } else {
+                    solid_lin
+                };
+                all_verts.push(VolumeMeshVertex {
+                    position: *p,
+                    normal: *n,
+                    color: col,
+                });
+            }
+            for idx in mesh.indices {
+                all_indices.push(base + idx);
+            }
+        }
+        Self::from_vertices(device, &all_verts, &all_indices)
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct VolumeSliceVertex {

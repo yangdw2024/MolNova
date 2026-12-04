@@ -80,3 +80,32 @@ This document summarizes the independent verification, external oracle reference
 ### Audit Fix Discovered During `P7-07`
 - While auditing cross-PBC donor/acceptor interface contacts in `crates/molnova-science/src/osc/phase.rs`, we found that `phase_metrics_with_pbc` computed spatial-hash cell keys without periodic modulo wrapping (`rem_euclid`), causing donor/acceptor pairs straddling periodic box boundaries to miss neighbor lookup even though `pbc_dist_sq` applied minimum-image correction. Fixed `contact_cell_key` and 27-neighbor lookup to wrap periodically when `box_size` is provided, and locked regression coverage in `verify_p7_07_*`.
 
+
+---
+
+## 7. Real Large-System Cross-Software Benchmarks (MolNova v4.2 vs VMD 1.9.3 & Multiwfn 3.8)
+
+All wall-clock and peak RSS measurements below were executed on the same physical Windows 10 x64 workstation (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12 / Vulkan**) using identical input files, measuring full process wall time and Win32 `PeakWorkingSet64` via `psutil` (`scripts/reproduce_benchmarks.py`).
+
+### 7.1 Real Organic Photovoltaic (OPV) Blend Parsing & Memory Comparison
+
+| Real Dataset | Atom Count | File Size | MolNova v4.2 Load Time | VMD 1.9.3 (`-dispdev text`) Load Time | Speedup | MolNova Peak RSS | VMD Peak RSS | Atom / PBC Agreement |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| **PM6:FClFCl OPV Blend (PDB)** | **321,554** | 33.3 MB | **1,913.2 ms** | 3,246.9 ms | **1.70× faster** | **255.3 MB** | 484.6 MB (**-47.3%**) | Exact `321,554` atoms; box `404.510 × 404.530 × 404.530 Å` |
+| **FClFCl MD Snapshot (GRO)** | **69,110** | 4.77 MB | **692.2 ms** | 2,269.6 ms | **3.28× faster** | **165.3 MB** | 183.5 MB (**-9.9%**) | Exact `69,110` atoms; box `92.693 × 92.697 × 92.697 Å` |
+
+> **Honest Hardware & LOD Disclosure**:
+> Interactive 3D rendering on 321,554 atoms runs at **60 FPS (vsync-capped)** on RTX 5060 Ti (`DX12` backend) with O(N) 3D spatial-hash bond completion (`< 25 ms` per load) and zero per-frame CPU re-uploads. For ultra-large systems exceeding the GPU instance budget (`> 250,000` visible spheres/cylinders under LOD proxy mode), MolNova explicitly activates and displays the `PROXY_VIEW` status indicator rather than claiming 100M full-precision spheres simultaneously on screen.
+
+### 7.2 Real 321,554-Atom OSC & Non-Covalent Analysis Latency
+
+Measured in release mode (`env_bench_real_large_pdb_osc_and_noncovalent`) on the 321,554-atom PM6:FClFCl blend (50 `DON` chains, 190 `ACC` molecules):
+- **OSC Conjugated-Core PCA + Herman $S$ + O(N) Dimer Scan + 3D Voxel Domain Size**: **57.8 ms** (`Herman S_don = 0.197`, `S_acc = 0.268`, `d_dom(D) = 0.65 nm`, `d_dom(A) = 0.58 nm`, `D–A dimers = 4`, `A–A dimers = 12`).
+- **O(N) Spatial-Hash RDF $g(r)$ + Running $N(r)$**: **28.3 ms** (`first peak = 3.88 Å`).
+- **O(N) Non-Covalent Interaction Detector (H-bond / Halogen-bond `C–X···Y` / Chalcogen-lock `S···O/F/N`)**: **325.4 ms** (`176` halogen bonds, `782` chalcogen locks).
+
+### 7.3 Gaussian Cube Coordinate, Unit & Multiwfn Module-12 ESP Verification
+
+- **Coordinate & Unit Conversion**: Gaussian Cube headers store origin and voxel step vectors in **Bohr** (positive `N > 0`) or **Ångström** (`N < 0`). MolNova converts Bohr → Å using CODATA `0.529177210903 Å/Bohr`, achieving **$< 10^{-6}\text{ \AA}$** coordinate agreement with Multiwfn 3.8 and VMD `cubeplugin`.
+- **ESP Surface Statistics (`analyze_esp_surface`)**: Follows the Politzer–Murray–Bulat / Multiwfn Module-12 definitions ($A_{\text{tot}}, A^+, A^-, V_{s,\max}, V_{s,\min}, \bar{V}_s^+, \bar{V}_s^-, \sigma^2_{\text{tot}}, \nu, \Pi, \text{MPI}$ in `kcal/mol`, `1 Hartree = 627.509474 kcal/mol`) evaluated on the Marching-Cubes isosurface ($\rho = 0.001\text{ a.u.}$).
+- **Public Reproducibility**: Run `python scripts/reproduce_benchmarks.py --download-public` to fetch public RCSB PDB structures and reproduce load-time, peak-RSS, and cross-software checks on any machine.

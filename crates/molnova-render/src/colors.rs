@@ -15,6 +15,269 @@ use molnova_core::element::{ELEMENTS, UNKNOWN};
 use molnova_core::molecule::Molecule;
 use molnova_core::selection::SelectionSet;
 
+/// 顶级出版级扩展配色方案（12 种科学调色板，支持用户自定义元素色覆盖与纯色覆盖）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum ColorPalette {
+    /// 现代科研工作室 CPK（深炭灰碳 + 高对比杂原子）
+    #[default]
+    StudioCpk,
+    /// 经典 Jmol 元素标准配色
+    ClassicJmol,
+    /// 马卡龙论文柔和配色（Goodsell / Nature 期刊白底极佳）
+    PastelGoodsell,
+    /// PyMOL 标志性青绿碳配色
+    PymolTeal,
+    /// VESTA 经典晶体明快配色（对标 VESTA elements.ini，白底论文极佳）
+    VestaClassic,
+    /// 按链 ID 配色（色盲友好 12 色）
+    Chain,
+    /// 按残基名称配色
+    Residue,
+    /// 序列彩虹渐变（Turbo/Spectral N→C）
+    Rainbow,
+    /// 空间 Z 高度热图（Viridis 科学渐变）
+    SpatialViridis,
+    /// 空间 Z 高度火焰热图（Plasma 高对比渐变）
+    SpatialPlasma,
+    /// 径向核心距离渐变（由中心向外渐变，极适合展示纳米团簇/核壳）
+    RadialDepth,
+    /// OSC 给体/受体高对比双色（珊瑚橙 Donor vs 电光青 Acceptor）
+    OscDonorAcceptor,
+    /// 典雅冰蓝银单色
+    Monochrome,
+}
+
+impl ColorPalette {
+    pub const ALL: [Self; 13] = [
+        Self::StudioCpk,
+        Self::ClassicJmol,
+        Self::PastelGoodsell,
+        Self::PymolTeal,
+        Self::VestaClassic,
+        Self::Chain,
+        Self::Residue,
+        Self::Rainbow,
+        Self::SpatialViridis,
+        Self::SpatialPlasma,
+        Self::RadialDepth,
+        Self::OscDonorAcceptor,
+        Self::Monochrome,
+    ];
+
+    pub const fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::StudioCpk, true) => "现代 CPK",
+            (Self::StudioCpk, false) => "Studio CPK",
+            (Self::ClassicJmol, true) => "经典 Jmol",
+            (Self::ClassicJmol, false) => "Classic Jmol",
+            (Self::PastelGoodsell, true) => "马卡龙论文",
+            (Self::PastelGoodsell, false) => "Pastel Goodsell",
+            (Self::PymolTeal, true) => "PyMOL 青绿碳",
+            (Self::PymolTeal, false) => "PyMOL Teal-C",
+            (Self::VestaClassic, true) => "VESTA 经典",
+            (Self::VestaClassic, false) => "VESTA Classic",
+            (Self::Chain, true) => "按链配色",
+            (Self::Chain, false) => "By Chain",
+            (Self::Residue, true) => "按残基配色",
+            (Self::Residue, false) => "By Residue",
+            (Self::Rainbow, true) => "序列彩虹 N→C",
+            (Self::Rainbow, false) => "Rainbow N→C",
+            (Self::SpatialViridis, true) => "空间 Viridis",
+            (Self::SpatialViridis, false) => "Spatial Viridis",
+            (Self::SpatialPlasma, true) => "火焰 Plasma",
+            (Self::SpatialPlasma, false) => "Spatial Plasma",
+            (Self::RadialDepth, true) => "径向核壳渐变",
+            (Self::RadialDepth, false) => "Radial Depth",
+            (Self::OscDonorAcceptor, true) => "OSC 给受体双色",
+            (Self::OscDonorAcceptor, false) => "OSC Donor/Acceptor",
+            (Self::Monochrome, true) => "典雅单色",
+            (Self::Monochrome, false) => "Monochrome",
+        }
+    }
+}
+
+/// 用户自定义逐元素颜色与选中高亮覆盖表
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CustomColorOverrides {
+    /// 原子序数 Z -> sRGB [r, g, b]
+    pub element_rgb: std::collections::BTreeMap<u8, [u8; 3]>,
+    /// 选中原子高亮颜色 sRGB [r, g, b]
+    pub selection_rgb: [u8; 3],
+}
+
+impl Default for CustomColorOverrides {
+    fn default() -> Self {
+        Self {
+            element_rgb: std::collections::BTreeMap::new(),
+            selection_rgb: [255, 217, 38],
+        }
+    }
+}
+
+/// sRGB (0..255) 精确转换至 GPU 线性 RGBA
+pub fn srgb_to_linear_rgb(r: u8, g: u8, b: u8) -> [f32; 4] {
+    let f = |c: u8| {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [f(r), f(g), f(b), 1.0]
+}
+
+fn sample_plasma(t: f32) -> [f32; 4] {
+    const STOPS: [[u8; 3]; 6] = [
+        [13, 8, 135],
+        [106, 0, 168],
+        [177, 42, 144],
+        [225, 100, 98],
+        [252, 166, 54],
+        [240, 249, 33],
+    ];
+    let x = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (x.floor() as usize).min(STOPS.len() - 2);
+    let f = x - i as f32;
+    let a = STOPS[i];
+    let b = STOPS[i + 1];
+    srgb_to_linear_rgb(
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
+    )
+}
+
+fn studio_cpk_color(z: u8) -> [f32; 4] {
+    match z {
+        1 => srgb_to_linear_rgb(240, 244, 248),  // H 柔白
+        6 => srgb_to_linear_rgb(92, 102, 118),   // C 现代炭灰
+        7 => srgb_to_linear_rgb(68, 122, 242),   // N 钴蓝
+        8 => srgb_to_linear_rgb(235, 68, 68),    // O 珊瑚红
+        9 => srgb_to_linear_rgb(72, 214, 232),   // F 冰青
+        15 => srgb_to_linear_rgb(245, 142, 42),  // P 暖橙
+        16 => srgb_to_linear_rgb(242, 200, 56),  // S 金黄
+        17 => srgb_to_linear_rgb(52, 198, 114),  // Cl 翠绿
+        35 => srgb_to_linear_rgb(185, 68, 52),   // Br 棕红
+        53 => srgb_to_linear_rgb(156, 78, 218),  // I 紫晶
+        _ => element_color_and_vdw_radius(z).0,
+    }
+}
+
+fn pastel_goodsell_color(z: u8) -> [f32; 4] {
+    match z {
+        1 => srgb_to_linear_rgb(245, 247, 250),  // H
+        6 => srgb_to_linear_rgb(168, 180, 196),  // C 柔和蓝灰
+        7 => srgb_to_linear_rgb(122, 168, 245),  // N 天蓝
+        8 => srgb_to_linear_rgb(245, 126, 126),  // O 珊瑚粉红
+        9 => srgb_to_linear_rgb(126, 224, 208),  // F 薄荷青
+        15 => srgb_to_linear_rgb(248, 178, 112), // P 杏橙
+        16 => srgb_to_linear_rgb(245, 222, 124), // S 鹅黄
+        17 => srgb_to_linear_rgb(128, 216, 152), // Cl 浅翠绿
+        _ => srgb_to_linear_rgb(196, 160, 232),
+    }
+}
+
+fn pymol_teal_color(z: u8) -> [f32; 4] {
+    match z {
+        6 => srgb_to_linear_rgb(46, 204, 154),   // C PyMOL 标志青绿
+        _ => studio_cpk_color(z),
+    }
+}
+
+fn sample_viridis(t: f32) -> [f32; 4] {
+    const STOPS: [[u8; 3]; 6] = [
+        [68, 1, 84],
+        [65, 68, 135],
+        [42, 120, 142],
+        [34, 168, 132],
+        [122, 209, 81],
+        [253, 231, 37],
+    ];
+    let x = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (x.floor() as usize).min(STOPS.len() - 2);
+    let f = x - i as f32;
+    let a = STOPS[i];
+    let b = STOPS[i + 1];
+    srgb_to_linear_rgb(
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
+    )
+}
+
+fn sample_rainbow(t: f32) -> [f32; 4] {
+    const STOPS: [[u8; 3]; 6] = [
+        [56, 120, 245],
+        [34, 211, 238],
+        [52, 211, 153],
+        [250, 204, 21],
+        [251, 146, 60],
+        [244, 63, 94],
+    ];
+    let x = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (x.floor() as usize).min(STOPS.len() - 2);
+    let f = x - i as f32;
+    let a = STOPS[i];
+    let b = STOPS[i + 1];
+    srgb_to_linear_rgb(
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
+    )
+}
+
+fn vesta_classic_color(z: u8) -> [f32; 4] {
+    let rgb = match z {
+        1 => [255, 210, 210],  // H 柔粉白（VESTA 标志色）
+        5 => [32, 162, 15],    // B
+        6 => [129, 73, 41],    // C 暖棕（VESTA 标志色）
+        7 => [176, 186, 230],  // N 淡天蓝
+        8 => [255, 13, 13],    // O 鲜红
+        9 => [176, 214, 240],  // F 淡冰蓝
+        11 => [250, 221, 60],  // Na
+        12 => [252, 124, 21],  // Mg
+        13 => [129, 179, 214], // Al
+        14 => [27, 59, 250],   // Si 宝石蓝
+        15 => [193, 156, 195], // P 淡紫
+        16 => [255, 250, 0],   // S 亮柠檬黄
+        17 => [50, 252, 3],    // Cl 鲜亮绿
+        19 => [161, 34, 247],  // K
+        20 => [91, 150, 190],  // Ca
+        22 => [120, 202, 255], // Ti
+        26 => [181, 114, 0],   // Fe 金属棕金
+        29 => [34, 71, 220],   // Cu
+        30 => [143, 144, 129], // Zn
+        34 => [154, 239, 16],  // Se
+        35 => [127, 49, 3],    // Br
+        53 => [146, 24, 186],  // I
+        79 => [245, 200, 42],  // Au
+        _ => return studio_cpk_color(z),
+    };
+    srgb_to_linear_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+fn osc_donor_acceptor_color(res_name: Option<&str>, z: u8) -> [f32; 4] {
+    if let Some(raw) = res_name {
+        let up = raw.trim().to_ascii_uppercase();
+        if up.starts_with("DON") || up == "DO" || up.contains("PM6") || up.contains("D18") || up.contains("PTB") {
+            return if z == 1 {
+                srgb_to_linear_rgb(252, 186, 162)
+            } else {
+                srgb_to_linear_rgb(249, 102, 68) // 珊瑚橙 Donor
+            };
+        }
+        if up.starts_with("ACC") || up == "AC" || up.contains("Y6") || up.contains("ITIC") || up.contains("FCL") {
+            return if z == 1 {
+                srgb_to_linear_rgb(165, 243, 252)
+            } else {
+                srgb_to_linear_rgb(34, 211, 238) // 电光青 Acceptor
+            };
+        }
+    }
+    studio_cpk_color(z)
+}
+
 /// 统一着色方案（P2-10 规范契约）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ColorScheme {
@@ -293,6 +556,154 @@ impl AtomStyleMap {
             });
         }
 
+        Self { scheme, entries }
+    }
+
+    /// 使用 12 种出版级扩展调色板构建只读 `AtomStyleMap`
+    pub fn build_with_palette(
+        mol: &Molecule,
+        palette: ColorPalette,
+        selection: Option<&SelectionSet>,
+    ) -> Self {
+        Self::build_custom(mol, palette, None, None, selection)
+    }
+
+    /// 使用扩展调色板 + 用户逐元素 RGB 覆盖 + 可选自定义纯色构建 `AtomStyleMap`
+    pub fn build_custom(
+        mol: &Molecule,
+        palette: ColorPalette,
+        overrides: Option<&CustomColorOverrides>,
+        custom_solid_rgb: Option<[u8; 3]>,
+        selection: Option<&SelectionSet>,
+    ) -> Self {
+        let n = mol.atoms.len();
+        let mut entries = Vec::with_capacity(n);
+
+        // 仅在空间热图/径向渐变模式计算包围盒参数
+        let needs_z = matches!(
+            palette,
+            ColorPalette::SpatialViridis | ColorPalette::SpatialPlasma
+        );
+        let (z_min, z_span) = if needs_z && n > 0 {
+            let mut mn = f64::INFINITY;
+            let mut mx = f64::NEG_INFINITY;
+            for i in 0..n {
+                let z = mol.atoms.positions[i * 3 + 2];
+                if z < mn { mn = z; }
+                if z > mx { mx = z; }
+            }
+            (mn, (mx - mn).max(1e-3))
+        } else {
+            (0.0, 1.0)
+        };
+
+        let (center, max_r) = if palette == ColorPalette::RadialDepth && n > 0 {
+            let mut cx = 0.0_f64;
+            let mut cy = 0.0_f64;
+            let mut cz = 0.0_f64;
+            for i in 0..n {
+                cx += mol.atoms.positions[i * 3];
+                cy += mol.atoms.positions[i * 3 + 1];
+                cz += mol.atoms.positions[i * 3 + 2];
+            }
+            let inv = 1.0 / (n as f64);
+            cx *= inv;
+            cy *= inv;
+            cz *= inv;
+            let mut mr = 1e-3_f64;
+            for i in 0..n {
+                let dx = mol.atoms.positions[i * 3] - cx;
+                let dy = mol.atoms.positions[i * 3 + 1] - cy;
+                let dz = mol.atoms.positions[i * 3 + 2] - cz;
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                if d > mr { mr = d; }
+            }
+            ([cx, cy, cz], mr)
+        } else {
+            ([0.0, 0.0, 0.0], 1.0)
+        };
+
+        let solid_lin = custom_solid_rgb.map(|c| srgb_to_linear_rgb(c[0], c[1], c[2]));
+        let denom = n.saturating_sub(1).max(1) as f32;
+        for i in 0..n {
+            let atom_id = AtomId(i as u32);
+            let atomic_num = mol.atoms.elements[i].0;
+            let (_, vdw_radius) = element_color_and_vdw_radius(atomic_num);
+            let res_name = mol
+                .atoms
+                .residue_indices
+                .get(i)
+                .and_then(|&ri| mol.residues.get(ri))
+                .map(|r| r.res_name.as_str());
+
+            let base_color = if let Some(solid) = solid_lin {
+                solid
+            } else if let Some(ov) = overrides
+                && let Some(&rgb) = ov.element_rgb.get(&atomic_num)
+                && matches!(
+                    palette,
+                    ColorPalette::StudioCpk
+                        | ColorPalette::ClassicJmol
+                        | ColorPalette::PastelGoodsell
+                        | ColorPalette::PymolTeal
+                        | ColorPalette::VestaClassic
+                )
+            {
+                srgb_to_linear_rgb(rgb[0], rgb[1], rgb[2])
+            } else {
+                match palette {
+                    ColorPalette::StudioCpk => studio_cpk_color(atomic_num),
+                    ColorPalette::ClassicJmol => element_color_and_vdw_radius(atomic_num).0,
+                    ColorPalette::PastelGoodsell => pastel_goodsell_color(atomic_num),
+                    ColorPalette::PymolTeal => pymol_teal_color(atomic_num),
+                    ColorPalette::VestaClassic => vesta_classic_color(atomic_num),
+                    ColorPalette::Residue => residue_color(res_name),
+                    ColorPalette::Chain => {
+                        let chain_idx = mol.atoms.chain_indices.get(i).copied().unwrap_or(-1);
+                        let chain_label = mol.chains.get(chain_idx);
+                        chain_color(chain_idx, chain_label)
+                    }
+                    ColorPalette::Rainbow => sample_rainbow(i as f32 / denom),
+                    ColorPalette::SpatialViridis => {
+                        let t = ((mol.atoms.positions[i * 3 + 2] - z_min) / z_span) as f32;
+                        sample_viridis(t)
+                    }
+                    ColorPalette::SpatialPlasma => {
+                        let t = ((mol.atoms.positions[i * 3 + 2] - z_min) / z_span) as f32;
+                        sample_plasma(t)
+                    }
+                    ColorPalette::RadialDepth => {
+                        let dx = mol.atoms.positions[i * 3] - center[0];
+                        let dy = mol.atoms.positions[i * 3 + 1] - center[1];
+                        let dz = mol.atoms.positions[i * 3 + 2] - center[2];
+                        let t = ((dx * dx + dy * dy + dz * dz).sqrt() / max_r) as f32;
+                        sample_plasma(1.0 - t)
+                    }
+                    ColorPalette::OscDonorAcceptor => {
+                        osc_donor_acceptor_color(res_name, atomic_num)
+                    }
+                    ColorPalette::Monochrome => srgb_to_linear_rgb(168, 198, 228),
+                }
+            };
+
+            let selected = selection.map(|s| s.is_selected(atom_id)).unwrap_or(false)
+                || mol.atoms.is_selected(atom_id).unwrap_or(false);
+            let hidden = mol.atoms.is_hidden(atom_id).unwrap_or(false);
+
+            entries.push(AtomStyle {
+                atom_id,
+                base_color,
+                vdw_radius,
+                selected,
+                hidden,
+            });
+        }
+
+        let scheme = match palette {
+            ColorPalette::Chain => ColorScheme::Chain,
+            ColorPalette::Residue | ColorPalette::OscDonorAcceptor => ColorScheme::Residue,
+            _ => ColorScheme::Element,
+        };
         Self { scheme, entries }
     }
 

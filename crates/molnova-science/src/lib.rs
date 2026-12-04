@@ -8,6 +8,7 @@
 //! - `osc`: 有机太阳能电池 (OSC) 给受体相域、端基堆叠与 π–π 分布分析 (F6-03)
 //! - `xvg`: GROMACS XVG 曲线解析与科学 CSV 格式导出 (F6-03)
 
+pub mod advanced_analysis;
 pub mod gro_trajectory;
 pub mod osc;
 pub mod secondary_structure;

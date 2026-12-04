@@ -6,9 +6,35 @@ use std::path::Path;
 
 /// 渲染顶部菜单栏中的 "File / 文件" 下拉菜单及模态对话框
 pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
+    let zh = state.i18n.locale == crate::i18n::Locale::ZhCn;
     ui.menu_button(state.tr("menu.file", &[]), |ui| {
         if ui.button(state.tr("menu.file.open", &[])).clicked() {
+            state.pending_native_open = true;
+            ui.close();
+        }
+
+        if ui
+            .button(if zh {
+                "通过路径打开..."
+            } else {
+                "Open by Path..."
+            })
+            .clicked()
+        {
             state.open_dialog_open = true;
+            ui.close();
+        }
+
+        if ui
+            .button(if zh {
+                "加载示例分子 (咖啡因)"
+            } else {
+                "Load Sample (Caffeine)"
+            })
+            .clicked()
+        {
+            state.load_sample_caffeine();
+            ui.close();
         }
 
         ui.menu_button(state.tr("menu.file.recent", &[]), |ui| {
@@ -28,6 +54,7 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
                         .clicked()
                     {
                         state.open_file(path);
+                        ui.close();
                     }
                 }
             }
@@ -42,28 +69,36 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
             )
             .clicked()
         {
-            // 保存工程入口由上层项目会话或原子保存工作流接管
             state.pending_overwrite_path = state.last_attempted_path.clone();
+            state.pending_native_save_project = true;
+            ui.close();
         }
 
         if ui
             .add_enabled(
                 state.active_scene.is_some(),
-                egui::Button::new(state.tr("menu.file.export", &[])),
+                egui::Button::new(if zh {
+                    "导出 PNG 图像..."
+                } else {
+                    "Export PNG Image..."
+                }),
             )
             .clicked()
         {
-            state.pending_upload = true;
+            state.pending_native_export_png = true;
+            ui.close();
         }
 
         ui.separator();
 
         if state.active_job.is_some() && ui.button(state.tr("menu.file.cancel", &[])).clicked() {
             state.cancel_load();
+            ui.close();
         }
 
         if state.active_scene.is_some() && ui.button(state.tr("menu.file.close", &[])).clicked() {
             state.close_scene();
+            ui.close();
         }
 
         ui.separator();
@@ -75,29 +110,43 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 模态对话框：手动输入/打开文件路径（支持中文、空格与引号路径规范化）
     if state.open_dialog_open {
-        egui::Window::new("Open Molecular File (PDB / GRO)")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                ui.label("Enter absolute or relative path to .pdb or .gro file:");
+        egui::Window::new(if zh {
+            "打开分子文件 (PDB / GRO / XYZ / MOL2 / SDF)"
+        } else {
+            "Open Molecular File (PDB / GRO / XYZ / MOL2 / SDF)"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ui.ctx(), |ui| {
+            ui.label(if zh {
+                "输入分子文件路径，或点击“浏览...”选择本地文件："
+            } else {
+                "Enter molecular file path, or click Browse to pick a local file:"
+            });
+            ui.horizontal(|ui| {
                 let text_edit = egui::TextEdit::singleline(&mut state.open_path_input)
                     .hint_text("e.g. data/蛋白 结构.pdb")
-                    .desired_width(360.0);
+                    .desired_width(340.0);
                 ui.add(text_edit);
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Open").clicked() {
-                        let path = RecentFilesStore::normalize_dialog_path(&state.open_path_input);
-                        state.open_file(path);
-                        state.open_dialog_open = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        state.open_dialog_open = false;
-                    }
-                });
+                if ui.button(if zh { "浏览..." } else { "Browse..." }).clicked() {
+                    state.open_dialog_open = false;
+                    state.pending_native_open = true;
+                }
             });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(if zh { "打开" } else { "Open" }).clicked() {
+                    let path = RecentFilesStore::normalize_dialog_path(&state.open_path_input);
+                    state.open_file(path);
+                    state.open_dialog_open = false;
+                }
+                if ui.button(if zh { "取消" } else { "Cancel" }).clicked() {
+                    state.open_dialog_open = false;
+                }
+            });
+        });
     }
 
     // 模态对话框：大文件（例如 100M 原子）缓存磁盘需求提示

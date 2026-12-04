@@ -221,6 +221,7 @@ fn render_planar_slab_png(labels: &[OscComponentType], positions: &[f64]) {
     {
         cam_bytes.extend_from_slice(&v.to_ne_bytes());
     }
+    cam_bytes.resize(std::mem::size_of_val(&uniforms), 0);
     let cam_buf = ctx
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {

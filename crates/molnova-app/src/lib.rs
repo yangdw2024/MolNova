@@ -6,20 +6,30 @@
 //! 3. 输入事件优先由 egui 消费，隔离 UI 交互与 3D 相机旋转
 
 pub mod about;
+pub mod analysis;
+pub mod analysis_studio;
 pub mod app;
 pub mod commands;
+pub mod components;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
 pub mod file_menu;
 pub mod i18n;
 pub mod input;
+pub mod layers;
 pub mod load_job;
+pub mod native_dialog;
 pub mod panels;
+pub mod periodic_table;
+pub mod plotting;
 pub mod preferences;
 pub mod project;
+pub mod qc_studio;
 pub mod recent;
 pub mod state;
+pub mod theme;
+pub mod vmd_tcl;
 
 pub use app::MolNovaApp;
 pub use commands::{
@@ -39,10 +49,11 @@ pub use state::{AppState, DisplayMode, LoadStatus, MAX_RECENT_FILES};
 pub type App = MolNovaWindowApp;
 
 use anyhow::Result;
+use molnova_render::bonds::GpuBondBuffer;
 use molnova_render::context::RenderError;
 use molnova_render::screenshot::save_texture_rgba8_png;
 use molnova_render::{DepthTarget, GpuScene, RenderContext, SceneRenderer};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -51,9 +62,17 @@ use winit::window::{Window, WindowId};
 
 /// 运行桌面应用
 pub fn run() -> Result<()> {
+    run_with_initial_file(None)
+}
+
+/// 运行桌面应用，并可选在启动时直接打开指定分子文件
+pub fn run_with_initial_file(initial_path: Option<PathBuf>) -> Result<()> {
     let event_loop = EventLoop::new()?;
 
-    let mut app = MolNovaWindowApp::default();
+    let mut app = MolNovaWindowApp {
+        initial_open_path: initial_path,
+        ..Default::default()
+    };
     event_loop.run_app(&mut app)?;
 
     Ok(())
@@ -70,6 +89,16 @@ pub struct MolNovaWindowApp {
     pub app: MolNovaApp,
     pub input_router: InputRouter,
     pub gpu_scene: Option<GpuScene>,
+    pub gpu_bonds: Option<GpuBondBuffer>,
+    pub gpu_unit_cell: Option<GpuBondBuffer>,
+    pub gpu_volume: Option<molnova_render::volume::GpuVolumeMesh>,
+    pub initial_open_path: Option<PathBuf>,
+    pub last_dark_mode: Option<bool>,
+    pub last_theme_sig: Option<(crate::theme::UiThemePreset, crate::theme::UiAccentChoice, i32, u8)>,
+    pub last_font_preset: Option<crate::i18n::UiFontPreset>,
+    pub last_custom_font: Option<PathBuf>,
+    /// 延迟显窗标记：首帧 wgpu + egui 渲染完成后再 set_visible(true)，彻底消除启动白屏/黑条闪烁
+    pub window_shown: bool,
 }
 
 impl Default for MolNovaWindowApp {
@@ -84,6 +113,15 @@ impl Default for MolNovaWindowApp {
             app: MolNovaApp::new(),
             input_router: InputRouter::new(),
             gpu_scene: None,
+            gpu_bonds: None,
+            gpu_unit_cell: None,
+            gpu_volume: None,
+            initial_open_path: None,
+            last_dark_mode: None,
+            last_theme_sig: None,
+            last_font_preset: None,
+            last_custom_font: None,
+            window_shown: false,
         }
     }
 }
@@ -131,15 +169,52 @@ impl MolNovaWindowApp {
 impl ApplicationHandler for MolNovaWindowApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
-            let window_attrs = Window::default_attributes()
+            let mut window_attrs = Window::default_attributes()
                 .with_title("MolNova v4.2")
-                .with_inner_size(winit::dpi::LogicalSize::new(1024.0, 720.0));
+                .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0))
+                .with_visible(false);
+            if let Some(icon) = crate::native_dialog::load_embedded_window_icon() {
+                window_attrs = window_attrs.with_window_icon(Some(icon));
+            }
 
             let window = event_loop
                 .create_window(window_attrs)
                 .expect("Failed to create window");
 
             let window = Arc::new(window);
+            let phys = window.inner_size();
+            self.app.resize(phys.width.max(1), phys.height.max(1));
+
+            // 安装现代多字体组合（Segoe UI + Google Noto Sans SC + Cascadia Code，零捆绑侵权字体）
+            let font_report =
+                crate::i18n::install_font_preset(&self.egui_ctx, self.app.ui_font_preset);
+            if font_report.installed {
+                tracing::info!(
+                    "Loaded UI font preset {:?}: {:?} ({} bytes)",
+                    self.app.ui_font_preset,
+                    font_report.source_path,
+                    font_report.byte_len
+                );
+            } else {
+                tracing::warn!("No system UI font found; text rendering may fail");
+            }
+            crate::theme::apply_studio_theme_full(
+                &self.egui_ctx,
+                self.app.ui_theme,
+                self.app.ui_accent,
+                self.app.ui_font_scale,
+                self.app.ui_corner_radius,
+            );
+            self.last_dark_mode = Some(self.app.dark_mode);
+            self.last_theme_sig = Some((
+                self.app.ui_theme,
+                self.app.ui_accent,
+                (self.app.ui_font_scale * 100.0).round() as i32,
+                self.app.ui_corner_radius,
+            ));
+            self.last_font_preset = Some(self.app.ui_font_preset);
+            self.last_custom_font = self.app.custom_font_path.clone();
+
             match RenderContext::new(Arc::clone(&window)) {
                 Ok(ctx) => {
                     tracing::info!(
@@ -147,6 +222,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                         ctx.report.adapter_name,
                         ctx.report.backend
                     );
+                    self.app.about_info = Some(crate::about::AboutInfo::collect(Some(&ctx.report)));
                     let color_format = ctx
                         .config
                         .as_ref()
@@ -178,12 +254,29 @@ impl ApplicationHandler for MolNovaWindowApp {
                 }
             }
 
+            if let Some(init_path) = self.initial_open_path.take() {
+                self.app.open_file(init_path);
+            }
+
+            // 先用当前主题背景色提交首帧到交换链，再显示窗口，彻底消除 Win32 启动白屏与底部黑条闪烁
+            if let (Some(ctx), Some(renderer)) = (&mut self.render_ctx, &mut self.renderer) {
+                let bg = self.app.backdrop.clear_color_linear();
+                renderer.config.clear_color = bg;
+                if let Ok(Some(f)) = renderer.render_frame(ctx, None) {
+                    ctx.queue.submit(Some(f.encoder.finish()));
+                    ctx.queue.present(f.output);
+                }
+            }
+            window.set_visible(true);
+            window.focus_window();
+            self.window_shown = true;
             window.request_redraw();
             self.window = Some(window);
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let mut need_redraw = false;
         if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
             self.input_router.scene_bounds = self.gpu_scene.as_ref().map(|s| s.bounds);
             let response = self.input_router.handle_window_event(
@@ -194,7 +287,74 @@ impl ApplicationHandler for MolNovaWindowApp {
                 &mut self.app.camera,
             );
             if response.repaint {
-                window.request_redraw();
+                need_redraw = true;
+            }
+            // 3D 视口相机拖拽、滚轮缩放、快捷键均需立刻触发重绘（egui 未消费时 response.repaint 可能为 false）
+            match &event {
+                WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::ModifiersChanged(_) => {
+                    need_redraw = true;
+                }
+                WindowEvent::CursorMoved { .. } => {
+                    if self.input_router.is_dragging() {
+                        need_redraw = true;
+                    }
+                }
+                WindowEvent::KeyboardInput {
+                    event: key_event, ..
+                } => {
+                    need_redraw = true;
+                    if key_event.state == winit::event::ElementState::Pressed
+                        && !self.egui_ctx.egui_wants_keyboard_input()
+                    {
+                        if self.input_router.ctrl_pressed
+                            && matches!(&key_event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("o"))
+                        {
+                            self.app.pending_native_open = true;
+                        } else if !self.input_router.ctrl_pressed
+                            && let winit::keyboard::Key::Character(c) = &key_event.logical_key
+                        {
+                            let bbox = self.gpu_scene.as_ref().map(|s| s.bounds);
+                            use molnova_render::camera::{ProjectionMode, StandardView};
+                            match c.as_str() {
+                                "1" => self.app.camera.set_standard_view(StandardView::Front, bbox),
+                                "2" => self.app.camera.set_standard_view(StandardView::Back, bbox),
+                                "3" => self.app.camera.set_standard_view(StandardView::Right, bbox),
+                                "4" => self.app.camera.set_standard_view(StandardView::Left, bbox),
+                                "5" => self.app.camera.set_standard_view(StandardView::Top, bbox),
+                                "6" => self.app.camera.set_standard_view(StandardView::Isometric, bbox),
+                                "p" | "P" => {
+                                    self.app.camera.projection = match self.app.camera.projection {
+                                        ProjectionMode::Perspective => ProjectionMode::Orthographic,
+                                        ProjectionMode::Orthographic => ProjectionMode::Perspective,
+                                    };
+                                }
+                                "h" | "H" => {
+                                    self.app.hide_hydrogens = !self.app.hide_hydrogens;
+                                    self.app.pending_upload = true;
+                                }
+                                "m" | "M" => {
+                                    if let Some(mol) = self.app.active_scene.clone() {
+                                        let n = crate::components::expand_selection_to_whole_molecules(
+                                            &mol,
+                                            &mut self.app.selection,
+                                        );
+                                        if n > 0 {
+                                            self.app.pending_upload = true;
+                                            self.app.status_toast = Some(format!(
+                                                "已扩展选中 {n} 个完整分子 ({} 原子)",
+                                                self.app.selection.len()
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -205,10 +365,53 @@ impl ApplicationHandler for MolNovaWindowApp {
             }
             WindowEvent::DroppedFile(path) => {
                 tracing::info!("File dropped into window: {:?}", path);
-                self.app.open_file(path);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if matches!(ext.as_str(), "cub" | "cube") {
+                    match crate::qc_studio::load_cube_from_file(&path) {
+                        Ok((cube, mol_opt)) => {
+                            let is_esp = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.to_ascii_lowercase().contains("esp"));
+                            if is_esp && self.app.qc_studio.surface_grid.is_some() {
+                                self.app.qc_studio.color_grid = Some(cube.grid);
+                                self.app.qc_studio.color_cube_path = Some(path.clone());
+                                self.app.qc_studio.switch_mode(crate::qc_studio::QcSurfaceMode::EspMappedSurface);
+                            } else {
+                                self.app.qc_studio.surface_grid = Some(cube.grid);
+                                self.app.qc_studio.surface_cube_path = Some(path.clone());
+                                if self.app.qc_studio.import_cube_molecule
+                                    && let Some(mol) = mol_opt
+                                {
+                                    let bbox = mol.bounding_box();
+                                    self.app.active_scene = Some(Arc::new(mol));
+                                    self.app.load_status = LoadStatus::Ready;
+                                    self.app.load_generation = self.app.load_generation.wrapping_add(1);
+                                    if let Some((mn, mx)) = bbox {
+                                        self.app.camera.fit_bounds(
+                                            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                                            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                                        );
+                                    }
+                                    self.app.pending_upload = true;
+                                }
+                            }
+                            self.app.sidebar_tab = crate::theme::SidebarTab::Science;
+                            self.app.analysis.sub_tab = crate::analysis::AnalysisSubTab::QcSurface;
+                            self.app.pending_volume_rebuild = true;
+                        }
+                        Err(e) => {
+                            self.app.status_toast = Some(e);
+                        }
+                    }
+                } else {
+                    self.app.open_file(path);
                 }
+                need_redraw = true;
             }
             WindowEvent::Resized(size) => {
                 if size.height > 0 {
@@ -221,11 +424,373 @@ impl ApplicationHandler for MolNovaWindowApp {
                     renderer.resize(ctx, size.width, size.height);
                     self.app.resize(size.width, size.height);
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                need_redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                // 处理来自菜单/工具栏/欢迎页的原生 Windows 文件对话框请求
+                if self.app.pending_native_open {
+                    self.app.pending_native_open = false;
+                    if let Some(path) = crate::native_dialog::pick_open_molecular_file() {
+                        self.app.open_file(path);
+                    }
+                }
+                if self.app.pending_native_save_project {
+                    self.app.pending_native_save_project = false;
+                    if let Some(path) = crate::native_dialog::pick_save_project_file() {
+                        let snapshot = serde_json::json!({
+                            "schema": "molnova.project.v1",
+                            "product": crate::about::PRODUCT_NAME,
+                            "molecule_name": self.app.molecule_name(),
+                            "source": self.app.last_attempted_path.as_ref().map(|p| p.display().to_string()),
+                            "atom_count": self.app.atom_count(),
+                            "display_mode": format!("{:?}", self.app.display_mode),
+                            "camera": {
+                                "eye": [self.app.camera.eye.x, self.app.camera.eye.y, self.app.camera.eye.z],
+                                "target": [self.app.camera.target.x, self.app.camera.target.y, self.app.camera.target.z],
+                                "up": [self.app.camera.up.x, self.app.camera.up.y, self.app.camera.up.z],
+                            },
+                            "selected_atoms": self.app.selection.iter().map(|a| a.0).collect::<Vec<_>>(),
+                        });
+                        match serde_json::to_vec_pretty(&snapshot)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                crate::recent::atomic_save_bytes(&path, &bytes, true)
+                                    .map(|_| ())
+                            }) {
+                            Ok(()) => {
+                                self.app.status_toast = Some(format!("Saved: {}", path.display()));
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(format!("Save failed: {e}"));
+                            }
+                        }
+                    }
+                }
+
+                if self.app.pending_native_open_trajectory {
+                    self.app.pending_native_open_trajectory = false;
+                    if let Some(path) = crate::native_dialog::pick_open_trajectory_file() {
+                        match crate::analysis::open_trajectory_file(&path) {
+                            Ok(cache) => {
+                                let total = cache.frame_count();
+                                let atoms = cache.atom_count();
+                                self.app.timeline_panel.sync_from_cache(&cache);
+                                self.app.trajectory = Some(cache);
+                                self.app.analysis.trajectory_path = Some(path.clone());
+                                self.app.analysis.md_error = None;
+                                self.app.show_timeline_dock = true;
+                                self.app.apply_trajectory_frame();
+                                self.app.status_toast = Some(format!(
+                                    "已加载轨迹: {} ({total} 帧, {atoms} 原子)",
+                                    path.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("trajectory")
+                                ));
+                                self.app.pending_upload = true;
+                            }
+                            Err(e) => {
+                                self.app.analysis.md_error = Some(e.clone());
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if self.app.pending_native_open_xvg {
+                    self.app.pending_native_open_xvg = false;
+                    if let Some(path) = crate::native_dialog::pick_open_xvg_file() {
+                        match crate::analysis::load_xvg_from_path(&path) {
+                            Ok(ds) => {
+                                self.app.analysis.xvg_path = Some(path.clone());
+                                self.app.analysis.xvg_dataset = Some(ds);
+                                self.app.analysis.xvg_error = None;
+                                self.app.status_toast = Some(format!(
+                                    "已加载 XVG 曲线: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.analysis.xvg_error = Some(e.clone());
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if let Some((dimer_idx, fmt)) = self.app.pending_export_dimer.take()
+                    && let Some(mol) = self.app.active_scene.as_deref()
+                    && let Some(dimer) = self.app.analysis.dimer_results.get(dimer_idx)
+                    && let Some(path) = crate::native_dialog::pick_save_structure_file(fmt.ext())
+                {
+                    let text = crate::analysis::format_dimer_export(
+                        mol,
+                        dimer,
+                        fmt,
+                        self.app.analysis.dimer_use_pbc,
+                        &self.app.analysis.gjf_route_card,
+                        self.app.analysis.gjf_charge,
+                        self.app.analysis.gjf_multiplicity,
+                    );
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            self.app.status_toast = Some(format!(
+                                "已导出 PBC 解缠 Dimer: {}",
+                                path.display()
+                            ));
+                        }
+                        Err(e) => {
+                            self.app.status_toast = Some(format!("Dimer 导出失败: {e}"));
+                        }
+                    }
+                }
+                if let Some(csv) = self.app.pending_export_csv.take()
+                    && let Some(path) = crate::native_dialog::pick_save_csv_file()
+                {
+                    match std::fs::write(&path, csv.as_bytes()) {
+                        Ok(()) => {
+                            self.app.status_toast = Some(format!("已导出 CSV: {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.app.status_toast = Some(format!("CSV 导出失败: {e}"));
+                        }
+                    }
+                }
+                if let Some(svg) = self.app.pending_export_svg.take()
+                    && let Some(path) = crate::native_dialog::pick_save_svg_file()
+                {
+                    match std::fs::write(&path, svg.as_bytes()) {
+                        Ok(()) => {
+                            self.app.status_toast = Some(format!("已导出矢量 SVG: {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.app.status_toast = Some(format!("SVG 导出失败: {e}"));
+                        }
+                    }
+                }
+                if self.app.pending_export_g16_bundle {
+                    self.app.pending_export_g16_bundle = false;
+                    if let (Some(mol), Some(rep)) = (
+                        self.app.active_scene.as_deref(),
+                        self.app.analysis_studio.osc_report.as_ref(),
+                    ) && let Some(anchor) = crate::native_dialog::pick_save_gjf_bundle_anchor()
+                    {
+                        let filter = self.app.analysis_studio.dimer_kind_filter;
+                        let dimers: Vec<&molnova_science::advanced_analysis::OscDimerEntry> = rep
+                            .dimers
+                            .iter()
+                            .filter(|d| filter.is_none_or(|k| d.kind == k))
+                            .collect();
+                        let stem = anchor
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("molnova");
+                        let out_dir = anchor
+                            .parent()
+                            .unwrap_or(std::path::Path::new("."))
+                            .join(format!("{stem}_g16_coupling"));
+                        match molnova_science::advanced_analysis::write_g16_coupling_bundle(
+                            mol,
+                            &dimers,
+                            &out_dir,
+                            &self.app.analysis.gjf_route_card,
+                            self.app.analysis.gjf_charge,
+                            self.app.analysis.gjf_multiplicity,
+                            self.app.analysis_studio.use_pbc,
+                        ) {
+                            Ok(n) => {
+                                self.app.status_toast = Some(format!(
+                                    "已批量生成 {n} 组 Gaussian 16 耦合 3-SP 任务至: {}",
+                                    out_dir.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(format!("G16 耦合包生成失败: {e}"));
+                            }
+                        }
+                    }
+                }
+
+                if self.app.pending_native_open_font {
+                    self.app.pending_native_open_font = false;
+                    if let Some(path) = crate::native_dialog::pick_open_font_file() {
+                        match crate::i18n::install_custom_font_file(&self.egui_ctx, &path) {
+                            Ok(_) => {
+                                self.app.custom_font_path = Some(path.clone());
+                                self.last_custom_font = Some(path.clone());
+                                self.app.status_toast = Some(format!(
+                                    "已加载自定义字体: {}",
+                                    path.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("font")
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if self.app.pending_open_surface_cube {
+                    self.app.pending_open_surface_cube = false;
+                    if let Some(path) = crate::native_dialog::pick_open_cube_file(
+                        "Open Surface / Orbital Gaussian CUBE - MolNova",
+                    ) {
+                        match crate::qc_studio::load_cube_from_file(&path) {
+                            Ok((cube, mol_opt)) => {
+                                self.app.qc_studio.surface_grid = Some(cube.grid);
+                                self.app.qc_studio.surface_cube_path = Some(path.clone());
+                                if self.app.qc_studio.import_cube_molecule
+                                    && let Some(mol) = mol_opt
+                                {
+                                    let bbox = mol.bounding_box();
+                                    self.app.active_scene = Some(Arc::new(mol));
+                                    self.app.load_status = LoadStatus::Ready;
+                                    self.app.load_generation = self.app.load_generation.wrapping_add(1);
+                                    if let Some((mn, mx)) = bbox {
+                                        self.app.camera.fit_bounds(
+                                            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                                            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                                        );
+                                    }
+                                    self.app.pending_upload = true;
+                                }
+                                self.app.pending_volume_rebuild = true;
+                                self.app.status_toast = Some(format!(
+                                    "已加载主 Cube: {}",
+                                    path.file_name().and_then(|n| n.to_str()).unwrap_or("cube")
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.qc_studio.status_msg = Some(e.clone());
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if self.app.pending_open_color_cube {
+                    self.app.pending_open_color_cube = false;
+                    if let Some(path) = crate::native_dialog::pick_open_cube_file(
+                        "Open Mapping CUBE (ESP / func1) - MolNova",
+                    ) {
+                        match crate::qc_studio::load_cube_from_file(&path) {
+                            Ok((cube, _)) => {
+                                self.app.qc_studio.color_grid = Some(cube.grid);
+                                self.app.qc_studio.color_cube_path = Some(path.clone());
+                                self.app.pending_volume_rebuild = true;
+                                self.app.status_toast = Some(format!(
+                                    "已加载映射着色 Cube: {}",
+                                    path.file_name().and_then(|n| n.to_str()).unwrap_or("color.cub")
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.qc_studio.status_msg = Some(e.clone());
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if self.app.pending_locate_multiwfn {
+                    self.app.pending_locate_multiwfn = false;
+                    if let Some(path) = crate::native_dialog::pick_open_exe_file() {
+                        self.app.qc_studio.multiwfn_bin = Some(path.clone());
+                        self.app.qc_studio.status_msg = Some(format!(
+                            "已绑定 Multiwfn: {}",
+                            path.display()
+                        ));
+                    }
+                }
+                if self.app.pending_open_wfn {
+                    self.app.pending_open_wfn = false;
+                    if let Some(path) = crate::native_dialog::pick_open_wfn_file() {
+                        self.app.qc_studio.wfn_path = Some(path.clone());
+                        self.app.qc_studio.status_msg = Some(format!(
+                            "已选择波函数: {}",
+                            path.file_name().and_then(|n| n.to_str()).unwrap_or("wfn")
+                        ));
+                    }
+                }
+                if self.app.pending_open_tcl {
+                    self.app.pending_open_tcl = false;
+                    if let Some(path) = crate::native_dialog::pick_open_tcl_file() {
+                        match crate::vmd_tcl::run_tcl_file(&mut self.app, &path) {
+                            Ok(n) => {
+                                self.app.show_tcl_console = true;
+                                self.app.status_toast = Some(format!(
+                                    "已执行 Tcl 脚本（{n} 条指令）: {}",
+                                    path.file_name().and_then(|s| s.to_str()).unwrap_or("script.tcl")
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(e);
+                            }
+                        }
+                    }
+                }
+                if let Some(task) = self.app.pending_run_multiwfn.take() {
+                    match self.app.qc_studio.execute_multiwfn_task(task) {
+                        Ok((surf_path, col_path)) => {
+                            match crate::qc_studio::load_cube_from_file(&surf_path) {
+                                Ok((surf_cube, mol_opt)) => {
+                                    self.app.qc_studio.surface_grid = Some(surf_cube.grid);
+                                    self.app.qc_studio.surface_cube_path = Some(surf_path);
+                                    if let Some(mol) = mol_opt {
+                                        let bbox = mol.bounding_box();
+                                        self.app.active_scene = Some(Arc::new(mol));
+                                        self.app.load_status = LoadStatus::Ready;
+                                        self.app.load_generation =
+                                            self.app.load_generation.wrapping_add(1);
+                                        if let Some((mn, mx)) = bbox {
+                                            self.app.camera.fit_bounds(
+                                                [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                                                [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                                            );
+                                        }
+                                        self.app.pending_upload = true;
+                                    }
+                                    if let Some(cp) = col_path {
+                                        if let Ok((col_cube, _)) =
+                                            crate::qc_studio::load_cube_from_file(&cp)
+                                        {
+                                            self.app.qc_studio.color_grid = Some(col_cube.grid);
+                                            self.app.qc_studio.color_cube_path = Some(cp);
+                                        }
+                                    } else {
+                                        self.app.qc_studio.color_grid = None;
+                                        self.app.qc_studio.color_cube_path = None;
+                                    }
+                                    match task {
+                                        crate::qc_studio::MultiwfnPresetTask::HomoOrbital
+                                        | crate::qc_studio::MultiwfnPresetTask::LumoOrbital => {
+                                            self.app.qc_studio.switch_mode(
+                                                crate::qc_studio::QcSurfaceMode::DualLobeOrbital,
+                                            );
+                                        }
+                                        crate::qc_studio::MultiwfnPresetTask::EspSurface => {
+                                            self.app.qc_studio.switch_mode(
+                                                crate::qc_studio::QcSurfaceMode::EspMappedSurface,
+                                            );
+                                        }
+                                        crate::qc_studio::MultiwfnPresetTask::RdgNci => {
+                                            self.app.qc_studio.switch_mode(
+                                                crate::qc_studio::QcSurfaceMode::RdgWeakInteraction,
+                                            );
+                                        }
+                                    }
+                                    self.app.pending_volume_rebuild = true;
+                                    self.app.qc_studio.status_msg =
+                                        Some("Multiwfn 计算完成并已自动加载 3D 等值面！".to_string());
+                                }
+                                Err(e) => {
+                                    self.app.qc_studio.status_msg = Some(e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.app.qc_studio.status_msg = Some(e.clone());
+                            self.app.status_toast = Some(e);
+                        }
+                    }
+                }
+
                 let Some(window) = &self.window else { return };
                 let Some(ctx) = &mut self.render_ctx else {
                     return;
@@ -240,29 +805,373 @@ impl ApplicationHandler for MolNovaWindowApp {
                     return;
                 };
 
-                // 1. 轮询后台文件加载任务，如果加载完成或有待提交场景则上传至 GPU
+                // 同步全局 8 套主题 / 7 种强调色 / 字号缩放 / 圆角与 6 套静态字体方案（秒级热切换）
+                let theme_sig = (
+                    self.app.ui_theme,
+                    self.app.ui_accent,
+                    (self.app.ui_font_scale * 100.0).round() as i32,
+                    self.app.ui_corner_radius,
+                );
+                if self.last_theme_sig != Some(theme_sig) {
+                    self.last_theme_sig = Some(theme_sig);
+                    self.last_dark_mode = Some(self.app.dark_mode);
+                    crate::theme::apply_studio_theme_full(
+                        &self.egui_ctx,
+                        self.app.ui_theme,
+                        self.app.ui_accent,
+                        self.app.ui_font_scale,
+                        self.app.ui_corner_radius,
+                    );
+                }
+                if self.last_font_preset != Some(self.app.ui_font_preset)
+                    || (self.app.custom_font_path.is_none() && self.last_custom_font.is_some())
+                {
+                    self.last_font_preset = Some(self.app.ui_font_preset);
+                    self.last_custom_font = self.app.custom_font_path.clone();
+                    if self.app.custom_font_path.is_none() {
+                        let _ = crate::i18n::install_font_preset(
+                            &self.egui_ctx,
+                            self.app.ui_font_preset,
+                        );
+                    }
+                }
+
+                // 关键修复：将 3D 视口精确映射到扣除左右侧栏与上下顶底栏后的可见中心区域，彻底消除偏心与遮挡裁切
+                let scale_f32 = window.scale_factor() as f32;
+                if let Some([lx, ly, lw, lh]) = self.app.last_central_rect
+                    && lw > 60.0
+                    && lh > 60.0
+                {
+                    renderer.viewport_rect = Some([
+                        lx * scale_f32,
+                        ly * scale_f32,
+                        lw * scale_f32,
+                        lh * scale_f32,
+                    ]);
+                    self.app.camera.aspect = (lw / lh).max(0.1);
+                } else {
+                    renderer.viewport_rect = None;
+                    let (vw, vh) = renderer.viewport_size;
+                    self.app.camera.aspect = (vw as f32 / vh.max(1) as f32).max(0.1);
+                }
+
+                // 同步画布背景色（支持 4 种预设或用户任意 RGB 选色）、材质风格、主光源方向、描边、深度雾、FOV 与多图层标志
+                renderer.config.clear_color = if self.app.use_custom_bg {
+                    let lin = molnova_render::colors::srgb_to_linear_rgb(
+                        self.app.custom_bg_rgb[0],
+                        self.app.custom_bg_rgb[1],
+                        self.app.custom_bg_rgb[2],
+                    );
+                    wgpu::Color {
+                        r: lin[0] as f64,
+                        g: lin[1] as f64,
+                        b: lin[2] as f64,
+                        a: 1.0,
+                    }
+                } else {
+                    self.app.backdrop.clear_color_linear()
+                };
+                self.app.camera.fov_y = self.app.fov_deg.clamp(15.0, 80.0).to_radians();
+                renderer.config.sphere_quality = self.app.render_panel.radius_scale;
+                renderer.config.bond_radius = self.app.bond_radius;
+                renderer.config.shading_style = self.app.shading_style;
+                renderer.config.outline_strength = self.app.outline_strength;
+                renderer.config.specular_strength = self.app.specular_strength;
+                renderer.config.ambient_ao = self.app.ambient_ao;
+                renderer.config.fog_density = self.app.fog_density;
+                renderer.config.licorice_mode = self.app.licorice_mode;
+                let use_layer_compiler = self.app.multi_layer_enabled
+                    || self.app.hide_hydrogens
+                    || !self.app.selection_panel.hidden_atoms.is_empty();
+                renderer.config.multi_layer_baked = use_layer_compiler;
+                renderer.config.key_light_azimuth_deg = self.app.key_light_azimuth_deg;
+                renderer.config.key_light_elevation_deg = self.app.key_light_elevation_deg;
+                renderer.set_representation(self.app.render_panel.representation);
+                renderer.set_color_scheme(self.app.render_panel.color_scheme.to_render_scheme());
+
+                // 若轨迹处于播放状态则按帧率步进并刷新 3D 原子坐标
+                let traj_playing = self
+                    .app
+                    .trajectory
+                    .as_ref()
+                    .is_some_and(|t| t.is_playing());
+                if traj_playing {
+                    let advanced = if let Some(traj) = &mut self.app.trajectory {
+                        let res = traj.update(1.0 / 60.0);
+                        self.app.timeline_panel.sync_from_cache(traj);
+                        res.is_some()
+                    } else {
+                        false
+                    };
+                    if advanced {
+                        self.app.apply_trajectory_frame();
+                    }
+                    window.request_redraw();
+                }
+
+                // 1. 轮询后台文件加载任务，如果加载完成或有待提交场景则上传原子、同步配色化学键与晶胞线框至 GPU
                 let load_finished = self.app.poll_load();
                 if load_finished || self.app.pending_upload {
                     self.app.pending_upload = false;
                     if let Some(mol) = &self.app.active_scene {
-                        match GpuScene::upload(&ctx.device, &ctx.queue, mol) {
-                            Ok(scene) => {
-                                renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
-                                self.app.camera = renderer.camera.clone();
+                        let sel_opt = if self.app.selection.is_empty() {
+                            None
+                        } else {
+                            Some(&self.app.selection)
+                        };
+                        let active_layers: Vec<crate::layers::VisualLayer> =
+                            if self.app.multi_layer_enabled {
+                                self.app.layers.clone()
+                            } else {
+                                let mode = if self.app.licorice_mode {
+                                    crate::layers::LayerDrawMode::Licorice
+                                } else {
+                                    match self.app.render_panel.representation {
+                                        molnova_render::renderer::RepresentationMode::BallStick => {
+                                            crate::layers::LayerDrawMode::BallStick
+                                        }
+                                        molnova_render::renderer::RepresentationMode::Vdw => {
+                                            crate::layers::LayerDrawMode::Spacefill
+                                        }
+                                        molnova_render::renderer::RepresentationMode::Line => {
+                                            crate::layers::LayerDrawMode::Wireframe
+                                        }
+                                        molnova_render::renderer::RepresentationMode::Points => {
+                                            crate::layers::LayerDrawMode::Points
+                                        }
+                                        molnova_render::renderer::RepresentationMode::Cartoon => {
+                                            crate::layers::LayerDrawMode::BallStick
+                                        }
+                                    }
+                                };
+                                vec![crate::layers::VisualLayer {
+                                    name: "Main".to_string(),
+                                    enabled: true,
+                                    selection_expr: "all".to_string(),
+                                    draw_mode: mode,
+                                    palette: self.app.color_palette,
+                                    use_custom_color: false,
+                                    custom_rgb: [56, 189, 248],
+                                    atom_scale: self.app.render_panel.radius_scale,
+                                    bond_radius: self.app.bond_radius,
+                                    opacity: 1.0,
+                                }]
+                            };
+
+                        let upload_res = if use_layer_compiler
+                        {
+                            crate::layers::compile_layers_to_gpu(
+                                &ctx.device,
+                                &ctx.queue,
+                                mol,
+                                &active_layers,
+                                &self.app.custom_colors,
+                                sel_opt,
+                                &self.app.selection_panel.hidden_atoms,
+                                &self.app.soft_deleted_atoms,
+                                self.app.hide_hydrogens,
+                            )
+                        } else {
+                            let licorice_r = if self.app.licorice_mode {
+                                Some(self.app.bond_radius)
+                            } else {
+                                None
+                            };
+                            let style_map = molnova_render::colors::AtomStyleMap::build_custom(
+                                mol,
+                                self.app.color_palette,
+                                Some(&self.app.custom_colors),
+                                None,
+                                sel_opt,
+                            );
+                            let sel_lin = molnova_render::colors::srgb_to_linear_rgb(
+                                self.app.custom_colors.selection_rgb[0],
+                                self.app.custom_colors.selection_rgb[1],
+                                self.app.custom_colors.selection_rgb[2],
+                            );
+                            let mut base_atoms = Vec::with_capacity(style_map.visible_count());
+                            let mut atom_colors = Vec::with_capacity(style_map.entries.len());
+                            for style in &style_map.entries {
+                                let col = if style.selected {
+                                    sel_lin
+                                } else {
+                                    style.base_color
+                                };
+                                atom_colors.push(col);
+                                let id = style.atom_id;
+                                if style.hidden
+                                    || self.app.selection_panel.hidden_atoms.contains(&id)
+                                    || self.app.soft_deleted_atoms.contains(&id)
+                                {
+                                    continue;
+                                }
+                                let idx = id.as_usize();
+                                let pos = [
+                                    mol.atoms.positions[idx * 3] as f32,
+                                    mol.atoms.positions[idx * 3 + 1] as f32,
+                                    mol.atoms.positions[idx * 3 + 2] as f32,
+                                ];
+                                let base_r = licorice_r.unwrap_or(style.vdw_radius);
+                                let radius = if style.selected { base_r * 1.18 } else { base_r };
+                                base_atoms.push(molnova_render::gpu_types::GpuAtom::new(
+                                    pos, radius, col,
+                                ));
+                            }
+                            // VESTA 风格超胞周期扩展（nx × ny × nz，安全上限 450k 实例）
+                            let mut gpu_atoms = base_atoms;
+                            let [sx, sy, sz] = self.app.supercell;
+                            let total_copies = (sx.max(1) as usize) * (sy.max(1) as usize) * (sz.max(1) as usize);
+                            if total_copies > 1
+                                && let Some(ref cell) = mol.cell
+                                && gpu_atoms.len().saturating_mul(total_copies) <= 450_000
+                            {
+                                let orig = gpu_atoms.clone();
+                                let m = cell.matrix_angstrom;
+                                for ia in 0..sx.max(1) {
+                                    for ib in 0..sy.max(1) {
+                                        for ic in 0..sz.max(1) {
+                                            if ia == 0 && ib == 0 && ic == 0 {
+                                                continue;
+                                            }
+                                            let ox = (ia as f64 * m[0][0] + ib as f64 * m[1][0] + ic as f64 * m[2][0]) as f32;
+                                            let oy = (ia as f64 * m[0][1] + ib as f64 * m[1][1] + ic as f64 * m[2][1]) as f32;
+                                            let oz = (ia as f64 * m[0][2] + ib as f64 * m[1][2] + ic as f64 * m[2][2]) as f32;
+                                            for a in &orig {
+                                                let mut copy = *a;
+                                                copy.position[0] += ox;
+                                                copy.position[1] += oy;
+                                                copy.position[2] += oz;
+                                                gpu_atoms.push(copy);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            GpuScene::upload_atoms(&ctx.device, &ctx.queue, &gpu_atoms).map(
+                                |scene| {
+                                    let bonds = GpuBondBuffer::from_molecule_styled(
+                                        &ctx.device,
+                                        mol,
+                                        Some(&atom_colors),
+                                        true,
+                                        self.app.bond_radius,
+                                    );
+                                    (scene, bonds)
+                                },
+                            )
+                        };
+
+                        match upload_res {
+                            Ok((scene, bonds)) => {
+                                if load_finished {
+                                    renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+                                    self.app.camera = renderer.camera.clone();
+                                }
+                                let cell_color = molnova_render::colors::srgb_to_linear_rgb(
+                                    self.app.unit_cell_rgb[0],
+                                    self.app.unit_cell_rgb[1],
+                                    self.app.unit_cell_rgb[2],
+                                );
+                                self.gpu_unit_cell = mol.cell.as_ref().map(|c| {
+                                    GpuBondBuffer::from_unit_cell_supercell(
+                                        &ctx.device,
+                                        c,
+                                        cell_color,
+                                        self.app.supercell,
+                                    )
+                                });
                                 self.gpu_scene = Some(scene);
+                                self.gpu_bonds = Some(bonds);
                             }
                             Err(e) => tracing::error!("Failed to upload GpuScene: {e}"),
                         }
                     } else {
                         self.gpu_scene = None;
+                        self.gpu_bonds = None;
+                        self.gpu_unit_cell = None;
                     }
                 }
 
-                // 同步相机
-                renderer.camera = self.app.camera.clone();
+                // 重建 GPU 体数据等值面网格（双瓣轨道 / ESP 蓝白红 / RDG 蓝绿红）
+                if self.app.pending_volume_rebuild {
+                    self.app.pending_volume_rebuild = false;
+                    self.gpu_volume = self.app.qc_studio.build_gpu_mesh(&ctx.device);
+                }
 
-                // 2. 第一阶段：3D 分子 Pass 渲染
-                let frame = match renderer.render_frame(ctx, self.gpu_scene.as_ref()) {
+                // 处理 3D 视口左键点击 GPU 原子拾取（选中后自动展开右侧属性检视器）
+                if let Some((lx, ly)) = self.input_router.last_pick_click.take()
+                    && let Some(scene) = &self.gpu_scene
+                {
+                    let scale = window.scale_factor();
+                    let px = (lx * scale).round().max(0.0) as u32;
+                    let py = (ly * scale).round().max(0.0) as u32;
+                    renderer.camera = self.app.camera.clone();
+                    if let Some(atom_id) = renderer.pick(ctx, scene, (px, py)) {
+                        self.app.select_atom(atom_id.as_usize());
+                        self.app.show_right_inspector = true;
+                        self.app.pending_upload = true;
+                    }
+                }
+
+                // 处理导出高清 PNG 请求（支持 1x/2x/3x 超清、透明底 Alpha=0、晶胞框、ESP/轨道等值面与 SSAO）
+                if self.app.pending_native_export_png {
+                    self.app.pending_native_export_png = false;
+                    if let (Some(scene), Some(path)) = (
+                        self.gpu_scene.as_ref(),
+                        crate::native_dialog::pick_save_png_file(),
+                    ) {
+                        renderer.camera = self.app.camera.clone();
+                        renderer.ssao_enabled = self.app.ssao_enabled;
+                        let scale = self.app.export_png_scale.clamp(1, 3);
+                        let (vw, vh) = renderer.viewport_size;
+                        let out_w = (vw.max(640) * scale).min(3840);
+                        let out_h = (vh.max(360) * scale).min(2160);
+                        let cell_exp = if self.app.show_unit_cell {
+                            self.gpu_unit_cell.as_ref()
+                        } else {
+                            None
+                        };
+                        match renderer.render_scene_offscreen_complete(
+                            ctx,
+                            scene,
+                            self.gpu_bonds.as_ref(),
+                            cell_exp,
+                            self.gpu_volume.as_ref(),
+                            (out_w, out_h),
+                            self.app.export_transparent_bg,
+                            Some(&path),
+                        ) {
+                            Ok(_) => {
+                                self.app.status_toast = Some(format!(
+                                    "已导出高清出版图 ({out_w}x{out_h}{}): {}",
+                                    if self.app.export_transparent_bg { ", 透明底" } else { "" },
+                                    path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(format!("Export failed: {e}"));
+                            }
+                        }
+                    }
+                }
+
+                // 同步相机与实时 SSAO 环境光遮蔽开关
+                renderer.camera = self.app.camera.clone();
+                renderer.ssao_enabled = self.app.ssao_enabled;
+
+                // 2. 第一阶段：3D 分子 Pass 渲染（同时绘制原子、多重键、晶胞 RGB 基矢、半透明等值面与可选 SSAO）
+                let cell_opt = if self.app.show_unit_cell {
+                    self.gpu_unit_cell.as_ref()
+                } else {
+                    None
+                };
+                let frame = match renderer.render_frame_complete(
+                    ctx,
+                    self.gpu_scene.as_ref(),
+                    self.gpu_bonds.as_ref(),
+                    cell_opt,
+                    self.gpu_volume.as_ref(),
+                ) {
                     Ok(Some(frame)) => frame,
                     Ok(None) => return,
                     Err(e) => {
@@ -273,10 +1182,39 @@ impl ApplicationHandler for MolNovaWindowApp {
 
                 // 3. 第二阶段：egui UI Pass 同 Surface 叠加合成
                 let raw_input = egui_state.take_egui_input(window);
+                let device_report = ctx.report.clone();
                 let mut full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                     self.app.render_ui(ui);
+                    if self.app.show_diagnostics_window {
+                        let mut open = self.app.show_diagnostics_window;
+                        egui::Window::new("设备与 GPU 诊断 / Device Diagnostics")
+                            .open(&mut open)
+                            .resizable(true)
+                            .default_width(520.0)
+                            .show(ui.ctx(), |ui| {
+                                self.app.diagnostics_panel.render(
+                                    ui,
+                                    Some(&device_report),
+                                    &self.app.diagnostics,
+                                );
+                            });
+                        self.app.show_diagnostics_window = open;
+                    }
                 });
                 egui_state.handle_platform_output(window, full_output.platform_output);
+
+                let mut should_exit = false;
+                let mut egui_wants_repaint = false;
+                for vp_out in full_output.viewport_output.values() {
+                    if vp_out.repaint_delay < std::time::Duration::from_secs(1) {
+                        egui_wants_repaint = true;
+                    }
+                    for cmd in &vp_out.commands {
+                        if matches!(cmd, egui::ViewportCommand::Close) {
+                            should_exit = true;
+                        }
+                    }
+                }
 
                 let pixels_per_point = full_output.pixels_per_point;
                 let paint_jobs = self
@@ -332,8 +1270,31 @@ impl ApplicationHandler for MolNovaWindowApp {
                 ctx.queue.submit(Some(encoder.finish()));
                 ctx.queue.present(frame.output);
                 renderer.frames_rendered += 1;
+                if !self.window_shown {
+                    window.set_visible(true);
+                    window.focus_window();
+                    self.window_shown = true;
+                }
+
+                if should_exit {
+                    event_loop.exit();
+                } else if egui_wants_repaint
+                    || self.app.pending_upload
+                    || self.app.active_job.is_some()
+                    || self.app.timeline_panel.is_playing
+                    || self.app.pending_native_open
+                    || self.app.pending_native_save_project
+                    || self.app.pending_native_export_png
+                {
+                    window.request_redraw();
+                }
+                return;
             }
             _ => {}
+        }
+
+        if need_redraw && let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 }

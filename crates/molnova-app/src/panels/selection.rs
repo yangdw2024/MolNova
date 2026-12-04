@@ -239,105 +239,127 @@ impl SelectionPanel {
         selection: &mut SelectionSet,
     ) -> bool {
         let mut changed = false;
-        ui.collapsing("Selection & Visibility", |ui| {
-            let total_atoms = mol.map(|m| m.atoms.len()).unwrap_or(0);
-            let visible_atoms = total_atoms.saturating_sub(self.hidden_atoms.len());
-            ui.label(format!(
-                "Selected: {} | Visible: {visible_atoms}/{total_atoms} | Hidden: {}",
+        let total_atoms = mol.map(|m| m.atoms.len()).unwrap_or(0);
+        let visible_atoms = total_atoms.saturating_sub(self.hidden_atoms.len());
+        ui.label(
+            egui::RichText::new(format!(
+                "已选: {}  |  可见: {visible_atoms}/{total_atoms}  |  隐藏: {}",
                 selection.len(),
                 self.hidden_atoms.len()
-            ));
-            if selection.len() > DEFAULT_HIGHLIGHT_UI_BUDGET {
-                ui.colored_label(
-                    egui::Color32::from_rgb(230, 180, 60),
-                    format!(
-                        "Highlight budget active: displaying summary ({} atoms > {DEFAULT_HIGHLIGHT_UI_BUDGET})",
-                        selection.len()
-                    ),
+            ))
+            .small(),
+        );
+        if selection.len() > DEFAULT_HIGHLIGHT_UI_BUDGET {
+            ui.colored_label(
+                egui::Color32::from_rgb(230, 180, 60),
+                format!(
+                    "大选区摘要模式（已选 {} > {DEFAULT_HIGHLIGHT_UI_BUDGET}）",
+                    selection.len()
+                ),
+            );
+        }
+
+        if let Some(mol) = mol {
+            let field_w = (ui.available_width() - 120.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.label("元素:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.element_input)
+                        .hint_text("C / F / Cl")
+                        .desired_width(field_w),
+                );
+                if ui.button("选择").clicked() {
+                    let sym = self.element_input.clone();
+                    self.select_by_element(mol, &sym, selection);
+                    changed = true;
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("残基:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.residue_input)
+                        .hint_text("DON / ACC / CAF")
+                        .desired_width(field_w),
+                );
+                if ui.button("按残基").clicked() {
+                    let rn = self.residue_input.clone();
+                    self.select_by_residue(mol, &rn, selection);
+                    changed = true;
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("命名:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.named_set_input)
+                        .hint_text("保存选区名")
+                        .desired_width(field_w),
+                );
+                if ui.button("保存").clicked() {
+                    let nm = self.named_set_input.clone();
+                    let _ = self.save_named_set(&nm, selection);
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("DSL:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.dsl_input)
+                        .hint_text("element C or element N")
+                        .desired_width(field_w),
+                )
+                .on_hover_text("例如: (element C or element N) and not chain B | resid 1:20");
+                if ui.button("执行").clicked() {
+                    let expr = self.dsl_input.clone();
+                    if self.apply_dsl_query(mol, &expr, selection).is_ok() {
+                        changed = true;
+                    }
+                }
+            });
+            if let Some(err) = &self.dsl_error {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(err).color(egui::Color32::from_rgb(248, 113, 113)))
+                        .wrap(),
                 );
             }
 
-            if let Some(mol) = mol {
-                ui.horizontal(|ui| {
-                    ui.label("Element:");
-                    ui.text_edit_singleline(&mut self.element_input);
-                    if ui.button("Select").clicked() {
-                        let sym = self.element_input.clone();
-                        self.select_by_element(mol, &sym, selection);
-                        changed = true;
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label("Residue:");
-                    ui.text_edit_singleline(&mut self.residue_input);
-                    if ui.button("By Res").clicked() {
-                        let rn = self.residue_input.clone();
-                        self.select_by_residue(mol, &rn, selection);
-                        changed = true;
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label("Named Set:");
-                    ui.text_edit_singleline(&mut self.named_set_input);
-                    if ui.button("Save Set").clicked() {
-                        let nm = self.named_set_input.clone();
-                        let _ = self.save_named_set(&nm, selection);
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label("DSL Query:");
-                    ui.text_edit_singleline(&mut self.dsl_input)
-                        .on_hover_text("e.g. (element C or element N) and not chain B | name \"CA 1\" | resid -5:10");
-                    if ui.button("Apply DSL").clicked() {
-                        let expr = self.dsl_input.clone();
-                        if self.apply_dsl_query(mol, &expr, selection).is_ok() {
-                            changed = true;
-                        }
-                    }
-                });
-                if let Some(err) = &self.dsl_error {
-                    ui.colored_label(egui::Color32::RED, err);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("全选").clicked() {
+                    self.select_all(mol, selection);
+                    changed = true;
                 }
-
-                ui.horizontal(|ui| {
-                    if ui.button("All").clicked() {
-                        self.select_all(mol, selection);
-                        changed = true;
-                    }
-                    if ui.button("Invert").clicked() {
-                        self.invert_selection(mol, selection);
-                        changed = true;
-                    }
-                    if ui.button("Clear").clicked() {
-                        self.clear_selection(selection);
-                        changed = true;
-                    }
-                    if ui.button("Hide Sel").clicked() {
-                        self.hide_selected(selection);
-                        changed = true;
-                    }
-                    if ui.button("Isolate").clicked() {
-                        self.isolate_selected(mol, selection);
-                        changed = true;
-                    }
-                    if ui.button("Show All").clicked() {
-                        self.unhide_all(selection);
-                        changed = true;
-                    }
-                    if ui.button("Undo").clicked() && self.undo(selection) {
-                        changed = true;
-                    }
-                    if ui.button("Redo").clicked() && self.redo(selection) {
-                        changed = true;
-                    }
-                });
-            } else {
-                ui.label("Load a molecule to use selection tools.");
-            }
-        });
+                if ui.small_button("反选").clicked() {
+                    self.invert_selection(mol, selection);
+                    changed = true;
+                }
+                if ui.small_button("清空").clicked() {
+                    self.clear_selection(selection);
+                    changed = true;
+                }
+                if ui.small_button("隐藏选中").clicked() {
+                    self.hide_selected(selection);
+                    changed = true;
+                }
+                if ui.small_button("孤立选中").clicked() {
+                    self.isolate_selected(mol, selection);
+                    changed = true;
+                }
+                if ui.small_button("显示全部").clicked() {
+                    self.unhide_all(selection);
+                    changed = true;
+                }
+                if ui.small_button("撤销").clicked() && self.undo(selection) {
+                    changed = true;
+                }
+                if ui.small_button("重做").clicked() && self.redo(selection) {
+                    changed = true;
+                }
+            });
+        } else {
+            ui.label("请先加载分子结构。");
+        }
         changed
     }
 }
