@@ -509,11 +509,11 @@ pub fn write_dx(grid: &VolumeGrid) -> String {
         grid.origin[0], grid.origin[1], grid.origin[2]
     )
     .unwrap();
-    for i in 0..3 {
+    for axis in &grid.axis_vectors {
         writeln!(
             out,
             "delta {:12.6E} {:12.6E} {:12.6E}",
-            grid.axis_vectors[i][0], grid.axis_vectors[i][1], grid.axis_vectors[i][2]
+            axis[0], axis[1], axis[2]
         )
         .unwrap();
     }
