@@ -98,8 +98,13 @@ pub fn extract_rings_by_templates(
     // 按残基索引聚合原子索引（有序存储保证确定性）
     let mut residue_atoms: HashMap<i32, Vec<usize>> = HashMap::new();
     let mut residue_order: Vec<i32> = Vec::new();
-    for i in 0..mol.atoms.len() {
-        let r_idx = mol.atoms.residue_indices[i];
+    for (i, &r_idx) in mol
+        .atoms
+        .residue_indices
+        .iter()
+        .enumerate()
+        .take(mol.atoms.len())
+    {
         if !residue_atoms.contains_key(&r_idx) {
             residue_order.push(r_idx);
         }
