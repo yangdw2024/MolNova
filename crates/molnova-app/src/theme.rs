@@ -434,6 +434,18 @@ pub fn apply_studio_theme_full(
 
     v.window_corner_radius = CornerRadius::same(wr);
     v.menu_corner_radius = CornerRadius::same(r.saturating_add(1));
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 1,
+        color: Color32::from_black_alpha(if p.is_dark { 150 } else { 42 }),
+    };
+    v.window_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 20,
+        spread: 1,
+        color: Color32::from_black_alpha(if p.is_dark { 170 } else { 48 }),
+    };
     v.widgets.noninteractive.corner_radius = CornerRadius::same(r);
     v.widgets.inactive.corner_radius = CornerRadius::same(r);
     v.widgets.hovered.corner_radius = CornerRadius::same(r);
@@ -473,12 +485,100 @@ pub fn studio_card<R>(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             if let Some(t) = title {
-                ui.label(RichText::new(t).strong().size(13.0).color(title_color));
+                ui.add(egui::Label::new(RichText::new(t).strong().size(13.0).color(title_color)).wrap());
                 ui.add_space(4.0);
             }
             add_contents(ui)
         })
         .inner
+}
+
+/// 可折叠现代圆角卡片容器（带折叠箭头 + 可选「弹出独立窗 ↗」按钮，彻底消灭死面板）
+pub fn collapsible_studio_card<R: Default>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    default_open: bool,
+    help_tip: Option<&str>,
+    on_popout: Option<&mut bool>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let vis = ui.visuals();
+    let fill = vis.window_fill;
+    let border = vis.window_stroke.color;
+    let accent = vis.widgets.active.bg_stroke.color;
+    let title_color = if vis.dark_mode {
+        Color32::from_rgb(
+            accent.r().saturating_add(52),
+            accent.g().saturating_add(52),
+            accent.b().saturating_add(52),
+        )
+    } else {
+        blend_color(accent, Color32::BLACK, 0.18)
+    };
+
+    let state_id = ui.make_persistent_id(id_salt);
+    let mut is_open = ui.data_mut(|d| *d.get_temp_mut_or(state_id, default_open));
+    let mut ret = R::default();
+
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(vis.widgets.noninteractive.corner_radius)
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let arrow = if is_open { "▾" } else { "▸" };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("{arrow} {title}"))
+                                .strong()
+                                .size(13.0)
+                                .color(title_color),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    is_open = !is_open;
+                }
+                if let Some(tip) = help_tip {
+                    help_badge(ui, tip);
+                }
+                if let Some(pop) = on_popout
+                    && ui
+                        .small_button("↗")
+                        .on_hover_text("弹出为独立可缩放窗口 / Pop out to floating window")
+                        .clicked()
+                    {
+                        *pop = true;
+                    }
+            });
+            if is_open {
+                ui.add_space(4.0);
+                ret = add_contents(ui);
+            }
+        });
+
+    ui.data_mut(|d| d.insert_temp(state_id, is_open));
+    ret
+}
+
+/// 极简「?」交互提示徽章，悬停显示算法说明或操作步骤
+pub fn help_badge(ui: &mut egui::Ui, tip: &str) {
+    let vis = ui.visuals();
+    let badge_col = if vis.dark_mode {
+        Color32::from_rgb(148, 163, 184)
+    } else {
+        Color32::from_rgb(71, 85, 105)
+    };
+    ui.add(
+        egui::Label::new(RichText::new("ⓘ").size(12.0).color(badge_col))
+            .sense(Sense::hover()),
+    )
+    .on_hover_text(tip);
 }
 
 /// 视口浮动 HUD 交互返回动作
@@ -513,7 +613,7 @@ pub fn draw_viewport_hud(
         "viewport_camera_hud",
     )))
     .anchor(egui::Align2::RIGHT_TOP, Vec2::new(offset_x, 78.0))
-    .order(egui::Order::Foreground)
+    .order(egui::Order::Middle)
     .show(ctx, |ui| {
         let wf = ui.visuals().window_fill;
         let wb = ui.visuals().window_stroke.color;
@@ -745,4 +845,119 @@ pub fn draw_viewport_hud(
     });
 
     action
+}
+
+/// Return an expansive drag boundary covering the full application viewport + generous overflow
+/// so floating studio windows are never boxed in by sidebars, toolbars, or canvas HUDs.
+pub fn unconfined_window_rect(ctx: &egui::Context) -> egui::Rect {
+    let screen = ctx.content_rect();
+    egui::Rect::from_min_max(
+        egui::pos2(screen.min.x - 240.0, screen.min.y),
+        egui::pos2(screen.max.x + 240.0, screen.max.y + 240.0),
+    )
+}
+
+/// Compute a guaranteed-visible centered initial position for floating windows.
+pub fn centered_window_pos(ctx: &egui::Context, default_w: f32, default_h: f32) -> Pos2 {
+    let sc = ctx.content_rect();
+    Pos2::new(
+        (sc.center().x - default_w * 0.5).clamp(sc.min.x + 16.0, (sc.max.x - 160.0).max(sc.min.x + 16.0)),
+        (sc.center().y - default_h * 0.5).clamp(sc.min.y + 68.0, (sc.max.y - 120.0).max(sc.min.y + 68.0)),
+    )
+}
+
+/// Interactive horizontal splitter bar (drag up/down) with resize cursor and grip indicator.
+pub fn draggable_hsplitter(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    height_px: &mut f32,
+    min_h: f32,
+    max_h: f32,
+    dark: bool,
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        let avail_w = ui.available_width().max(48.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 9.0), Sense::click_and_drag());
+        let hovered = resp.hovered() || resp.dragged();
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let line_col = if resp.dragged() {
+            Color32::from_rgb(56, 189, 248)
+        } else if hovered {
+            if dark {
+                Color32::from_rgb(110, 155, 220)
+            } else {
+                Color32::from_rgb(37, 99, 235)
+            }
+        } else if dark {
+            Color32::from_rgba_unmultiplied(120, 134, 158, 95)
+        } else {
+            Color32::from_rgba_unmultiplied(135, 148, 172, 125)
+        };
+        let y = rect.center().y;
+        let p = ui.painter();
+        p.line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+            Stroke::new(1.0, line_col),
+        );
+        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(44.0, 4.0));
+        p.rect_filled(pill, CornerRadius::same(2), line_col);
+
+        if resp.dragged() {
+            let max_clamped = max_h.max(min_h);
+            *height_px = (*height_px + resp.drag_delta().y).clamp(min_h, max_clamped);
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// Interactive vertical splitter bar (drag left/right) with resize cursor and grip indicator.
+pub fn draggable_vsplitter(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    left_width_px: &mut f32,
+    min_w: f32,
+    max_w: f32,
+    dark: bool,
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        let avail_h = ui.available_height().max(48.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(9.0, avail_h), Sense::click_and_drag());
+        let hovered = resp.hovered() || resp.dragged();
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let line_col = if resp.dragged() {
+            Color32::from_rgb(56, 189, 248)
+        } else if hovered {
+            if dark {
+                Color32::from_rgb(110, 155, 220)
+            } else {
+                Color32::from_rgb(37, 99, 235)
+            }
+        } else if dark {
+            Color32::from_rgba_unmultiplied(120, 134, 158, 95)
+        } else {
+            Color32::from_rgba_unmultiplied(135, 148, 172, 125)
+        };
+        let x = rect.center().x;
+        let p = ui.painter();
+        p.line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+            Stroke::new(1.0, line_col),
+        );
+        let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(4.0, 40.0));
+        p.rect_filled(pill, CornerRadius::same(2), line_col);
+
+        if resp.dragged() {
+            let max_clamped = max_w.max(min_w);
+            *left_width_px = (*left_width_px + resp.drag_delta().x).clamp(min_w, max_clamped);
+            changed = true;
+        }
+    });
+    changed
 }

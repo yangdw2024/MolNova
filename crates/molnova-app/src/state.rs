@@ -186,6 +186,11 @@ pub struct AppState {
     pub analysis_studio: crate::analysis_studio::AnalysisStudioState,
     pub pending_export_svg: Option<String>,
     pub pending_export_g16_bundle: bool,
+    /// 统一全格式导出中心（图像/结构/量化/3D网格/数据/Tcl脚本）
+    pub export_studio: crate::export_studio::ExportStudioState,
+    pub pending_export_action: Option<crate::export_studio::ExportAction>,
+    /// 透明白盒可调工作流配方（每步可见/可勾选/可改参/可转脚本）
+    pub workflow_studio: crate::workflows::WorkflowStudioState,
 }
 
 impl Default for AppState {
@@ -308,7 +313,53 @@ impl AppState {
             analysis_studio: crate::analysis_studio::AnalysisStudioState::default(),
             pending_export_svg: None,
             pending_export_g16_bundle: false,
+            export_studio: crate::export_studio::ExportStudioState::default(),
+            pending_export_action: None,
+            workflow_studio: crate::workflows::WorkflowStudioState::default(),
         }
+    }
+
+    /// 导出当前场景的完整 VMD-Tcl 复现脚本快照
+    pub fn generate_scene_tcl_snapshot(&self) -> String {
+        let mut out = String::from("# MolNova v4.2 Reproducible Scene Script (VMD-Tcl compatible)\n");
+        if self.hide_hydrogens {
+            out.push_str("hide element H\n");
+        }
+        match self.camera.projection {
+            molnova_render::camera::ProjectionMode::Orthographic => {
+                out.push_str("display projection Orthographic\n");
+            }
+            molnova_render::camera::ProjectionMode::Perspective => {
+                out.push_str("display projection Perspective\n");
+            }
+        }
+        if self.show_unit_cell {
+            out.push_str("pbc box -color blue\n");
+        }
+        if self.multi_layer_enabled && !self.layers.is_empty() {
+            out.push_str("mol delrep all top\n");
+            for (idx, l) in self.layers.iter().enumerate() {
+                if !l.enabled {
+                    continue;
+                }
+                let rep = match l.draw_mode {
+                    crate::layers::LayerDrawMode::Licorice => format!("Licorice {:.2}", l.bond_radius),
+                    crate::layers::LayerDrawMode::BallStick
+                    | crate::layers::LayerDrawMode::Hyperball => "CPK".to_string(),
+                    crate::layers::LayerDrawMode::Spacefill => "VDW".to_string(),
+                    crate::layers::LayerDrawMode::Wireframe => "Lines 1.0".to_string(),
+                    crate::layers::LayerDrawMode::Points => "Points".to_string(),
+                };
+                out.push_str(&format!(
+                    "# Layer {}: {}\nmol representation {rep}\nmol selection {}\nmol material Transparent {:.2}\nmol addrep top\n",
+                    idx + 1,
+                    l.name,
+                    l.selection_expr,
+                    l.opacity
+                ));
+            }
+        }
+        out
     }
 
     /// 聚焦镜头到指定原子索引子集（不修改显隐状态）

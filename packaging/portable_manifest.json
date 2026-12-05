@@ -3,21 +3,21 @@
     "product":  "MolNova v4.2.0",
     "version":  "4.2.0",
     "archive":  "dist/MolNova-portable.zip",
-    "archive_bytes":  5456946,
-    "archive_sha256":  "26045d499b0cd518e2de317e7f1685f0d2aba210084b0a2a075b4b5ce254d19d",
+    "archive_bytes":  5535697,
+    "archive_sha256":  "671ae04f327074b7f4cf440c5c308b7070aa5a050b98fc128f27f18352e6cf82",
     "signed":  false,
     "signing_notice":  "未签名 (Unsigned binary); verify SHA256SUMS.txt before execution.",
     "contains_python_or_conda":  false,
     "files":  [
                   {
                       "path":  "LICENSE",
-                      "bytes":  1069,
-                      "sha256":  "33a11958616b422fc5d98fdfb9219775f6e12b661b7530955e8d5ed2c51abaee"
+                      "bytes":  1090,
+                      "sha256":  "92ac1ee407a6d48654fd2ff89607bb49c02ce6b256f71f359ae1e9807d8c1ae7"
                   },
                   {
                       "path":  "MolNova.exe",
-                      "bytes":  12578816,
-                      "sha256":  "2812d6b86b44f642bc6eeeca92bf689e772c729691a2109949ec8f9429225328"
+                      "bytes":  12785664,
+                      "sha256":  "ca04e957c640eaf379cfd36b1bd71fd767844414ab44d94b4528bd0625e587d8"
                   },
                   {
                       "path":  "MolNova.exe.manifest",
@@ -47,7 +47,7 @@
                   {
                       "path":  "SHA256SUMS.txt",
                       "bytes":  588,
-                      "sha256":  "c260f6ae70ae6c98c6fc630aa29e81e3d034c81390670d4e1eada7dfb622843a"
+                      "sha256":  "e49ba2f5ea151479e0637ec18f279aca539fdc0a320f00b6afac641817482d0f"
                   }
               ]
 }

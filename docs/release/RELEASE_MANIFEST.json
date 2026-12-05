@@ -9,7 +9,7 @@
   "reproducible_build_command": "cargo build --release --locked --workspace",
   "cargo_lock": {
     "path": "Cargo.lock",
-    "sha256": "dd400e5d1b456d6635fe546743fb907e0252c011d87964ef05dd0fc65610f281"
+    "sha256": "2e65607e1ab9bc5167dd6cf944cb1fb8b1adabe637bea5502ba2886f5a3f2ac6"
   },
   "build_environment": {
     "target_triple": "x86_64-pc-windows-msvc",
@@ -22,14 +22,14 @@
   "artifacts": {
     "release_exe": {
       "path": "target/release/molnova.exe",
-      "bytes": 12578816,
-      "sha256": "2812d6b86b44f642bc6eeeca92bf689e772c729691a2109949ec8f9429225328",
+      "bytes": 12785664,
+      "sha256": "ca04e957c640eaf379cfd36b1bd71fd767844414ab44d94b4528bd0625e587d8",
       "signed": false
     },
     "portable_zip": {
       "path": "dist/MolNova-portable.zip",
-      "bytes": 5456946,
-      "sha256": "26045d499b0cd518e2de317e7f1685f0d2aba210084b0a2a075b4b5ce254d19d",
+      "bytes": 5535697,
+      "sha256": "671ae04f327074b7f4cf440c5c308b7070aa5a050b98fc128f27f18352e6cf82",
       "manifest": "packaging/portable_manifest.json",
       "signed": false
     },

@@ -19,6 +19,21 @@ pub fn pick_open_molecular_file() -> Option<PathBuf> {
     }
 }
 
+/// Open a native Windows save dialog with custom title, filter label, and default extension.
+pub fn pick_save_file_with_ext(title: &str, filter_label: &str, ext: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let clean_ext = ext.trim_start_matches('.');
+        let filter = format!("{filter_label} (*.{clean_ext})\0*.{clean_ext}\0All Files (*.*)\0*.*\0\0");
+        win32_file_dialog(true, title, &filter, Some(clean_ext))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, filter_label, ext);
+        None
+    }
+}
+
 /// Open a native Windows save dialog for exporting PNG images.
 pub fn pick_save_png_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]

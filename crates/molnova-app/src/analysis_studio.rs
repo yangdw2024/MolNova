@@ -135,6 +135,14 @@ pub struct AnalysisStudioState {
     pub slice_source_color_cube: bool,
     pub slice_2d: Option<VolumeSlice2D>,
     pub qc_analysis_error: Option<String>,
+    /// 宽屏图表面板可拖拽左右分割宽度 (px)
+    pub plot_split_width: f32,
+    /// Dimer 列表可拖拽高度 (px)
+    pub dimer_list_height: f32,
+    /// 非共价作用列表可拖拽高度 (px)
+    pub noncovalent_list_height: f32,
+    /// 触发分析工作室独立浮窗居中复位
+    pub reset_window_pos: bool,
 }
 
 impl Default for AnalysisStudioState {
@@ -183,6 +191,10 @@ impl Default for AnalysisStudioState {
             slice_source_color_cube: false,
             slice_2d: None,
             qc_analysis_error: None,
+            plot_split_width: 440.0,
+            dimer_list_height: 220.0,
+            noncovalent_list_height: 160.0,
+            reset_window_pos: false,
         }
     }
 }
@@ -271,20 +283,53 @@ impl AnalysisStudioState {
             return act;
         }
         let mut open = self.detached_window_open;
-        egui::Window::new(if zh {
+        let mut win = egui::Window::new(if zh {
             "MolNova 科研分析工作室（OPV 形貌 · MD 动力学 · 相互作用 · 量化体积）"
         } else {
             "MolNova Scientific Analysis Studio"
         })
+        .id(egui::Id::from(egui::ViewportId::from_hash_of(
+            "molnova_detached_analysis_studio_win",
+        )))
         .open(&mut open)
+        .default_pos(crate::theme::centered_window_pos(ctx, 920.0, 620.0))
         .default_size([920.0, 620.0])
-        .min_size([600.0, 420.0])
+        .min_size([340.0, 260.0])
+        .constrain_to(crate::theme::unconfined_window_rect(ctx))
         .resizable(true)
-        .collapsible(true)
-        .show(ctx, |ui| {
-            self.ui_tab_bar(ui, zh);
+        .collapsible(true);
+
+        if self.reset_window_pos {
+            let sc = ctx.content_rect();
+            let w = (sc.width() * 0.80).clamp(440.0, 960.0);
+            let h = (sc.height() * 0.80).clamp(360.0, 660.0);
+            win = win.current_pos(egui::pos2(
+                (sc.center().x - w * 0.5).max(8.0),
+                (sc.center().y - h * 0.5).max(8.0),
+            ));
+            self.reset_window_pos = false;
+        }
+
+        win.show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.ui_tab_bar(ui, zh);
+                if ui
+                    .small_button(if zh { "居中复位" } else { "Reset Pos" })
+                    .on_hover_text(if zh {
+                        "窗口可拖出侧栏范围；点击可将窗口位置与分割线重置"
+                    } else {
+                        "Reset window position and splitters"
+                    })
+                    .clicked()
+                {
+                    self.reset_window_pos = true;
+                    self.plot_split_width = 440.0;
+                    self.dimer_list_height = 220.0;
+                    self.noncovalent_list_height = 160.0;
+                }
+            });
             ui.separator();
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt("wide_analysis_studio_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -382,11 +427,16 @@ impl AnalysisStudioState {
                 "OSC Morphology, Herman Orientation & 3D Percolation"
             }),
             |ui| {
-                ui.horizontal(|ui| {
+                let field_w = if wide {
+                    150.0
+                } else {
+                    (ui.available_width() - 78.0).clamp(90.0, 180.0)
+                };
+                ui.horizontal_wrapped(|ui| {
                     ui.label(if zh { "给体残基:" } else { "Donor:" });
-                    ui.add(egui::TextEdit::singleline(&mut self.donor_expr).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.donor_expr).desired_width(field_w));
                     ui.label(if zh { "受体:" } else { "Acceptor:" });
-                    ui.add(egui::TextEdit::singleline(&mut self.acceptor_expr).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.acceptor_expr).desired_width(field_w));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
@@ -399,12 +449,12 @@ impl AnalysisStudioState {
                     );
                     ui.checkbox(&mut self.use_pbc, if zh { "PBC 最小镜像" } else { "PBC MIC" });
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button(if zh {
-                            "运行 OPV 全套形貌 + 取向 + 渗流 + π–π 分析"
+                            "运行 OPV 形貌 + 取向 + 渗流分析"
                         } else {
-                            "Run Full OSC Morphology Analysis"
+                            "Run OSC Morphology Analysis"
                         })
                         .clicked()
                     {
@@ -512,36 +562,61 @@ impl AnalysisStudioState {
                     let d_hist = rep.donor_angle_hist.as_slice();
                     let a_hist = rep.acceptor_angle_hist.as_slice();
                     if wide {
-                        ui.columns(2, |cols| {
-                            draw_histogram_plot(
-                                &mut cols[0],
-                                dark,
-                                "核心共轭平面取向角分布 (0°=Face-on, 90°=Edge-on)",
-                                "Tilt Angle (°)",
-                                "%",
-                                &rep.angle_bin_centers_deg,
-                                &[
-                                    ("Donor", Color32::from_rgb(56, 189, 248), d_hist),
-                                    ("Acceptor", Color32::from_rgb(249, 115, 22), a_hist),
-                                ],
-                                plot_h,
+                        let avail_w = ui.available_width().max(320.0);
+                        let left_w = self
+                            .plot_split_width
+                            .clamp(160.0, (avail_w - 180.0).max(180.0));
+                        let right_w = (avail_w - left_w - 14.0).max(160.0);
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(left_w, plot_h + 44.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    draw_histogram_plot(
+                                        ui,
+                                        dark,
+                                        "核心共轭平面取向角分布 (0°=Face-on, 90°=Edge-on)",
+                                        "Tilt Angle (°)",
+                                        "%",
+                                        &rep.angle_bin_centers_deg,
+                                        &[
+                                            ("Donor", Color32::from_rgb(56, 189, 248), d_hist),
+                                            ("Acceptor", Color32::from_rgb(249, 115, 22), a_hist),
+                                        ],
+                                        plot_h,
+                                    );
+                                },
                             );
-                            let vmax = rep.heatmap_counts.iter().copied().fold(1.0f32, f32::max);
-                            draw_2d_heatmap_plot(
-                                &mut cols[1],
+                            crate::theme::draggable_vsplitter(
+                                ui,
+                                "osc_plots_vsplit",
+                                &mut self.plot_split_width,
+                                160.0,
+                                (avail_w - 180.0).max(180.0),
                                 dark,
-                                "π–π 堆积联合分布热力图 (间距 vs 平面夹角)",
-                                "d_min (Å)",
-                                "Angle (°)",
-                                rep.heatmap_nx,
-                                rep.heatmap_ny,
-                                &rep.heatmap_counts,
-                                0.0,
-                                vmax,
-                                HeatmapColorScale::ThermalOrange,
-                                (2.5, 6.1),
-                                (0.0, 90.0),
-                                plot_h,
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(right_w, plot_h + 44.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let vmax = rep.heatmap_counts.iter().copied().fold(1.0f32, f32::max);
+                                    draw_2d_heatmap_plot(
+                                        ui,
+                                        dark,
+                                        "π–π 堆积联合分布热力图 (间距 vs 平面夹角)",
+                                        "d_min (Å)",
+                                        "Angle (°)",
+                                        rep.heatmap_nx,
+                                        rep.heatmap_ny,
+                                        &rep.heatmap_counts,
+                                        0.0,
+                                        vmax,
+                                        HeatmapColorScale::ThermalOrange,
+                                        (2.5, 6.1),
+                                        (0.0, 90.0),
+                                        plot_h,
+                                    );
+                                },
                             );
                         });
                     } else {
@@ -642,12 +717,10 @@ impl AnalysisStudioState {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(if zh { "G16 泛函:" } else { "Route:" });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut legacy.gjf_route_card)
-                            .desired_width(if wide { 360.0 } else { 190.0 }),
-                    );
+                    let w = (ui.available_width() - 68.0).clamp(110.0, if wide { 380.0 } else { 220.0 });
+                    ui.add(egui::TextEdit::singleline(&mut legacy.gjf_route_card).desired_width(w));
                 });
 
                 if self.osc_report.is_none() {
@@ -703,9 +776,10 @@ impl AnalysisStudioState {
                         }
                     });
 
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("osc_dimer_list_scroll")
-                        .max_height(if wide { 240.0 } else { 170.0 })
+                        .max_height(self.dimer_list_height.clamp(90.0, 560.0))
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (orig_idx, d) in filtered {
                                 let selected = self.active_osc_dimer_idx == Some(orig_idx);
@@ -732,6 +806,14 @@ impl AnalysisStudioState {
                                 }
                             }
                         });
+                    crate::theme::draggable_hsplitter(
+                        ui,
+                        "osc_dimer_list_hsplit",
+                        &mut self.dimer_list_height,
+                        90.0,
+                        560.0,
+                        dark,
+                    );
                 }
             },
         );
@@ -801,9 +883,10 @@ impl AnalysisStudioState {
                         );
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(if zh { "目标选区:" } else { "Selection:" });
-                    ui.add(egui::TextEdit::singleline(&mut self.md_atom_expr).desired_width(170.0));
+                    let w = (ui.available_width() - 72.0).clamp(100.0, 220.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.md_atom_expr).desired_width(w));
                 });
 
                 ui.horizontal_wrapped(|ui| {
@@ -1056,7 +1139,7 @@ impl AnalysisStudioState {
                         if zh { "3D 视口叠加彩色虚线" } else { "3D Dashed Overlay" },
                     );
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button(if zh {
                             "O(N) 空间哈希全体系扫描"
@@ -1089,9 +1172,10 @@ impl AnalysisStudioState {
                 if let Some(ref rep) = self.noncovalent_report
                     && !rep.contacts.is_empty()
                 {
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("noncovalent_list_scroll")
-                        .max_height(130.0)
+                        .max_height(self.noncovalent_list_height.clamp(80.0, 520.0))
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for c in rep.contacts.iter().take(60) {
                                 let row = format!(
@@ -1109,6 +1193,14 @@ impl AnalysisStudioState {
                                 }
                             }
                         });
+                    crate::theme::draggable_hsplitter(
+                        ui,
+                        "noncovalent_list_hsplit",
+                        &mut self.noncovalent_list_height,
+                        80.0,
+                        520.0,
+                        dark,
+                    );
                 }
             },
         );
@@ -1124,11 +1216,12 @@ impl AnalysisStudioState {
                 "Spatial RDF g(r) + CN N(r) & 1D Density Profile ρ(z)"
             }),
             |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let w = (ui.available_width() * 0.40).clamp(76.0, 140.0);
                     ui.label("A:");
-                    ui.add(egui::TextEdit::singleline(&mut legacy.rdf_group_a_expr).desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(&mut legacy.rdf_group_a_expr).desired_width(w));
                     ui.label("B:");
-                    ui.add(egui::TextEdit::singleline(&mut legacy.rdf_group_b_expr).desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(&mut legacy.rdf_group_b_expr).desired_width(w));
                     if ui.button(if zh { "高速 RDF+N(r)" } else { "Fast RDF+N(r)" }).clicked() {
                         legacy.rdf_error = None;
                         if let Some(m) = mol {

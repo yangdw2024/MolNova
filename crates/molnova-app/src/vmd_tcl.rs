@@ -980,9 +980,14 @@ pub fn ui_tcl_console_window(app: &mut AppState, ctx: &egui::Context) {
     } else {
         "VMD-Tcl Command Console & Script Runner"
     })
+    .id(egui::Id::from(egui::ViewportId::from_hash_of(
+        "vmd_tcl_console_win",
+    )))
     .open(&mut open)
+    .default_pos(crate::theme::centered_window_pos(ctx, 620.0, 520.0))
     .default_size([620.0, 520.0])
-    .min_size([380.0, 280.0])
+    .min_size([320.0, 220.0])
+    .constrain_to(crate::theme::unconfined_window_rect(ctx))
     .resizable(true)
     .collapsible(true)
     .show(ctx, |ui| {
@@ -1076,10 +1081,11 @@ pub fn ui_tcl_console_window(app: &mut AppState, ctx: &egui::Context) {
             .strong()
             .small(),
         );
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("tcl_script_editor_scroll")
             .min_scrolled_height(editor_h)
             .max_height(editor_h)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_sized(
                     [ui.available_width(), editor_h],
@@ -1094,41 +1100,30 @@ pub fn ui_tcl_console_window(app: &mut AppState, ctx: &egui::Context) {
             });
 
         // 可拖拽高度分隔条（鼠标上下拖动即可实时分配编辑区与日志区高度）
-        let (sep_rect, sep_resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 10.0),
-            egui::Sense::drag(),
-        );
-        let hovered = sep_resp.hovered() || sep_resp.dragged();
-        if hovered {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        let mut editor_px = editor_h;
+        if crate::theme::draggable_hsplitter(
+            ui,
+            "tcl_editor_log_hsplit",
+            &mut editor_px,
+            60.0,
+            (usable_h - 48.0).max(60.0),
+            ui.visuals().dark_mode,
+        ) {
+            app.tcl_console.editor_split_ratio = (editor_px / usable_h.max(1.0)).clamp(0.18, 0.84);
         }
-        if sep_resp.dragged() {
-            let dy = sep_resp.drag_delta().y;
-            app.tcl_console.editor_split_ratio =
-                (app.tcl_console.editor_split_ratio + dy / usable_h.max(1.0)).clamp(0.20, 0.80);
-        }
-        let bar_col = if hovered {
-            ui.visuals().selection.stroke.color
-        } else {
-            ui.visuals().window_stroke.color
-        };
-        ui.painter().hline(
-            sep_rect.x_range(),
-            sep_rect.center().y,
-            egui::Stroke::new(if hovered { 2.0 } else { 1.0 }, bar_col),
-        );
 
-        // 执行输出日志（自动填满剩余窗口高度）
+        // 执行输出日志（自动填满剩余窗口高度，支持双向滚动）
         ui.label(
             egui::RichText::new(if zh { "执行输出日志（拖动上方分隔线或窗口边缘可自由调高）" } else { "Console Output" })
                 .strong()
                 .small(),
         );
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("tcl_console_log_scroll")
             .stick_to_bottom(true)
             .min_scrolled_height(log_h)
             .max_height(log_h)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (is_err, line) in &app.tcl_console.logs {
                     let rt = egui::RichText::new(line).monospace().size(12.0);

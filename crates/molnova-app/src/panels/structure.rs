@@ -51,6 +51,7 @@ pub struct StructureTree {
     pub page_offset: u64,
     pub last_rendered_rows: usize,
     pub warning_message: Option<String>,
+    pub tree_height: f32,
 }
 
 impl Default for StructureTree {
@@ -63,6 +64,7 @@ impl Default for StructureTree {
             page_offset: 0,
             last_rendered_rows: 0,
             warning_message: None,
+            tree_height: 320.0,
         }
     }
 }
@@ -277,9 +279,11 @@ impl StructureTree {
         let total_rows = rows.len();
         let mut rendered_count = 0usize;
 
-        egui::ScrollArea::vertical()
+        let dark_mode = ui.visuals().dark_mode;
+        egui::ScrollArea::both()
             .id_salt("structure_tree_scroll")
-            .max_height(320.0)
+            .max_height(self.tree_height.clamp(100.0, 680.0))
+            .auto_shrink([false, false])
             .show_rows(ui, row_height, total_rows, |ui, row_range| {
                 for r in &rows[row_range] {
                     rendered_count += 1;
@@ -333,6 +337,14 @@ impl StructureTree {
                     }
                 }
             });
+        crate::theme::draggable_hsplitter(
+            ui,
+            "structure_tree_hsplit",
+            &mut self.tree_height,
+            100.0,
+            680.0,
+            dark_mode,
+        );
 
         self.last_rendered_rows = rendered_count;
         clicked_atom

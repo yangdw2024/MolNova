@@ -399,63 +399,139 @@ impl MeasurementPanel {
         std::fs::write(path, self.to_csv())
     }
 
-    pub fn render_ui(&mut self, ui: &mut egui::Ui, _molecule: Option<&Molecule>) {
-        ui.collapsing("Measurements", |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(self.mode == MeasureKind::Distance, "Dist (2)")
-                    .clicked()
-                {
-                    self.set_mode(MeasureKind::Distance);
-                }
-                if ui
-                    .selectable_label(self.mode == MeasureKind::Angle, "Angle (3)")
-                    .clicked()
-                {
-                    self.set_mode(MeasureKind::Angle);
-                }
-                if ui
-                    .selectable_label(self.mode == MeasureKind::Dihedral, "Dihedral (4)")
-                    .clicked()
-                {
-                    self.set_mode(MeasureKind::Dihedral);
-                }
+    pub fn render_ui(&mut self, ui: &mut egui::Ui, molecule: Option<&Molecule>) {
+        self.render_ui_localized(ui, molecule, false);
+    }
+
+    pub fn render_ui_localized(
+        &mut self,
+        ui: &mut egui::Ui,
+        _molecule: Option<&Molecule>,
+        zh: bool,
+    ) {
+        ui.label(
+            egui::RichText::new(if zh {
+                "步骤：① 选模式 → ② 在 3D 画布左键依次点击原子 → ③ 自动标注并支持复制 CSV"
+            } else {
+                "Steps: 1. Pick mode -> 2. Left-click atoms in 3D canvas -> 3. Read & copy CSV"
+            })
+            .small()
+            .weak(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(
+                    self.mode == MeasureKind::Distance,
+                    if zh { "距离 (2原子)" } else { "Dist (2)" },
+                )
+                .clicked()
+            {
+                self.set_mode(MeasureKind::Distance);
+            }
+            if ui
+                .selectable_label(
+                    self.mode == MeasureKind::Angle,
+                    if zh { "键角 (3原子)" } else { "Angle (3)" },
+                )
+                .clicked()
+            {
+                self.set_mode(MeasureKind::Angle);
+            }
+            if ui
+                .selectable_label(
+                    self.mode == MeasureKind::Dihedral,
+                    if zh { "二面角 (4原子)" } else { "Dihedral (4)" },
+                )
+                .clicked()
+            {
+                self.set_mode(MeasureKind::Dihedral);
+            }
+        });
+        ui.checkbox(
+            &mut self.use_pbc,
+            if zh {
+                "启用周期性最小镜像 (PBC)"
+            } else {
+                "Use PBC (Minimum Image)"
+            },
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(if zh {
+                format!(
+                    "已点选: {}/{}",
+                    self.pending_atoms.len(),
+                    self.mode.required_atoms()
+                )
+            } else {
+                format!(
+                    "Picked: {}/{}",
+                    self.pending_atoms.len(),
+                    self.mode.required_atoms()
+                )
             });
-            ui.checkbox(&mut self.use_pbc, "Use PBC (Minimum Image)");
-            ui.label(format!(
-                "Picked: {}/{}",
-                self.pending_atoms.len(),
-                self.mode.required_atoms()
-            ));
-            let ready = self.pending_atoms.len() == self.mode.required_atoms();
-            if !ready {
-                ui.small(format!(
+            let mut remove_idx: Option<usize> = None;
+            for (idx, aid) in self.pending_atoms.iter().enumerate() {
+                if ui
+                    .small_button(format!("#{} ×", aid.0))
+                    .on_hover_text(if zh { "点击移除此待测原子" } else { "Remove picked atom" })
+                    .clicked()
+                {
+                    remove_idx = Some(idx);
+                }
+            }
+            if let Some(ri) = remove_idx {
+                self.pending_atoms.remove(ri);
+            }
+        });
+        let ready = self.pending_atoms.len() == self.mode.required_atoms();
+        if !ready {
+            let kind_zh = match self.mode {
+                MeasureKind::Distance => "距离",
+                MeasureKind::Angle => "键角",
+                MeasureKind::Dihedral => "二面角",
+            };
+            ui.small(if zh {
+                format!(
+                    "请在 3D 视口再点击 {} 个不重复原子以测量{} ({})",
+                    self.mode.required_atoms().saturating_sub(self.pending_atoms.len()),
+                    kind_zh,
+                    self.mode.unit()
+                )
+            } else {
+                format!(
                     "Select {} distinct atoms to measure {} ({})",
                     self.mode.required_atoms(),
                     self.mode.label(),
                     self.mode.unit()
-                ));
-            }
-            if let Some(err) = &self.last_error {
-                ui.colored_label(egui::Color32::from_rgb(240, 100, 100), err);
-            }
-            if ui.button("Clear Measurements").clicked() {
-                self.clear_records();
-            }
-            let mut copy_row: Option<String> = None;
-            for (idx, r) in self.records.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("#{} {}", idx + 1, r.overlay_label()));
-                    if ui.button("Copy CSV").clicked() {
-                        let row = r.to_csv_row();
-                        ui.ctx().copy_text(row.clone());
-                        copy_row = Some(row);
-                    }
-                });
-            }
-            if copy_row.is_some() {
-                self.last_copied_csv_row = copy_row;
-            }
-        });
+                )
+            });
+        }
+        if let Some(err) = &self.last_error {
+            ui.colored_label(egui::Color32::from_rgb(240, 100, 100), err);
+        }
+        if ui
+            .button(if zh { "清空测量记录" } else { "Clear Measurements" })
+            .clicked()
+        {
+            self.clear_records();
+        }
+        let mut copy_row: Option<String> = None;
+        for (idx, r) in self.records.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("#{} {}", idx + 1, r.overlay_label()));
+                if ui
+                    .small_button(if zh { "复制 CSV" } else { "Copy CSV" })
+                    .clicked()
+                {
+                    let row = r.to_csv_row();
+                    ui.ctx().copy_text(row.clone());
+                    copy_row = Some(row);
+                }
+            });
+        }
+        if copy_row.is_some() {
+            self.last_copied_csv_row = copy_row;
+        }
     }
 }

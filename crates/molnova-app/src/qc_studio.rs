@@ -695,7 +695,7 @@ pub fn draw_publication_viewport_overlays(
         return;
     }
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
+        egui::Order::Middle,
         egui::Id::from(egui::ViewportId::from_hash_of("molnova_pub_overlays")),
     ));
     let fg = if dark_canvas {

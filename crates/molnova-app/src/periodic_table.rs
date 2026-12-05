@@ -222,6 +222,16 @@ pub struct ProColorPickerState {
     pub hex_input: String,
     pub last_hex_rgb: [u8; 3],
     pub target_mode: ColorPickerTarget,
+    /// 可拖拽调节的周期表网格区高度 (px)
+    pub table_height: f32,
+    /// 可拖拽调节的底部左侧信息栏宽度 (px)
+    pub info_col_width: f32,
+    /// 元素卡片缩放比例 (0.78..=1.25)
+    pub tile_scale: f32,
+    /// 是否折叠上半部周期表以专注拾色器
+    pub collapse_table: bool,
+    /// 触发一次窗口居中复位
+    pub reset_window_pos: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -244,6 +254,11 @@ impl Default for ProColorPickerState {
             hex_input: "#5C6676".to_string(),
             last_hex_rgb: [92, 102, 118],
             target_mode: ColorPickerTarget::Element,
+            table_height: 390.0,
+            info_col_width: 245.0,
+            tile_scale: 0.94,
+            collapse_table: false,
+            reset_window_pos: false,
         }
     }
 }
@@ -544,16 +559,35 @@ pub fn render_periodic_table_window(
     }
 
     let mut is_open = *open;
-    egui::Window::new(if zh {
+    let mut win = egui::Window::new(if zh {
         "全 118 号元素周期表 & 专业色彩定制工作室"
     } else {
         "Full 118-Element Periodic Table & Pro Color Studio"
     })
+    .id(egui::Id::from(egui::ViewportId::from_hash_of(
+        "pro_periodic_color_studio_win",
+    )))
     .open(&mut is_open)
     .resizable(true)
-    .default_size(Vec2::new(1120.0, 680.0))
-    .show(ctx, |ui| {
-        // 顶部栏：编辑目标切换 + 化学家族筛选图例
+    .collapsible(true)
+    .constrain_to(crate::theme::unconfined_window_rect(ctx))
+    .default_pos(crate::theme::centered_window_pos(ctx, 980.0, 680.0))
+    .min_size(Vec2::new(340.0, 260.0))
+    .default_size(Vec2::new(980.0, 680.0));
+
+    if picker_state.reset_window_pos {
+        let sc = ctx.content_rect();
+        let w = (sc.width() * 0.84).clamp(480.0, 1020.0);
+        let h = (sc.height() * 0.84).clamp(380.0, 720.0);
+        win = win.current_pos(Pos2::new(
+            (sc.center().x - w * 0.5).max(8.0),
+            (sc.center().y - h * 0.5).max(8.0),
+        ));
+        picker_state.reset_window_pos = false;
+    }
+
+    win.show(ctx, |ui| {
+        // 顶部栏：编辑目标切换 + 缩放 + 折叠 + 窗口居中复位
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(if zh { "调色目标:" } else { "Target:" }).strong());
             for (t, cn, en) in [
@@ -574,313 +608,450 @@ pub fn render_periodic_table_window(
                 &mut picker_state.only_present_highlight,
                 if zh { "高亮当前分子所含元素" } else { "Highlight Active Elements" },
             );
+            ui.separator();
+            ui.label(RichText::new(if zh { "卡片:" } else { "Scale:" }).small());
+            for (lbl, sc) in [("S", 0.82f32), ("M", 0.94), ("L", 1.10)] {
+                if ui
+                    .selectable_label((picker_state.tile_scale - sc).abs() < 0.03, lbl)
+                    .clicked()
+                {
+                    picker_state.tile_scale = sc;
+                }
+            }
+            if ui
+                .small_button(if picker_state.collapse_table {
+                    if zh { "展开周期表" } else { "Show Table" }
+                } else if zh {
+                    "仅看调色盘"
+                } else {
+                    "Hide Table"
+                })
+                .clicked()
+            {
+                picker_state.collapse_table = !picker_state.collapse_table;
+            }
+            if ui
+                .small_button(if zh { "居中复位" } else { "Reset Pos" })
+                .on_hover_text(if zh {
+                    "窗口可自由拖出画布与侧栏范围；点击可将窗口与分割线恢复默认居中位置"
+                } else {
+                    "Window can be dragged freely beyond sidebars; click to center/reset"
+                })
+                .clicked()
+            {
+                picker_state.reset_window_pos = true;
+                picker_state.table_height = 390.0;
+                picker_state.info_col_width = 245.0;
+                picker_state.collapse_table = false;
+            }
         });
 
         ui.add_space(4.0);
 
         // Google 周期表风格 10 大化学家族彩色图例条
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(picker_state.filter_family.is_none(), if zh { "全部家族" } else { "All Families" })
-                .clicked()
-            {
-                picker_state.filter_family = None;
-            }
-            for fam in ElementFamily::ALL {
-                let active = picker_state.filter_family == Some(fam);
-                let dot = fam.accent_color();
-                let txt = RichText::new(format!("● {}", fam.label(zh))).small().color(if active {
-                    Color32::WHITE
-                } else {
-                    dot
-                });
-                if ui.selectable_label(active, txt).clicked() {
-                    picker_state.filter_family = if active { None } else { Some(fam) };
-                }
-            }
-        });
-
-        ui.separator();
-
-        // 主体：上方完整 18 列 × 10 行（含镧系/锕系）元素周期表卡片网格
-        egui::ScrollArea::both().max_height(375.0).show(ui, |ui| {
-            let tile_w = 54.0_f32;
-            let tile_h = 46.0_f32;
-            let gap = 3.0_f32;
-            let total_w = 18.0 * (tile_w + gap);
-            let total_h = 10.0 * (tile_h + gap) + 10.0;
-            let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
-
-            for z in 1u8..=118u8 {
-                let (row, col) = element_grid_pos(z);
-                let extra_y = if row >= 8 { 10.0 } else { 0.0 };
-                let x = grid_rect.left() + col as f32 * (tile_w + gap);
-                let y = grid_rect.top() + row as f32 * (tile_h + gap) + extra_y;
-                let tile_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, tile_h));
-
-                let fam = element_family(z);
-                let fam_col = fam.accent_color();
-                let count = present_counts[z as usize];
-                let dimmed = picker_state.filter_family.is_some_and(|f| f != fam)
-                    || (picker_state.only_present_highlight && count == 0);
-                let selected =
-                    picker_state.target_mode == ColorPickerTarget::Element && picker_state.selected_z == z;
-
-                let cur_rgb = overrides
-                    .element_rgb
-                    .get(&z)
-                    .copied()
-                    .unwrap_or_else(|| default_element_srgb(z));
-                let cur_col = Color32::from_rgb(cur_rgb[0], cur_rgb[1], cur_rgb[2]);
-                let is_overridden = overrides.element_rgb.contains_key(&z);
-
-                let bg = if dimmed {
-                    if dark_mode {
-                        Color32::from_rgba_unmultiplied(18, 22, 30, 110)
-                    } else {
-                        Color32::from_rgba_unmultiplied(235, 238, 244, 130)
-                    }
-                } else if dark_mode {
-                    Color32::from_rgb(
-                        (20 + (fam_col.r() as u16) / 10) as u8,
-                        (24 + (fam_col.g() as u16) / 10) as u8,
-                        (34 + (fam_col.b() as u16) / 10) as u8,
-                    )
-                } else {
-                    Color32::from_rgb(
-                        (236 + (fam_col.r() as u16) / 14).min(255) as u8,
-                        (238 + (fam_col.g() as u16) / 14).min(255) as u8,
-                        (244 + (fam_col.b() as u16) / 14).min(255) as u8,
-                    )
-                };
-
-                let stroke = if selected {
-                    Stroke::new(2.2, Color32::WHITE)
-                } else if count > 0 {
-                    Stroke::new(1.5, fam_col)
-                } else {
-                    Stroke::new(
-                        1.0,
-                        Color32::from_rgba_unmultiplied(
-                            fam_col.r(),
-                            fam_col.g(),
-                            fam_col.b(),
-                            if dimmed { 45 } else { 140 },
-                        ),
-                    )
-                };
-
-                let resp = ui.interact(tile_rect, ui.scope_id().with(("pt_el", z)), Sense::click());
-                let painter = ui.painter();
-                painter.rect(tile_rect, CornerRadius::same(5), bg, stroke, egui::StrokeKind::Inside);
-
-                // 顶部细色条（Google Material 卡片标志设计）
-                let bar = Rect::from_min_size(tile_rect.min, Vec2::new(tile_w, 3.0));
-                painter.rect_filled(
-                    bar,
-                    CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 },
-                    Color32::from_rgba_unmultiplied(fam_col.r(), fam_col.g(), fam_col.b(), if dimmed { 60 } else { 230 }),
-                );
-
-                let text_alpha = if dimmed { 70 } else { 255 };
-                let primary_txt = if dark_mode {
-                    Color32::from_rgba_unmultiplied(238, 244, 252, text_alpha)
-                } else {
-                    Color32::from_rgba_unmultiplied(20, 28, 42, text_alpha)
-                };
-                let sub_txt = if dark_mode {
-                    Color32::from_rgba_unmultiplied(156, 172, 198, text_alpha)
-                } else {
-                    Color32::from_rgba_unmultiplied(84, 98, 122, text_alpha)
-                };
-
-                // 左上原子序数
-                painter.text(
-                    Pos2::new(tile_rect.left() + 4.0, tile_rect.top() + 5.0),
-                    egui::Align2::LEFT_TOP,
-                    format!("{z}"),
-                    FontId::new(9.5, FontFamily::Proportional),
-                    sub_txt,
-                );
-
-                // 右上实时 3D 渲染色圆点（自定义覆盖加白圈）
-                let dot_center = Pos2::new(tile_rect.right() - 8.5, tile_rect.top() + 10.5);
-                painter.circle(
-                    dot_center,
-                    4.5,
-                    cur_col,
-                    Stroke::new(
-                        if is_overridden { 1.4 } else { 0.7 },
-                        if is_overridden { Color32::WHITE } else { Color32::from_rgb(40, 48, 64) },
-                    ),
-                );
-
-                // 中央元素符号
-                let el = &ELEMENTS[z as usize];
-                painter.text(
-                    Pos2::new(tile_rect.center().x, tile_rect.center().y - 1.0),
-                    egui::Align2::CENTER_CENTER,
-                    el.symbol,
-                    FontId::new(15.0, FontFamily::Proportional),
-                    primary_txt,
-                );
-
-                // 底部中文名 / 原子数徽标
-                let bottom_lbl = if count > 0 {
-                    format!("{}·{}", ZH_NAMES[z as usize], count)
-                } else if zh {
-                    ZH_NAMES[z as usize].to_string()
-                } else {
-                    el.name.chars().take(6).collect()
-                };
-                painter.text(
-                    Pos2::new(tile_rect.center().x, tile_rect.bottom() - 3.0),
-                    egui::Align2::CENTER_BOTTOM,
-                    bottom_lbl,
-                    FontId::new(9.5, FontFamily::Proportional),
-                    if count > 0 { fam_col } else { sub_txt },
-                );
-
-                if resp
-                    .on_hover_text(format!(
-                        "{z} {} ({} / {})\nVdW: {:.2} Å | Cov: {:.2} Å\nRGB: #{:02X}{:02X}{:02X}{}",
-                        el.symbol,
-                        ZH_NAMES[z as usize],
-                        el.name,
-                        el.vdw_radius,
-                        el.covalent_radius,
-                        cur_rgb[0],
-                        cur_rgb[1],
-                        cur_rgb[2],
-                        if count > 0 { format!("\n当前分子含 {count} 个原子") } else { String::new() }
-                    ))
+        if !picker_state.collapse_table {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(picker_state.filter_family.is_none(), if zh { "全部家族" } else { "All Families" })
                     .clicked()
                 {
-                    picker_state.target_mode = ColorPickerTarget::Element;
-                    picker_state.selected_z = z;
+                    picker_state.filter_family = None;
                 }
-            }
-
-            // 镧系 / 锕系左侧标注
-            let p = ui.painter();
-            let lbl_col = Color32::from_rgb(156, 172, 198);
-            p.text(
-                Pos2::new(grid_rect.left() + 4.0, grid_rect.top() + 8.0 * (tile_h + gap) + 32.0),
-                egui::Align2::LEFT_CENTER,
-                if zh { "57-71 镧系" } else { "57-71 La-Lu" },
-                FontId::new(11.0, FontFamily::Proportional),
-                lbl_col,
-            );
-            p.text(
-                Pos2::new(grid_rect.left() + 4.0, grid_rect.top() + 9.0 * (tile_h + gap) + 32.0),
-                egui::Align2::LEFT_CENTER,
-                if zh { "89-103 锕系" } else { "89-103 Ac-Lr" },
-                FontId::new(11.0, FontFamily::Proportional),
-                lbl_col,
-            );
-        });
-
-        ui.separator();
-
-        // 下方：左侧当前对象信息 + 快捷操作，右侧专业级 2D 色图 + HSV/RGB/Hex 拾色器
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_min_width(220.0);
-                match picker_state.target_mode {
-                    ColorPickerTarget::Element => {
-                        let z = picker_state.selected_z.clamp(1, 118);
-                        let el = &ELEMENTS[z as usize];
-                        let fam = element_family(z);
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} ({})",
-                                el.symbol, ZH_NAMES[z as usize], el.name
-                            ))
-                            .strong()
-                            .size(16.0)
-                            .color(fam.accent_color()),
-                        );
-                        ui.label(format!(
-                            "Z = {z}  |  {}",
-                            fam.label(zh)
-                        ));
-                        ui.label(format!(
-                            "VdW: {:.2} Å  |  Cov: {:.2} Å",
-                            el.vdw_radius, el.covalent_radius
-                        ));
-                        if present_counts[z as usize] > 0 {
-                            ui.colored_label(
-                                Color32::from_rgb(56, 189, 248),
-                                format!("当前分子包含 {} 个 {} 原子", present_counts[z as usize], el.symbol),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        if ui.button(if zh { "重置当前元素为默认色" } else { "Reset Element Color" }).clicked() {
-                            overrides.element_rgb.remove(&z);
-                            changed = true;
-                        }
-                        if ui.button(if zh { "重置全部 118 号元素" } else { "Reset All 118 Elements" }).clicked() {
-                            overrides.element_rgb.clear();
-                            changed = true;
-                        }
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(if zh { "注：修改元素色自动切至 CPK 模式生效" } else { "Custom element colors apply in CPK palettes" }).small().weak());
-                    }
-                    ColorPickerTarget::CanvasBackground => {
-                        ui.label(RichText::new(if zh { "3D 视口背景颜色" } else { "3D Canvas Background" }).strong().size(15.0));
-                        ui.label(if zh { "实时修改 3D 画布背景色，适合论文白底、封面深空蓝或任意自定义色。" } else { "Pick any exact RGB backdrop for the 3D scene." });
-                    }
-                    ColorPickerTarget::UnitCellBox => {
-                        ui.label(RichText::new(if zh { "3D 晶胞边框颜色" } else { "3D Unit Cell Box Color" }).strong().size(15.0));
-                    }
-                    ColorPickerTarget::SelectionHighlight => {
-                        ui.label(RichText::new(if zh { "选中原子高亮颜色" } else { "Selection Highlight Color" }).strong().size(15.0));
+                for fam in ElementFamily::ALL {
+                    let active = picker_state.filter_family == Some(fam);
+                    let dot = fam.accent_color();
+                    let txt = RichText::new(format!("● {}", fam.label(zh))).small().color(if active {
+                        Color32::WHITE
+                    } else {
+                        dot
+                    });
+                    if ui.selectable_label(active, txt).clicked() {
+                        picker_state.filter_family = if active { None } else { Some(fam) };
                     }
                 }
             });
 
             ui.separator();
 
-            match picker_state.target_mode {
-                ColorPickerTarget::Element => {
-                    let z = picker_state.selected_z.clamp(1, 118);
-                    let mut rgb = overrides
-                        .element_rgb
-                        .get(&z)
-                        .copied()
-                        .unwrap_or_else(|| default_element_srgb(z));
-                    if pro_color_picker_ui(ui, &mut rgb, picker_state, zh) {
-                        overrides.element_rgb.insert(z, rgb);
-                        if !matches!(
-                            *palette,
-                            ColorPalette::StudioCpk
-                                | ColorPalette::ClassicJmol
-                                | ColorPalette::PastelGoodsell
-                                | ColorPalette::PymolTeal
-                        ) {
-                            *palette = ColorPalette::StudioCpk;
+            // 主体上方：完整 18 列 × 10 行元素周期表卡片网格（双向可滚动 + 高度由可拖拽分割线控制）
+            let max_top_h = (ui.available_height() - 120.0).max(120.0);
+            let grid_pane_h = picker_state.table_height.clamp(110.0, max_top_h);
+            egui::ScrollArea::both()
+                .id_salt("periodic_table_grid_scroll")
+                .max_height(grid_pane_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let k = picker_state.tile_scale.clamp(0.75, 1.30);
+                    let tile_w = (54.0 * k).round();
+                    let tile_h = (46.0 * k).round();
+                    let gap = 3.0_f32;
+                    let total_w = 18.0 * (tile_w + gap);
+                    let total_h = 10.0 * (tile_h + gap) + 10.0;
+                    let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
+
+                    for z in 1u8..=118u8 {
+                        let (row, col) = element_grid_pos(z);
+                        let extra_y = if row >= 8 { 10.0 } else { 0.0 };
+                        let x = grid_rect.left() + col as f32 * (tile_w + gap);
+                        let y = grid_rect.top() + row as f32 * (tile_h + gap) + extra_y;
+                        let tile_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, tile_h));
+
+                        let fam = element_family(z);
+                        let fam_col = fam.accent_color();
+                        let count = present_counts[z as usize];
+                        let dimmed = picker_state.filter_family.is_some_and(|f| f != fam)
+                            || (picker_state.only_present_highlight && count == 0);
+                        let selected =
+                            picker_state.target_mode == ColorPickerTarget::Element && picker_state.selected_z == z;
+
+                        let cur_rgb = overrides
+                            .element_rgb
+                            .get(&z)
+                            .copied()
+                            .unwrap_or_else(|| default_element_srgb(z));
+                        let cur_col = Color32::from_rgb(cur_rgb[0], cur_rgb[1], cur_rgb[2]);
+                        let is_overridden = overrides.element_rgb.contains_key(&z);
+
+                        let bg = if dimmed {
+                            if dark_mode {
+                                Color32::from_rgba_unmultiplied(18, 22, 30, 110)
+                            } else {
+                                Color32::from_rgba_unmultiplied(235, 238, 244, 130)
+                            }
+                        } else if dark_mode {
+                            Color32::from_rgb(
+                                (20 + (fam_col.r() as u16) / 10) as u8,
+                                (24 + (fam_col.g() as u16) / 10) as u8,
+                                (34 + (fam_col.b() as u16) / 10) as u8,
+                            )
+                        } else {
+                            Color32::from_rgb(
+                                (236 + (fam_col.r() as u16) / 14).min(255) as u8,
+                                (238 + (fam_col.g() as u16) / 14).min(255) as u8,
+                                (244 + (fam_col.b() as u16) / 14).min(255) as u8,
+                            )
+                        };
+
+                        let stroke = if selected {
+                            Stroke::new(2.2, if dark_mode { Color32::WHITE } else { fam_col })
+                        } else if count > 0 {
+                            Stroke::new(1.5, fam_col)
+                        } else {
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(
+                                    fam_col.r(),
+                                    fam_col.g(),
+                                    fam_col.b(),
+                                    if dimmed { 45 } else { 140 },
+                                ),
+                            )
+                        };
+
+                        let resp = ui.interact(tile_rect, ui.scope_id().with(("pt_el", z)), Sense::click());
+                        let painter = ui.painter();
+                        painter.rect(tile_rect, CornerRadius::same(5), bg, stroke, egui::StrokeKind::Inside);
+
+                        let bar = Rect::from_min_size(tile_rect.min, Vec2::new(tile_w, 3.0));
+                        painter.rect_filled(
+                            bar,
+                            CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 },
+                            Color32::from_rgba_unmultiplied(fam_col.r(), fam_col.g(), fam_col.b(), if dimmed { 60 } else { 230 }),
+                        );
+
+                        let text_alpha = if dimmed { 70 } else { 255 };
+                        let primary_txt = if dark_mode {
+                            Color32::from_rgba_unmultiplied(238, 244, 252, text_alpha)
+                        } else {
+                            Color32::from_rgba_unmultiplied(20, 28, 42, text_alpha)
+                        };
+                        let sub_txt = if dark_mode {
+                            Color32::from_rgba_unmultiplied(156, 172, 198, text_alpha)
+                        } else {
+                            Color32::from_rgba_unmultiplied(84, 98, 122, text_alpha)
+                        };
+
+                        painter.text(
+                            Pos2::new(tile_rect.left() + 4.0, tile_rect.top() + 5.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("{z}"),
+                            FontId::new(9.5 * k, FontFamily::Proportional),
+                            sub_txt,
+                        );
+
+                        let dot_center = Pos2::new(tile_rect.right() - 8.5 * k, tile_rect.top() + 10.5 * k);
+                        painter.circle(
+                            dot_center,
+                            4.3 * k,
+                            cur_col,
+                            Stroke::new(
+                                if is_overridden { 1.4 } else { 0.7 },
+                                if is_overridden { Color32::WHITE } else { Color32::from_rgb(40, 48, 64) },
+                            ),
+                        );
+
+                        let el = &ELEMENTS[z as usize];
+                        painter.text(
+                            Pos2::new(tile_rect.center().x, tile_rect.center().y - 1.0),
+                            egui::Align2::CENTER_CENTER,
+                            el.symbol,
+                            FontId::new(15.0 * k, FontFamily::Proportional),
+                            primary_txt,
+                        );
+
+                        let bottom_lbl = if count > 0 {
+                            format!("{}·{}", ZH_NAMES[z as usize], count)
+                        } else if zh {
+                            ZH_NAMES[z as usize].to_string()
+                        } else {
+                            el.name.chars().take(6).collect()
+                        };
+                        painter.text(
+                            Pos2::new(tile_rect.center().x, tile_rect.bottom() - 3.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            bottom_lbl,
+                            FontId::new(9.2 * k, FontFamily::Proportional),
+                            if count > 0 { fam_col } else { sub_txt },
+                        );
+
+                        if resp
+                            .on_hover_text(format!(
+                                "{z} {} ({} / {})\nVdW: {:.2} Å | Cov: {:.2} Å\nRGB: #{:02X}{:02X}{:02X}{}",
+                                el.symbol,
+                                ZH_NAMES[z as usize],
+                                el.name,
+                                el.vdw_radius,
+                                el.covalent_radius,
+                                cur_rgb[0],
+                                cur_rgb[1],
+                                cur_rgb[2],
+                                if count > 0 { format!("\n当前分子含 {count} 个原子") } else { String::new() }
+                            ))
+                            .clicked()
+                        {
+                            picker_state.target_mode = ColorPickerTarget::Element;
+                            picker_state.selected_z = z;
                         }
-                        changed = true;
                     }
-                }
-                ColorPickerTarget::CanvasBackground => {
-                    if pro_color_picker_ui(ui, custom_bg_rgb, picker_state, zh) {
-                        *use_custom_bg = true;
-                        changed = true;
-                    }
-                }
-                ColorPickerTarget::UnitCellBox => {
-                    if pro_color_picker_ui(ui, unit_cell_rgb, picker_state, zh) {
-                        changed = true;
-                    }
-                }
-                ColorPickerTarget::SelectionHighlight => {
-                    if pro_color_picker_ui(ui, &mut overrides.selection_rgb, picker_state, zh) {
-                        changed = true;
-                    }
-                }
-            }
-        });
+
+                    let p = ui.painter();
+                    let lbl_col = Color32::from_rgb(140, 156, 182);
+                    p.text(
+                        Pos2::new(grid_rect.left() + 4.0, grid_rect.top() + 8.0 * (tile_h + gap) + 28.0 * k),
+                        egui::Align2::LEFT_CENTER,
+                        if zh { "57-71 镧系" } else { "57-71 La-Lu" },
+                        FontId::new(11.0 * k, FontFamily::Proportional),
+                        lbl_col,
+                    );
+                    p.text(
+                        Pos2::new(grid_rect.left() + 4.0, grid_rect.top() + 9.0 * (tile_h + gap) + 28.0 * k),
+                        egui::Align2::LEFT_CENTER,
+                        if zh { "89-103 锕系" } else { "89-103 Ac-Lr" },
+                        FontId::new(11.0 * k, FontFamily::Proportional),
+                        lbl_col,
+                    );
+                });
+
+            // 中间可自由拖拽调节上下比例的水平分割线！
+            crate::theme::draggable_hsplitter(
+                ui,
+                "pt_horiz_split",
+                &mut picker_state.table_height,
+                110.0,
+                720.0,
+                dark_mode,
+            );
+        }
+
+        // 下方整区支持垂直+水平滚动，左右两栏中间带可拖拽垂直分割线！
+        egui::ScrollArea::both()
+            .id_salt("pt_bottom_studio_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let total_avail_w = ui.available_width().max(320.0);
+                let left_w = picker_state.info_col_width.clamp(140.0, (total_avail_w - 180.0).max(160.0));
+                let right_w = (total_avail_w - left_w - 18.0).max(200.0);
+                let row_h = ui.available_height().max(230.0);
+
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, row_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("pt_info_left_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match picker_state.target_mode {
+                                    ColorPickerTarget::Element => {
+                                        let z = picker_state.selected_z.clamp(1, 118);
+                                        let el = &ELEMENTS[z as usize];
+                                        let fam = element_family(z);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · {} ({})",
+                                                el.symbol, ZH_NAMES[z as usize], el.name
+                                            ))
+                                            .strong()
+                                            .size(16.0)
+                                            .color(fam.accent_color()),
+                                        );
+                                        ui.label(format!("Z = {z}  |  {}", fam.label(zh)));
+                                        ui.label(format!(
+                                            "VdW: {:.2} Å  |  Cov: {:.2} Å",
+                                            el.vdw_radius, el.covalent_radius
+                                        ));
+                                        if present_counts[z as usize] > 0 {
+                                            ui.colored_label(
+                                                Color32::from_rgb(56, 189, 248),
+                                                format!(
+                                                    "当前分子包含 {} 个 {} 原子",
+                                                    present_counts[z as usize], el.symbol
+                                                ),
+                                            );
+                                        }
+                                        ui.add_space(8.0);
+                                        if ui
+                                            .button(if zh {
+                                                "重置当前元素为默认色"
+                                            } else {
+                                                "Reset Element Color"
+                                            })
+                                            .clicked()
+                                        {
+                                            overrides.element_rgb.remove(&z);
+                                            changed = true;
+                                        }
+                                        if ui
+                                            .button(if zh {
+                                                "重置全部 118 号元素"
+                                            } else {
+                                                "Reset All 118 Elements"
+                                            })
+                                            .clicked()
+                                        {
+                                            overrides.element_rgb.clear();
+                                            changed = true;
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(if zh {
+                                                "注：修改元素色自动切至 CPK 模式生效"
+                                            } else {
+                                                "Custom element colors apply in CPK palettes"
+                                            })
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+                                    ColorPickerTarget::CanvasBackground => {
+                                        ui.label(
+                                            RichText::new(if zh {
+                                                "3D 视口背景颜色"
+                                            } else {
+                                                "3D Canvas Background"
+                                            })
+                                            .strong()
+                                            .size(15.0),
+                                        );
+                                        ui.label(if zh {
+                                            "实时修改 3D 画布背景色，适合论文白底、封面深空蓝或任意自定义色。"
+                                        } else {
+                                            "Pick any exact RGB backdrop for the 3D scene."
+                                        });
+                                    }
+                                    ColorPickerTarget::UnitCellBox => {
+                                        ui.label(
+                                            RichText::new(if zh {
+                                                "3D 晶胞边框颜色"
+                                            } else {
+                                                "3D Unit Cell Box Color"
+                                            })
+                                            .strong()
+                                            .size(15.0),
+                                        );
+                                    }
+                                    ColorPickerTarget::SelectionHighlight => {
+                                        ui.label(
+                                            RichText::new(if zh {
+                                                "选中原子高亮颜色"
+                                            } else {
+                                                "Selection Highlight Color"
+                                            })
+                                            .strong()
+                                            .size(15.0),
+                                        );
+                                    }
+                                });
+                        },
+                    );
+
+                    // 左右信息栏与拾色器之间的可拖拽垂直分割线！
+                    crate::theme::draggable_vsplitter(
+                        ui,
+                        "pt_vert_split",
+                        &mut picker_state.info_col_width,
+                        140.0,
+                        (total_avail_w - 200.0).max(160.0),
+                        dark_mode,
+                    );
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(right_w, row_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::both()
+                                .id_salt("pt_picker_right_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match picker_state.target_mode {
+                                    ColorPickerTarget::Element => {
+                                        let z = picker_state.selected_z.clamp(1, 118);
+                                        let mut rgb = overrides
+                                            .element_rgb
+                                            .get(&z)
+                                            .copied()
+                                            .unwrap_or_else(|| default_element_srgb(z));
+                                        if pro_color_picker_ui(ui, &mut rgb, picker_state, zh) {
+                                            overrides.element_rgb.insert(z, rgb);
+                                            if !matches!(
+                                                *palette,
+                                                ColorPalette::StudioCpk
+                                                    | ColorPalette::ClassicJmol
+                                                    | ColorPalette::PastelGoodsell
+                                                    | ColorPalette::PymolTeal
+                                            ) {
+                                                *palette = ColorPalette::StudioCpk;
+                                            }
+                                            changed = true;
+                                        }
+                                    }
+                                    ColorPickerTarget::CanvasBackground => {
+                                        if pro_color_picker_ui(ui, custom_bg_rgb, picker_state, zh)
+                                        {
+                                            *use_custom_bg = true;
+                                            changed = true;
+                                        }
+                                    }
+                                    ColorPickerTarget::UnitCellBox => {
+                                        if pro_color_picker_ui(ui, unit_cell_rgb, picker_state, zh)
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                    ColorPickerTarget::SelectionHighlight => {
+                                        if pro_color_picker_ui(
+                                            ui,
+                                            &mut overrides.selection_rgb,
+                                            picker_state,
+                                            zh,
+                                        ) {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                });
+            });
     });
 
     *open = is_open;

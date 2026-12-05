@@ -489,6 +489,34 @@ impl AppState {
                 if ui.button(if zh { "示例分子" } else { "Sample" }).clicked() {
                     self.load_sample_caffeine();
                 }
+                if ui
+                    .selectable_label(
+                        self.export_studio.open,
+                        if zh { "导出中心" } else { "Export" },
+                    )
+                    .on_hover_text(if zh {
+                        "统一导出中心：PNG/TIFF/SVG、PDB/GRO/XYZ/MOL/GJF/ORCA、OBJ/STL 3D网格、CSV/JSON/LaTeX、VMD-Tcl 脚本"
+                    } else {
+                        "Unified Export Center: Images, Structures/QC, 3D Meshes, Data/SI, VMD-Tcl"
+                    })
+                    .clicked()
+                {
+                    self.export_studio.open = !self.export_studio.open;
+                }
+                if ui
+                    .selectable_label(
+                        self.workflow_studio.open,
+                        if zh { "白盒配方" } else { "Recipes" },
+                    )
+                    .on_hover_text(if zh {
+                        "透明可调工作流配方：逐步勾选、自由改参、查看变更流水并一键转为 VMD-Tcl 脚本"
+                    } else {
+                        "Transparent step-by-step editable workflow recipes"
+                    })
+                    .clicked()
+                {
+                    self.workflow_studio.open = !self.workflow_studio.open;
+                }
 
                 ui.separator();
 
@@ -710,8 +738,9 @@ impl AppState {
         // 5. 左侧分页卡片式工作室侧栏（结构 | 渲染 | 工具 | 分析）
         if self.show_left_panel {
             egui::Panel::left("left_control_panel")
-                .default_size(285.0)
-                .min_size(240.0)
+                .default_size(290.0)
+                .min_size(190.0)
+                .max_size(760.0)
                 .resizable(true)
                 .show(ui, |ui| {
                     ui.add_space(4.0);
@@ -740,8 +769,11 @@ impl AppState {
                     ui.add_space(6.0);
 
                     egui::ScrollArea::vertical()
+                        .id_salt("left_sidebar_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.spacing_mut().slider_width =
+                                (ui.available_width() - 120.0).clamp(72.0, 180.0);
                             match self.sidebar_tab {
                                 crate::theme::SidebarTab::Structure => {
                                     // 分子概览指标卡
@@ -1531,7 +1563,7 @@ impl AppState {
                                         Some(if zh { "几何测量 (距离 / 键角 / 二面角)" } else { "Measurements" }),
                                         |ui| {
                                             let mol_ref = self.active_scene.as_deref();
-                                            self.measurement_panel.render_ui(ui, mol_ref);
+                                            self.measurement_panel.render_ui_localized(ui, mol_ref, zh);
                                         },
                                     );
                                 }
@@ -1587,8 +1619,9 @@ impl AppState {
         let mut right_panel_width = 0.0_f32;
         if self.show_right_inspector {
             let resp = egui::Panel::right("inspector_panel")
-                .default_size(270.0)
-                .min_size(230.0)
+                .default_size(275.0)
+                .min_size(190.0)
+                .max_size(720.0)
                 .resizable(true)
                 .show(ui, |ui| {
                     ui.add_space(4.0);
@@ -1607,6 +1640,7 @@ impl AppState {
                     });
                     ui.separator();
                     egui::ScrollArea::vertical()
+                        .id_salt("right_inspector_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let mol_arc = self.active_scene.clone();
@@ -2032,36 +2066,44 @@ impl AppState {
             egui::Window::new(self.tr("menu.help.about", &[]))
                 .open(&mut open)
                 .resizable(true)
+                .collapsible(true)
+                .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+                .default_pos(crate::theme::centered_window_pos(ui.ctx(), 480.0, 420.0))
                 .default_width(480.0)
                 .show(ui.ctx(), |ui| {
-                    ui.heading(format!("{} ({})", info.product_name, info.semver));
-                    ui.label(&info.license_summary);
-                    ui.separator();
-                    ui.label(format!("GPU: {}", info.gpu_device_summary));
-                    ui.label(format!(
-                        "{}: {}",
-                        if zh { "日志目录" } else { "Log Dir" },
-                        info.crash_log_dir.display()
-                    ));
-                    ui.add_space(4.0);
-                    ui.colored_label(
-                        egui::Color32::from_rgb(240, 190, 80),
-                        &info.signing_disclosure,
-                    );
-                    ui.add_space(4.0);
-                    ui.label(&info.terms_of_use);
-                    ui.separator();
-                    ui.collapsing(
-                        if zh { "第三方开源许可" } else { "Third-Party Licenses" },
-                        |ui| {
-                            for dep in &info.third_party_licenses {
-                                ui.label(format!(
-                                    "• {} ({}) — {}",
-                                    dep.name, dep.license, dep.role
-                                ));
-                            }
-                        },
-                    );
+                    egui::ScrollArea::both()
+                        .id_salt("about_dialog_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.heading(format!("{} ({})", info.product_name, info.semver));
+                            ui.label(&info.license_summary);
+                            ui.separator();
+                            ui.label(format!("GPU: {}", info.gpu_device_summary));
+                            ui.label(format!(
+                                "{}: {}",
+                                if zh { "日志目录" } else { "Log Dir" },
+                                info.crash_log_dir.display()
+                            ));
+                            ui.add_space(4.0);
+                            ui.colored_label(
+                                egui::Color32::from_rgb(240, 190, 80),
+                                &info.signing_disclosure,
+                            );
+                            ui.add_space(4.0);
+                            ui.label(&info.terms_of_use);
+                            ui.separator();
+                            ui.collapsing(
+                                if zh { "第三方开源许可" } else { "Third-Party Licenses" },
+                                |ui| {
+                                    for dep in &info.third_party_licenses {
+                                        ui.label(format!(
+                                            "• {} ({}) — {}",
+                                            dep.name, dep.license, dep.role
+                                        ));
+                                    }
+                                },
+                            );
+                        });
                 });
             self.show_about_dialog = open;
         }
@@ -2072,11 +2114,18 @@ impl AppState {
             egui::Window::new(if zh { "视图预设与书签" } else { "View Presets & Bookmarks" })
                 .open(&mut open)
                 .resizable(true)
+                .collapsible(true)
+                .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
                 .show(ui.ctx(), |ui| {
-                    let mol_ref = self.active_scene.as_deref();
-                    let _ = self
-                        .view_panel
-                        .ui(ui, &mut self.camera, self.window_size, mol_ref);
+                    egui::ScrollArea::both()
+                        .id_salt("view_presets_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mol_ref = self.active_scene.as_deref();
+                            let _ = self
+                                .view_panel
+                                .ui(ui, &mut self.camera, self.window_size, mol_ref);
+                        });
                 });
             self.show_view_window = open;
         }
@@ -2089,9 +2138,17 @@ impl AppState {
             egui::Window::new(if zh { "JSON 宏控制台" } else { "Macro Console" })
                 .open(&mut open)
                 .resizable(true)
+                .collapsible(true)
+                .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+                .default_pos(crate::theme::centered_window_pos(ui.ctx(), 460.0, 380.0))
                 .default_width(460.0)
                 .show(ui.ctx(), |ui| {
-                    let _ = self.console_panel.ui(ui, &sandbox, mol_ref);
+                    egui::ScrollArea::both()
+                        .id_salt("json_macro_console_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let _ = self.console_panel.ui(ui, &sandbox, mol_ref);
+                        });
                 });
             self.show_console_window = open;
         }
@@ -2102,8 +2159,15 @@ impl AppState {
             egui::Window::new(if zh { "体数据网格面板" } else { "Volume Grid Panel" })
                 .open(&mut open)
                 .resizable(true)
+                .collapsible(true)
+                .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
                 .show(ui.ctx(), |ui| {
-                    let _ = self.volume_panel.ui(ui, None);
+                    egui::ScrollArea::both()
+                        .id_salt("volume_grid_panel_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let _ = self.volume_panel.ui(ui, None);
+                        });
                 });
             self.show_volume_window = open;
         }
@@ -2141,9 +2205,16 @@ impl AppState {
             })
             .open(&mut open)
             .resizable(true)
+            .collapsible(true)
+            .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
             .default_pos(egui::pos2(330.0, 96.0))
             .default_width(560.0)
+            .default_height(620.0)
             .show(ui.ctx(), |ui| {
+                egui::ScrollArea::both()
+                    .id_salt("appearance_studio_outer_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 let pal_now = self.ui_theme.palette();
                 let accent_now = self.ui_accent.resolve(pal_now.accent);
                 let title_tint = if pal_now.is_dark {
@@ -2443,6 +2514,7 @@ impl AppState {
                     egui::Slider::new(&mut self.ui_corner_radius, 2..=12)
                         .text(if zh { "卡片圆角 px" } else { "Corner Radius" }),
                 );
+                    });
             });
             self.show_appearance_window = open;
         }
@@ -2469,6 +2541,133 @@ impl AppState {
                 zh,
             );
             self.apply_studio_action(sa, zh);
+        }
+
+        // 15. 统一「导出中心」浮动窗口（PNG/TIFF/SVG · PDB/GRO/XYZ/MOL/GJF/ORCA · OBJ/STL · CSV/LaTeX · Tcl）
+        if self.export_studio.open {
+            let mol_arc = self.active_scene.clone();
+            let mol_name = self.molecule_name().to_string();
+            let tcl_snap = self.generate_scene_tcl_snapshot();
+            if let Some(exp_act) = crate::export_studio::ui_export_studio_window(
+                ui.ctx(),
+                &mut self.export_studio,
+                mol_arc.as_deref(),
+                &mol_name,
+                &self.camera,
+                &self.selection,
+                &self.selection_panel.hidden_atoms,
+                &tcl_snap,
+                dark,
+                zh,
+            ) {
+                self.pending_export_action = Some(exp_act);
+            }
+        }
+
+        // 16. 透明「白盒可调工作流配方」浮动窗口
+        if self.workflow_studio.open {
+            let resnames: Vec<String> = self
+                .components
+                .classes
+                .iter()
+                .map(|c| c.res_name.clone())
+                .collect();
+            if let Some(wf_act) = crate::workflows::ui_workflow_studio_window(
+                ui.ctx(),
+                &mut self.workflow_studio,
+                &resnames,
+                dark,
+                zh,
+            ) {
+                match wf_act {
+                    crate::workflows::WorkflowAction::SendTclToConsole(tcl) => {
+                        self.tcl_console.script_buffer = tcl;
+                        self.show_tcl_console = true;
+                        self.workflow_studio
+                            .push_log("已将当前勾选配方翻译为 VMD-Tcl 脚本并送入控制台");
+                    }
+                    crate::workflows::WorkflowAction::RunActiveRecipe => {
+                        use crate::workflows::RecipeKind;
+                        let mut summary = Vec::new();
+                        match self.workflow_studio.active_recipe {
+                            RecipeKind::OscBlend => {
+                                if self.workflow_studio.osc_step_hide_h {
+                                    self.hide_hydrogens = true;
+                                    summary.push("隐藏H".to_string());
+                                }
+                                let layers = self.workflow_studio.build_osc_layers();
+                                if !layers.is_empty() {
+                                    summary.push(format!("生成{}个图层", layers.len()));
+                                    self.layers = layers;
+                                    self.multi_layer_enabled = true;
+                                }
+                                if self.workflow_studio.osc_step_camera_bg {
+                                    if self.workflow_studio.osc_white_bg {
+                                        self.use_custom_bg = false;
+                                        self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+                                        summary.push("论文白底".to_string());
+                                    }
+                                    if self.workflow_studio.osc_ortho {
+                                        self.camera.projection =
+                                            molnova_render::camera::ProjectionMode::Orthographic;
+                                        summary.push("正交投影".to_string());
+                                    }
+                                    self.show_unit_cell = self.workflow_studio.osc_show_box;
+                                }
+                            }
+                            RecipeKind::VestaCrystal => {
+                                if self.workflow_studio.vesta_step_palette {
+                                    self.multi_layer_enabled = false;
+                                    self.licorice_mode = false;
+                                    self.color_palette = crate::workflows::VESTA_DEFAULT_PALETTE;
+                                    self.shading_style = crate::workflows::VESTA_DEFAULT_SHADING;
+                                    summary.push("VESTA配色+球棍".to_string());
+                                }
+                                if self.workflow_studio.vesta_step_white_ortho {
+                                    self.use_custom_bg = false;
+                                    self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+                                    self.camera.projection =
+                                        molnova_render::camera::ProjectionMode::Orthographic;
+                                    summary.push("白底+正交".to_string());
+                                }
+                                if self.workflow_studio.vesta_step_box {
+                                    self.show_unit_cell = true;
+                                    summary.push("晶胞框".to_string());
+                                }
+                                if self.workflow_studio.vesta_step_supercell {
+                                    self.supercell = self.workflow_studio.vesta_supercell;
+                                    summary.push(format!(
+                                        "扩胞{}x{}x{}",
+                                        self.supercell[0], self.supercell[1], self.supercell[2]
+                                    ));
+                                }
+                            }
+                            RecipeKind::HostGuestContrast => {
+                                let layers = self.workflow_studio.build_host_guest_layers();
+                                if !layers.is_empty() {
+                                    summary.push(format!("主客体{}图层", layers.len()));
+                                    self.layers = layers;
+                                    self.multi_layer_enabled = true;
+                                }
+                                if self.workflow_studio.hg_step_clay_fit {
+                                    self.shading_style =
+                                        molnova_render::renderer::ShadingStyle::SoftClay;
+                                    self.dispatch(Command::FitBounds);
+                                    summary.push("柔光黏土+适配".to_string());
+                                }
+                            }
+                        }
+                        self.pending_upload = true;
+                        let log_line = if summary.is_empty() {
+                            "未勾选任何步骤（场景未变更）".to_string()
+                        } else {
+                            format!("已执行: {}", summary.join(" · "))
+                        };
+                        self.workflow_studio.push_log(log_line.clone());
+                        self.status_toast = Some(log_line);
+                    }
+                }
+            }
         }
     }
 }

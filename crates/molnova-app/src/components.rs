@@ -51,6 +51,7 @@ pub struct ComponentManager {
     pub neighbor_radius_ang: f32,
     pub saved_fragments: Vec<SavedFragment>,
     pub new_fragment_name: String,
+    pub class_list_height: f32,
 }
 
 impl Default for ComponentManager {
@@ -62,6 +63,7 @@ impl Default for ComponentManager {
             neighbor_radius_ang: 4.5,
             saved_fragments: Vec::new(),
             new_fragment_name: String::new(),
+            class_list_height: 215.0,
         }
     }
 }
@@ -216,11 +218,12 @@ impl ComponentManager {
 
         ui.add_space(5.0);
 
-        // 2. 自动分子类别列表（每类一行：显/隐 · 只看 · 选中 · 分层）
+        // 2. 自动分子类别列表（支持双向滚动 + 下方分割线可拖拽调高）
         if !self.classes.is_empty() {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt("mol_class_groups_scroll")
-                .max_height(215.0)
+                .max_height(self.class_list_height.clamp(90.0, 560.0))
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for cls in &self.classes {
                         let hidden_cnt = cls
@@ -349,6 +352,14 @@ impl ComponentManager {
                         ui.add_space(3.0);
                     }
                 });
+            crate::theme::draggable_hsplitter(
+                ui,
+                "mol_class_list_hsplit",
+                &mut self.class_list_height,
+                90.0,
+                560.0,
+                dark,
+            );
         }
 
         // 3. 一键常用化学片段胶囊（免手打 DSL）
@@ -675,7 +686,7 @@ pub fn draw_selection_action_bar(
     )))
     .pivot(egui::Align2::CENTER_BOTTOM)
     .fixed_pos(pos)
-    .order(egui::Order::Foreground)
+    .order(egui::Order::Middle)
     .show(ctx, |ui| {
         let vis = ui.visuals();
         let wf = vis.window_fill;

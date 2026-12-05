@@ -6,13 +6,13 @@
   "rc_tag": "v4.2.0-rc.1",
   "release_exe": {
     "path": "target/release/molnova.exe",
-    "bytes": 12578816,
-    "sha256": "2812d6b86b44f642bc6eeeca92bf689e772c729691a2109949ec8f9429225328"
+    "bytes": 12785664,
+    "sha256": "ca04e957c640eaf379cfd36b1bd71fd767844414ab44d94b4528bd0625e587d8"
   },
   "portable_zip": {
     "path": "dist/MolNova-portable.zip",
-    "bytes": 5456946,
-    "sha256": "26045d499b0cd518e2de317e7f1685f0d2aba210084b0a2a075b4b5ce254d19d"
+    "bytes": 5535697,
+    "sha256": "671ae04f327074b7f4cf440c5c308b7070aa5a050b98fc128f27f18352e6cf82"
   },
   "installer": {
     "spec": "packaging/installer.iss",

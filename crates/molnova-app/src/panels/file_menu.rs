@@ -75,12 +75,24 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
         }
 
         if ui
+            .button(if zh {
+                "导出中心 (PNG/TIFF/SVG/PDB/GRO/GJF/OBJ/Tcl)..."
+            } else {
+                "Export Center (All Formats)..."
+            })
+            .clicked()
+        {
+            state.export_studio.open = true;
+            ui.close();
+        }
+
+        if ui
             .add_enabled(
                 state.active_scene.is_some(),
                 egui::Button::new(if zh {
-                    "导出 PNG 图像..."
+                    "快速导出 PNG 图像..."
                 } else {
-                    "Export PNG Image..."
+                    "Quick Export PNG..."
                 }),
             )
             .clicked()
@@ -115,37 +127,44 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
         } else {
             "Open Molecular File (PDB / GRO / XYZ / MOL2 / SDF)"
         })
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .collapsible(true)
+        .resizable(true)
+        .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+        .default_pos(crate::theme::centered_window_pos(ui.ctx(), 480.0, 220.0))
+        .default_width(480.0)
         .show(ui.ctx(), |ui| {
-            ui.label(if zh {
-                "输入分子文件路径，或点击“浏览...”选择本地文件："
-            } else {
-                "Enter molecular file path, or click Browse to pick a local file:"
-            });
-            ui.horizontal(|ui| {
-                let text_edit = egui::TextEdit::singleline(&mut state.open_path_input)
-                    .hint_text("e.g. data/蛋白 结构.pdb")
-                    .desired_width(340.0);
-                ui.add(text_edit);
-                if ui.button(if zh { "浏览..." } else { "Browse..." }).clicked() {
-                    state.open_dialog_open = false;
-                    state.pending_native_open = true;
-                }
-            });
+            egui::ScrollArea::both()
+                .id_salt("open_file_dialog_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.label(if zh {
+                        "输入分子文件路径，或点击“浏览...”选择本地文件："
+                    } else {
+                        "Enter molecular file path, or click Browse to pick a local file:"
+                    });
+                    ui.horizontal(|ui| {
+                        let text_edit = egui::TextEdit::singleline(&mut state.open_path_input)
+                            .hint_text("e.g. data/蛋白 结构.pdb")
+                            .desired_width((ui.available_width() - 90.0).max(160.0));
+                        ui.add(text_edit);
+                        if ui.button(if zh { "浏览..." } else { "Browse..." }).clicked() {
+                            state.open_dialog_open = false;
+                            state.pending_native_open = true;
+                        }
+                    });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(if zh { "打开" } else { "Open" }).clicked() {
-                    let path = RecentFilesStore::normalize_dialog_path(&state.open_path_input);
-                    state.open_file(path);
-                    state.open_dialog_open = false;
-                }
-                if ui.button(if zh { "取消" } else { "Cancel" }).clicked() {
-                    state.open_dialog_open = false;
-                }
-            });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button(if zh { "打开" } else { "Open" }).clicked() {
+                            let path = RecentFilesStore::normalize_dialog_path(&state.open_path_input);
+                            state.open_file(path);
+                            state.open_dialog_open = false;
+                        }
+                        if ui.button(if zh { "取消" } else { "Cancel" }).clicked() {
+                            state.open_dialog_open = false;
+                        }
+                    });
+                });
         });
     }
 
@@ -154,15 +173,22 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
         && let Some(msg) = prompt.warning_message
     {
         egui::Window::new("Large Dataset Cache Notice")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(true)
+            .resizable(true)
+            .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+            .default_pos(crate::theme::centered_window_pos(ui.ctx(), 460.0, 220.0))
+            .default_width(460.0)
             .show(ui.ctx(), |ui| {
-                ui.add(egui::Label::new(msg).wrap());
-                ui.separator();
-                if ui.button("Acknowledge").clicked() {
-                    state.pending_large_file_prompt = None;
-                }
+                egui::ScrollArea::both()
+                    .id_salt("large_notice_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(msg).wrap());
+                        ui.separator();
+                        if ui.button("Acknowledge").clicked() {
+                            state.pending_large_file_prompt = None;
+                        }
+                    });
             });
     }
 
@@ -170,25 +196,33 @@ pub fn render_file_menu(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(err) = state.error_dialog.clone() {
         let wrapped = crate::i18n::wrap_error_preserving_path(&err, 64).join("\n");
         egui::Window::new("File Load Error")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(true)
+            .resizable(true)
+            .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+            .default_pos(crate::theme::centered_window_pos(ui.ctx(), 460.0, 220.0))
+            .default_width(460.0)
             .show(ui.ctx(), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("⚠ {wrapped}")).color(egui::Color32::RED),
-                    )
-                    .wrap(),
-                );
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if state.last_attempted_path.is_some() && ui.button("Retry").clicked() {
-                        state.retry_last_open();
-                    }
-                    if ui.button("Dismiss").clicked() {
-                        state.dismiss_error();
-                    }
-                });
+                egui::ScrollArea::both()
+                    .id_salt("file_error_dialog_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("⚠ {wrapped}"))
+                                    .color(egui::Color32::RED),
+                            )
+                            .wrap(),
+                        );
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if state.last_attempted_path.is_some() && ui.button("Retry").clicked() {
+                                state.retry_last_open();
+                            }
+                            if ui.button("Dismiss").clicked() {
+                                state.dismiss_error();
+                            }
+                        });
+                    });
             });
     }
 }

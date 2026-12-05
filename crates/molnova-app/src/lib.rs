@@ -14,6 +14,7 @@ pub mod components;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
+pub mod export_studio;
 pub mod file_menu;
 pub mod i18n;
 pub mod input;
@@ -30,6 +31,7 @@ pub mod recent;
 pub mod state;
 pub mod theme;
 pub mod vmd_tcl;
+pub mod workflows;
 
 pub use app::MolNovaApp;
 pub use commands::{
@@ -1113,6 +1115,155 @@ impl ApplicationHandler for MolNovaWindowApp {
                     }
                 }
 
+                // 处理统一「导出中心」触发的全格式导出动作（PNG / 无损 300-600 DPI TIFF / 文本结构与脚本）
+                if let Some(exp_act) = self.app.pending_export_action.take() {
+                    match exp_act {
+                        crate::export_studio::ExportAction::SaveTextFile {
+                            title,
+                            default_name: _,
+                            filter_label,
+                            extension,
+                            content,
+                        } => {
+                            if let Some(path) = crate::native_dialog::pick_save_file_with_ext(
+                                &title,
+                                &filter_label,
+                                &extension,
+                            ) {
+                                match std::fs::write(&path, content.as_bytes()) {
+                                    Ok(()) => {
+                                        let msg = format!("已导出: {}", path.display());
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("导出失败: {e}");
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                }
+                            }
+                        }
+                        crate::export_studio::ExportAction::RenderPng {
+                            width,
+                            height,
+                            transparent_bg,
+                        } => {
+                            if let (Some(scene), Some(path)) = (
+                                self.gpu_scene.as_ref(),
+                                crate::native_dialog::pick_save_png_file(),
+                            ) {
+                                renderer.camera = self.app.camera.clone();
+                                renderer.ssao_enabled = self.app.ssao_enabled;
+                                let cell_exp = if self.app.show_unit_cell {
+                                    self.gpu_unit_cell.as_ref()
+                                } else {
+                                    None
+                                };
+                                match renderer.render_scene_offscreen_complete(
+                                    ctx,
+                                    scene,
+                                    self.gpu_bonds.as_ref(),
+                                    cell_exp,
+                                    self.gpu_volume.as_ref(),
+                                    (width, height),
+                                    transparent_bg,
+                                    Some(&path),
+                                ) {
+                                    Ok(_) => {
+                                        let msg = format!("已导出 PNG ({width}×{height}): {}", path.display());
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("PNG 导出失败: {e}");
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                }
+                            }
+                        }
+                        crate::export_studio::ExportAction::RenderTiff {
+                            width,
+                            height,
+                            dpi,
+                            transparent_bg,
+                        } => {
+                            if let (Some(scene), Some(path)) = (
+                                self.gpu_scene.as_ref(),
+                                crate::native_dialog::pick_save_file_with_ext(
+                                    "导出无损出版级 TIFF - MolNova",
+                                    "TIFF Image",
+                                    "tif",
+                                ),
+                            ) {
+                                renderer.camera = self.app.camera.clone();
+                                renderer.ssao_enabled = self.app.ssao_enabled;
+                                let cell_exp = if self.app.show_unit_cell {
+                                    self.gpu_unit_cell.as_ref()
+                                } else {
+                                    None
+                                };
+                                match renderer.render_scene_offscreen_complete(
+                                    ctx,
+                                    scene,
+                                    self.gpu_bonds.as_ref(),
+                                    cell_exp,
+                                    self.gpu_volume.as_ref(),
+                                    (width, height),
+                                    transparent_bg,
+                                    None,
+                                ) {
+                                    Ok(tex) => match molnova_render::screenshot::read_texture_rgba8(
+                                        &ctx.device,
+                                        &ctx.queue,
+                                        &tex,
+                                        width,
+                                        height,
+                                    ) {
+                                        Ok(rgba) => match crate::export_studio::encode_rgba8_tiff(
+                                            &rgba, width, height, dpi,
+                                        ) {
+                                            Ok(bytes) => match std::fs::write(&path, bytes) {
+                                                Ok(()) => {
+                                                    let msg = format!(
+                                                        "已导出无损 {dpi} DPI TIFF ({width}×{height}): {}",
+                                                        path.display()
+                                                    );
+                                                    self.app.export_studio.last_status =
+                                                        Some(msg.clone());
+                                                    self.app.status_toast = Some(msg);
+                                                }
+                                                Err(e) => {
+                                                    let msg = format!("TIFF 写入失败: {e}");
+                                                    self.app.export_studio.last_status =
+                                                        Some(msg.clone());
+                                                    self.app.status_toast = Some(msg);
+                                                }
+                                            },
+                                            Err(e) => {
+                                                self.app.export_studio.last_status =
+                                                    Some(e.clone());
+                                                self.app.status_toast = Some(e);
+                                            }
+                                        },
+                                        Err(e) => {
+                                            let msg = format!("TIFF 像素回读失败: {e}");
+                                            self.app.export_studio.last_status = Some(msg.clone());
+                                            self.app.status_toast = Some(msg);
+                                        }
+                                    },
+                                    Err(e) => {
+                                        let msg = format!("TIFF 离屏渲染失败: {e}");
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 处理导出高清 PNG 请求（支持 1x/2x/3x 超清、透明底 Alpha=0、晶胞框、ESP/轨道等值面与 SSAO）
                 if self.app.pending_native_export_png {
                     self.app.pending_native_export_png = false;
@@ -1190,13 +1341,21 @@ impl ApplicationHandler for MolNovaWindowApp {
                         egui::Window::new("设备与 GPU 诊断 / Device Diagnostics")
                             .open(&mut open)
                             .resizable(true)
+                            .collapsible(true)
+                            .constrain_to(crate::theme::unconfined_window_rect(ui.ctx()))
+                            .default_pos(crate::theme::centered_window_pos(ui.ctx(), 520.0, 420.0))
                             .default_width(520.0)
                             .show(ui.ctx(), |ui| {
-                                self.app.diagnostics_panel.render(
-                                    ui,
-                                    Some(&device_report),
-                                    &self.app.diagnostics,
-                                );
+                                egui::ScrollArea::both()
+                                    .id_salt("device_diag_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        self.app.diagnostics_panel.render(
+                                            ui,
+                                            Some(&device_report),
+                                            &self.app.diagnostics,
+                                        );
+                                    });
                             });
                         self.app.show_diagnostics_window = open;
                     }
