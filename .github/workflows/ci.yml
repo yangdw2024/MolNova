@@ -31,7 +31,7 @@ jobs:
         env:
           WGPU_BACKEND: vulkan
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: cargo test -p molnova-render --lib
+        run: cargo test -p molnova-render --lib -- --test-threads=1
 
   windows-workspace-check:
     name: Windows Full Workspace (build + clippy + WARP render tests)
