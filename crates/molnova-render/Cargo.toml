@@ -3,9 +3,15 @@ name = "molnova-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Pure Rust wgpu GPU ray-cast impostor, Marching Cubes volumetric, and offscreen PNG/picking engine for MolNova."
+keywords = ["wgpu", "molecular-visualization", "graphics", "impostor"]
+categories = ["science", "rendering"]
 
 [dependencies]
-molnova-core = { path = "../molnova-core" }
+molnova-core = { path = "../molnova-core", version = "4.2.1" }
 thiserror.workspace = true
 nalgebra.workspace = true
 wgpu.workspace = true

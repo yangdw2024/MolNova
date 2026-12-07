@@ -1,6 +1,6 @@
 # package-installer.ps1 - Build Windows per-user Installer via Inno Setup (P8-03)
 param(
-    [string]$Version = "4.2.0",
+    [string]$Version = "4.2.1",
     [string]$IsccPath = ""
 )
 
@@ -11,7 +11,7 @@ Set-Location $projectRoot
 
 function Build-WindowsInstaller {
     param(
-        [string]$Ver = "4.2.0",
+        [string]$Ver = "4.2.1",
         [string]$ExplicitIscc = ""
     )
 

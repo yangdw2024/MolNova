@@ -7,9 +7,9 @@ const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 
-const VERSION = "4.2.0";
+const VERSION = "4.2.1";
 const ASSET_URL = `https://github.com/yangdw2024/MolNova/releases/download/v${VERSION}/MolNova-portable.zip`;
-const ASSET_SHA256 = "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0";
+const ASSET_SHA256 = "5c0e2f60a1abfdb487338eb8a19f0507e46df351bfd6de35c649bd17c53a4aec";
 
 function defaultCacheDir() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");

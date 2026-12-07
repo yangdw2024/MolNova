@@ -533,7 +533,7 @@ fn verify_p8_03_per_user_installer_spec_upgrade_data_preservation_and_blocked_to
         // 严禁伪造 Setup.exe
         assert!(
             !root
-                .join("dist/MolNova-4.2.0-windows-x64-Setup.exe")
+                .join("dist/MolNova-4.2.1-windows-x64-Setup.exe")
                 .exists(),
             "Must NOT fabricate fake Setup.exe when ISCC is missing"
         );

@@ -1,4 +1,10 @@
-# Changelog — MolNova v4.2 (`v4.2.0-rc.1`)
+# Changelog — MolNova v4.2
+
+## `v4.2.1` (2026-12-07 — UI Flexibility, Unified Export Center & Multi-Registry Release)
+- **Performance & Rendering**: Fixed 321k-atom O(N) 3D spatial-hash bond completion (`< 25 ms`), eliminated idle per-frame CPU re-uploads, fixed Win32 startup white flash, and canonicalized Packmol residue grouping (`DON`+`DO`, `ACC`+`AC`).
+- **6-Tab Scientific Analysis Studio**: Added OSC conjugated-core PCA/Herman $S$/dimer scanning/3D domain percolation + batch G16 export, $R_g(t)$/MSD(t)/$\rho(z)$/RDF $g(r)$/H-bond/X-bond/chalcogen detection, Multiwfn Module-12 ESP statistics & interactive 2D RDG scatter brushing.
+- **UI/UX Overhaul & Unconfined Windows**: Full 118-element periodic table color studio with movable horizontal & vertical splitters, 8 UI themes + 6 font schemes, VMD-Tcl console, responsive scroll-safe sidebars, **Unified 16-Format Export Center** (`PNG`/`300-600 DPI TIFF`/`SVG`/`PDB`/`GRO`/`XYZ`/`MOL`/`GJF`/`ORCA`/`OBJ`/`STL`/`CSV`/`JSON`/`LaTeX`/`Markdown`/`.tcl`), and **Transparent White-Box Workflow Recipes**.
+- **Cross-Platform CI & Markets**: Added `crates.io` distribution (`molnova` + workspace crates) alongside GitHub Releases (`Setup.exe` + `MolNova-portable.zip`), PyPI, and npm; CI covers `ubuntu-latest` (Mesa Lavapipe Vulkan) and `windows-latest` (WARP).
 
 ## `v4.2.0-rc.1` (Release Candidate Freeze — `P8-09`)
 

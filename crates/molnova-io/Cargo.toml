@@ -3,9 +3,15 @@ name = "molnova-io"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "High-throughput streaming PDB (Hybrid-36) and GROMACS GRO parsers with O(N) bond inference for MolNova."
+keywords = ["chemistry", "pdb", "gromacs", "parser"]
+categories = ["science", "parsing"]
 
 [dependencies]
-molnova-core = { path = "../molnova-core" }
+molnova-core = { path = "../molnova-core", version = "4.2.1" }
 thiserror.workspace = true
 serde.workspace = true
 rayon.workspace = true

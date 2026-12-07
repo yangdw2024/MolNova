@@ -3,17 +3,23 @@ name = "molnova-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Pure native Rust (wgpu + egui) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer."
+keywords = ["molecular-visualization", "chemistry", "wgpu", "egui", "vmd"]
+categories = ["science", "visualization", "gui"]
 
 [[bin]]
 name = "molnova"
 path = "src/main.rs"
 
 [dependencies]
-molnova-core = { path = "../molnova-core" }
-molnova-io = { path = "../molnova-io" }
-molnova-render = { path = "../molnova-render" }
-molnova-science = { path = "../molnova-science" }
-molnova-compat = { path = "../molnova-compat" }
+molnova-core = { path = "../molnova-core", version = "4.2.1" }
+molnova-io = { path = "../molnova-io", version = "4.2.1" }
+molnova-render = { path = "../molnova-render", version = "4.2.1" }
+molnova-science = { path = "../molnova-science", version = "4.2.1" }
+molnova-compat = { path = "../molnova-compat", version = "4.2.1" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

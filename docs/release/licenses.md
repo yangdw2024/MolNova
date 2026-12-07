@@ -1,7 +1,7 @@
 # MolNova v4.2 开源许可、发行资产与隐私声明（Licenses & Compliance）
 
 > **产品名称**: `MolNova v4.2`  
-> **语义化版本**: `4.2.0`  
+> **语义化版本**: `4.2.1`  
 > **主许可协议**: MIT License  
 > **签名状态**: 未签名（Unsigned native build；严禁伪造签名，请以 `SHA256SUMS.txt` 校验）  
 > **网络与遥测政策**: 默认完全离线启动、零网络请求、崩溃日志仅保存在用户本地目录（`%APPDATA%\MolNova\logs` / `%LOCALAPPDATA%\MolNova\logs`），绝不自动上传。

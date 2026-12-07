@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-const ZH_CN_JSON: &str = include_str!("../../../assets/i18n/zh-CN.json");
-const EN_US_JSON: &str = include_str!("../../../assets/i18n/en-US.json");
+const ZH_CN_JSON: &str = include_str!("../assets/i18n/zh-CN.json");
+const EN_US_JSON: &str = include_str!("../assets/i18n/en-US.json");
 
 /// 支持的界面语言（默认简体中文）
 #[derive(

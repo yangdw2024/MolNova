@@ -15,7 +15,8 @@ It serves as the high-performance native rendering and large-trajectory visualiz
   - **VMD-Style Multi-Layer Representations & Per-Layer Opacity**: stack independent selection layers (`all`, `not element H`, `element F Cl`, `resname DON`, etc.) across Ball & Stick, Licorice, Hyperball, Spacefill VdW, Wireframe, Points, and 3D Unit Cell Box overlays, with O(N) 3D spatial-hash bond completion (`< 25 ms` on 321k atoms).
   - **6 Real-Time GPU Shading Styles & 3-Point Studio Lighting**: ChimeraX/PyMOL Soft Clay, Studio PBR, Publication Goodsell/Toon with analytical ink outlines, Glossy Metallic, Rim Glow, and Flat Technical.
   - **Full 118-Element Interactive Periodic Table & 5 Global UI Themes / Font Schemes**: customize per-element RGB colors, vdW radii, colormaps, canvas/box colors, and crisp pixel-aligned typography in Light or Dark mode.
-  - **Interactive VMD-Tcl Command Console**: run `.tcl` / `.vmd` scripts (`mol representation`, `mol selection`, `rotate x/y/z by`, `scale by`, `style`, `pbc box`) directly inside the desktop studio.
+  - **Interactive VMD-Tcl Command Console & White-Box Workflow Recipes**: run `.tcl` / `.vmd` scripts or configure step-by-step OSC / VESTA / Host-Guest visual recipes with live parameter sliders and Tcl export.
+  - **Unified 16-Format Export Center**: PNG / lossless 300–600 DPI TIFF / vector SVG, PDB / GRO / XYZ / ExtXYZ / MOL V2000 / Gaussian `.gjf` / ORCA `.inp`, Wavefront OBJ / STL 3D meshes, Excel CSV / JSON / LaTeX / Markdown tables, and reproducible `.tcl` scene scripts.
 - **6-Tab Scientific Analysis Studio (`molnova-science`)**:
   - **OSC Morphology & Stacking**: Conjugated-core PCA plane normals, Face-on/Edge-on histograms & Herman $S$, O(N) D–A/D–D/A–A dimer scanner with $d_{\pi}$ & lateral slip, 3D voxel domain size & Z-percolation, and batch Gaussian 16 3-SP coupling bundle export.
   - **MD Trajectory & Structure**: Kabsch RMSD, streaming Welford RMSF, mass-weighted $R_g(t)$, PBC-unwrapped $\text{MSD}(t)$ + Einstein $D$, 1D axial density $\rho(z)$, O(N) RDF $g(r)$ + running $N(r)$, and H-bond / Halogen-bond (`C–X···Y`) / Chalcogen-lock (`S···O/F/N`) detection.
@@ -31,6 +32,22 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 | **FClFCl MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
 
 ## Quick Start
+
+### Install or Launch
+
+```bash
+# Windows installer / portable binary
+# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.2.1
+
+# Rust / crates.io
+cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)
+
+# Python / PyPI launcher
+pip install molnova && molnova
+
+# Node.js / npm launcher
+npx molnova
+```
 
 ### Build from Source
 

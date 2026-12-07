@@ -54,7 +54,7 @@ $pdbJson = Get-Content -Raw $pdbScene | ConvertFrom-Json
 $groJson = Get-Content -Raw $groScene | ConvertFrom-Json
 
 $osObj = Get-CimInstance Win32_OperatingSystem
-$installerExe = Join-Path $projectRoot "dist\MolNova-4.2.0-windows-x64-Setup.exe"
+$installerExe = Join-Path $projectRoot "dist\MolNova-4.2.1-windows-x64-Setup.exe"
 $installerStatus = if (Test-Path $installerExe) { "AVAILABLE" } else { "BLOCKED_TOOL" }
 
 $report = [ordered]@{

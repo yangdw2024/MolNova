@@ -1,6 +1,6 @@
 ﻿# package-portable.ps1 - Package MolNova portable archive & manifest (P8-02)
 param(
-    [string]$Version = "4.2.0"
+    [string]$Version = "4.2.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,7 +8,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
 function Build-PortablePackage {
-    param([string]$Ver = "4.2.0")
+    param([string]$Ver = "4.2.1")
 
     $distDir = Join-Path $projectRoot "dist"
     $stageDir = Join-Path $distDir "portable\MolNova-portable"

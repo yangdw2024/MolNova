@@ -8,14 +8,17 @@ members = [
     "crates/molnova-compat",
     "crates/molnova-app",
     "crates/molnova-bench",
+    "crates/molnova",
 ]
 
 [workspace.package]
-version = "4.2.0"
+version = "4.2.1"
 edition = "2024"
 license = "MIT"
 authors = ["MolNova Team"]
 repository = "https://github.com/yangdw2024/MolNova"
+homepage = "https://github.com/yangdw2024/MolNova"
+documentation = "https://docs.rs/molnova"
 
 [workspace.dependencies]
 # Core utilities
@@ -52,7 +55,7 @@ debug = true
 
 [workspace.metadata.molnova]
 product_name = "MolNova v4.2"
-semver = "4.2.0"
+semver = "4.2.1"
 target_triple = "x86_64-pc-windows-msvc"
 app_icon = "assets/app_icon.ico"
 dpi_manifest = "packaging/molnova.exe.manifest"

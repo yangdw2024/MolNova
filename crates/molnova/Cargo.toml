@@ -1,0 +1,21 @@
+[package]
+name = "molnova"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme = "README.md"
+description = "MolNova — Pure native Rust (wgpu + egui) GPU-accelerated molecular, MD trajectory, and volumetric scientific visualization suite."
+keywords = ["molnova", "chemistry", "molecular-visualization", "wgpu", "vmd"]
+categories = ["science", "visualization"]
+
+[dependencies]
+molnova-core = { path = "../molnova-core", version = "4.2.1" }
+molnova-io = { path = "../molnova-io", version = "4.2.1" }
+molnova-render = { path = "../molnova-render", version = "4.2.1" }
+molnova-science = { path = "../molnova-science", version = "4.2.1" }
+molnova-compat = { path = "../molnova-compat", version = "4.2.1" }
+molnova-app = { path = "../molnova-app", version = "4.2.1" }

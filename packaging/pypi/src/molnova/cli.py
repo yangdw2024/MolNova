@@ -12,11 +12,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "4.2.0"
+VERSION = "4.2.1"
 ASSET_URL = (
     f"https://github.com/yangdw2024/MolNova/releases/download/v{VERSION}/MolNova-portable.zip"
 )
-ASSET_SHA256 = "d3591034aa0930bb9956b0abbbfb1ae8499f6f611daa3175459d9be0e293e3f0"
+ASSET_SHA256 = "5c0e2f60a1abfdb487338eb8a19f0507e46df351bfd6de35c649bd17c53a4aec"
 
 
 def _default_cache_dir() -> Path:

@@ -9,7 +9,7 @@ pip install molnova
 molnova
 ```
 
-On first launch on Windows x64, `molnova` automatically downloads the official `v4.2.0` portable binary from [GitHub Releases](https://github.com/yangdw2024/MolNova/releases/tag/v4.2.0), verifies its SHA-256 checksum, caches it under `%LOCALAPPDATA%\MolNova\v4.2.0`, and launches `molnova.exe` with any CLI arguments forwarded.
+On first launch on Windows x64, `molnova` automatically downloads the official `v4.2.1` portable binary from [GitHub Releases](https://github.com/yangdw2024/MolNova/releases/tag/v4.2.1), verifies its SHA-256 checksum, caches it under `%LOCALAPPDATA%\MolNova\v4.2.1`, and launches `molnova.exe` with any CLI arguments forwarded.
 
 ### Options
 

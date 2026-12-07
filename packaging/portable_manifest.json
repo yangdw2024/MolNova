@@ -1,10 +1,10 @@
 {
     "schema_version":  1,
-    "product":  "MolNova v4.2.0",
-    "version":  "4.2.0",
+    "product":  "MolNova v4.2.1",
+    "version":  "4.2.1",
     "archive":  "dist/MolNova-portable.zip",
-    "archive_bytes":  5535697,
-    "archive_sha256":  "671ae04f327074b7f4cf440c5c308b7070aa5a050b98fc128f27f18352e6cf82",
+    "archive_bytes":  5535843,
+    "archive_sha256":  "5c0e2f60a1abfdb487338eb8a19f0507e46df351bfd6de35c649bd17c53a4aec",
     "signed":  false,
     "signing_notice":  "未签名 (Unsigned binary); verify SHA256SUMS.txt before execution.",
     "contains_python_or_conda":  false,
@@ -17,17 +17,17 @@
                   {
                       "path":  "MolNova.exe",
                       "bytes":  12785664,
-                      "sha256":  "ca04e957c640eaf379cfd36b1bd71fd767844414ab44d94b4528bd0625e587d8"
+                      "sha256":  "470af121d703f0f598773515f20f0154015646f020c8b37e5777f1d0c20bc613"
                   },
                   {
                       "path":  "MolNova.exe.manifest",
                       "bytes":  1029,
-                      "sha256":  "210f5eb012d379b292ca6ed17676d7f537b9416afc1f8d95a0a7a1c23aafeffd"
+                      "sha256":  "2268a049ec6161d128356d2ffd12351ad5175f5ed0539ee39cf6ea715fa9c5a7"
                   },
                   {
                       "path":  "README.md",
                       "bytes":  526,
-                      "sha256":  "d74956514f18d067fe8dc6f4cd9f4a6c954b9c947d5fb9b54e044f40bc9faf8d"
+                      "sha256":  "be6c90424787c07116a0c0c12d7e8b9cf93f636c306ef997777e075b9d381283"
                   },
                   {
                       "path":  "resources/app_icon.ico",
@@ -47,7 +47,7 @@
                   {
                       "path":  "SHA256SUMS.txt",
                       "bytes":  588,
-                      "sha256":  "e49ba2f5ea151479e0637ec18f279aca539fdc0a320f00b6afac641817482d0f"
+                      "sha256":  "bb9e779babc99d5c1ef21792cb236388d7503e5d98f7f104be595d708abdb82c"
                   }
               ]
 }

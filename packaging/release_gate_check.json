@@ -7,17 +7,19 @@
   "release_exe": {
     "path": "target/release/molnova.exe",
     "bytes": 12785664,
-    "sha256": "ca04e957c640eaf379cfd36b1bd71fd767844414ab44d94b4528bd0625e587d8"
+    "sha256": "470af121d703f0f598773515f20f0154015646f020c8b37e5777f1d0c20bc613"
   },
   "portable_zip": {
     "path": "dist/MolNova-portable.zip",
-    "bytes": 5535697,
-    "sha256": "671ae04f327074b7f4cf440c5c308b7070aa5a050b98fc128f27f18352e6cf82"
+    "bytes": 5535843,
+    "sha256": "5c0e2f60a1abfdb487338eb8a19f0507e46df351bfd6de35c649bd17c53a4aec"
   },
   "installer": {
     "spec": "packaging/installer.iss",
-    "status": "BLOCKED_TOOL",
-    "missing_tool": "Inno Setup 6 (ISCC.exe)"
+    "path": "dist/MolNova-4.2.1-windows-x64-Setup.exe",
+    "bytes": 5854325,
+    "sha256": "2aba56983c722e218d1b7dbab1e983af40dd26fccbbb2a04e43e0cc2b8505ce2",
+    "status": "BUILT"
   },
   "external_hardware_gaps": [
     "Windows 11 physical/VM host (BLOCKED_EXTERNAL; verified on Windows 10 22H2 build 19045)",
