@@ -1,5 +1,7 @@
 # MolNova
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932741.svg)](https://doi.org/10.5281/zenodo.24932741)
+
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
 **MolNova** is a pure native Rust (`wgpu` + `egui` + `winit`) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer with zero Python, Conda, or Electron runtime dependencies.
