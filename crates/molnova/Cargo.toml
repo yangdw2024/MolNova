@@ -9,7 +9,7 @@ homepage.workspace = true
 documentation.workspace = true
 readme = "README.md"
 description = "MolNova — Pure native Rust (wgpu + egui) GPU-accelerated molecular, MD trajectory, and volumetric scientific visualization suite."
-keywords = ["molnova", "chemistry", "molecular-visualization", "wgpu", "vmd"]
+keywords = ["molnova", "chemistry", "molecular-viz", "wgpu", "vmd"]
 categories = ["science", "visualization"]
 
 [dependencies]

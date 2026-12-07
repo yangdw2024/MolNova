@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Core molecular SoA data model, 118-element dictionary, PBC geometry, and tiled .mnov storage for MolNova."
-keywords = ["chemistry", "molecular-visualization", "pdb", "simulation"]
+keywords = ["chemistry", "molecular-viz", "pdb", "simulation"]
 categories = ["science"]
 
 [dependencies]

@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Pure Rust wgpu GPU ray-cast impostor, Marching Cubes volumetric, and offscreen PNG/picking engine for MolNova."
-keywords = ["wgpu", "molecular-visualization", "graphics", "impostor"]
+keywords = ["wgpu", "molecular-viz", "graphics", "impostor"]
 categories = ["science", "rendering"]
 
 [dependencies]

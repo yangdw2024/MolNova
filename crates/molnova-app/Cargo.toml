@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Pure native Rust (wgpu + egui) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer."
-keywords = ["molecular-visualization", "chemistry", "wgpu", "egui", "vmd"]
+keywords = ["molecular-viz", "chemistry", "wgpu", "egui", "vmd"]
 categories = ["science", "visualization", "gui"]
 
 [[bin]]
