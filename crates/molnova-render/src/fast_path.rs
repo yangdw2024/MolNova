@@ -448,4 +448,184 @@ mod tests {
         let bg_f9 = shade_atom_for_preset(base, feature_bits::SIDECHAIN_OR_SOLVENT, 4, 0.18);
         assert!(bg_f9.radius < dim_f9.radius);
     }
+
+    /// Gate 2: 5,000-atom dense cluster bubble GPU contrast render test.
+    /// Compares `bubble_radius = 0.0` vs `6.0 Å` rendered offscreen RGBA frames and
+    /// verifies significant pixel delta proving near-field cutaway reveals the rear core.
+    fn read_texture_rgba(ctx: &crate::context::RenderContext, tex: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+        let bytes_per_pixel = 4u32;
+        let unpadded = width * bytes_per_pixel;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded = unpadded.div_ceil(align) * align;
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gate2_readback"),
+            size: (padded * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gate2_copy"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        ctx.queue.submit(Some(encoder.finish()));
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv().expect("map recv").expect("map ok");
+        let data = slice.get_mapped_range().expect("mapped range");
+        let mut out = Vec::with_capacity((unpadded * height) as usize);
+        for row in 0..height {
+            let s = (row * padded) as usize;
+            out.extend_from_slice(&data[s..s + unpadded as usize]);
+        }
+        drop(data);
+        buf.unmap();
+        out
+    }
+
+    #[test]
+    fn gate2_5000_atom_bubble_gpu_contrast() {
+        use crate::camera::ExplorerUniforms;
+        use crate::context::RenderContext;
+        use crate::renderer::SceneRenderer;
+        use crate::upload::GpuScene;
+
+        let Ok(ctx) = RenderContext::probe_headless() else {
+            eprintln!("SKIP gate2: no headless GPU adapter");
+            return;
+        };
+        let width = 320u32;
+        let height = 240u32;
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.camera.eye = nalgebra::Point3::new(0.0, 0.0, 0.0);
+        renderer.camera.target = nalgebra::Point3::new(0.0, 0.0, 20.0);
+        renderer.camera.up = nalgebra::Vector3::new(0.0, 1.0, 0.0);
+
+        // Build 5,000-atom cluster: near-field blocking wall (z=1.8..4.8) + bright cyan rear core (z=11..19)
+        let mut atoms = Vec::with_capacity(5000);
+        for i in 0..5000usize {
+            let fx = ((i * 73) % 100) as f32 / 100.0 - 0.5;
+            let fy = ((i * 41) % 100) as f32 / 100.0 - 0.5;
+            let fz = ((i * 29) % 100) as f32 / 100.0;
+            if i < 2000 {
+                atoms.push(GpuAtom::new([fx * 5.0, fy * 5.0, 1.8 + fz * 3.0], 0.85, [0.9, 0.15, 0.15, 1.0]));
+            } else {
+                atoms.push(GpuAtom::new([fx * 14.0, fy * 14.0, 11.0 + fz * 8.0], 0.9, [0.1, 0.95, 0.95, 1.0]));
+            }
+        }
+        let scene = GpuScene::upload_atoms(&ctx.device, &ctx.queue, &atoms).expect("upload 5000 atoms");
+
+        let mut u_off = ExplorerUniforms::disabled();
+        u_off.flags_and_radii = [1.0, 0.0, 0.01, 0.0];
+        renderer.set_explorer_uniforms(&ctx.queue, u_off);
+        let tex_off = renderer
+            .render_scene_offscreen(&ctx, &scene, (width, height), None)
+            .expect("render bubble=0");
+        let rgba_off = read_texture_rgba(&ctx, &tex_off, width, height);
+
+        let mut u_on = ExplorerUniforms::disabled();
+        u_on.flags_and_radii = [1.0, 6.0, 2.0, 0.25];
+        renderer.set_explorer_uniforms(&ctx.queue, u_on);
+        let tex_on = renderer
+            .render_scene_offscreen(&ctx, &scene, (width, height), None)
+            .expect("render bubble=6");
+        let rgba_on = read_texture_rgba(&ctx, &tex_on, width, height);
+
+        let mut diff_px = 0usize;
+        let mut abs_sum = 0u64;
+        for (a, b) in rgba_off.as_chunks::<4>().0.iter().zip(rgba_on.as_chunks::<4>().0.iter()) {
+            let d = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            if d > 12 {
+                diff_px += 1;
+            }
+            abs_sum += d as u64;
+        }
+        let total_px = (width * height) as usize;
+        let frac = diff_px as f64 / total_px as f64;
+        let mean_abs = abs_sum as f64 / (total_px as f64 * 3.0);
+        println!(
+            "GATE2 5000-ATOM BUBBLE: changed_px={diff_px}/{total_px} ({:.2}%), mean_abs_rgb_delta={mean_abs:.2}",
+            frac * 100.0
+        );
+        assert!(frac > 0.05, "expected >5% pixels changed by 6.0 Å bubble, got {:.2}%", frac * 100.0);
+    }
+
+    /// Gate 3: 300,000-atom + 50-frame zero-realloc fast-path benchmark.
+    #[test]
+    #[ignore = "release perf gate"]
+    fn gate3_300k_fast_path_50_frames() {
+        use std::time::Instant;
+
+        let n = 300_000usize;
+        let base_atoms: Vec<GpuAtom> = (0..n)
+            .map(|i| GpuAtom::new([(i % 100) as f32, ((i / 100) % 100) as f32, (i / 10_000) as f32], 1.5, [0.5, 0.5, 0.5, 1.0]))
+            .collect();
+        let base_bonds: Vec<BondInstance> = (0..(n - 1))
+            .map(|i| BondInstance {
+                p0: base_atoms[i].position,
+                radius: 0.14,
+                p1: base_atoms[i + 1].position,
+                flags: 0,
+                color0: [0.5, 0.5, 0.5, 1.0],
+                color1: [0.5, 0.5, 0.5, 1.0],
+            })
+            .collect();
+        let pairs: Vec<(u32, u32, [i8; 3], [i8; 3])> = (0..(n - 1))
+            .map(|i| (i as u32, (i + 1) as u32, [0, 0, 0], [0, 0, 0]))
+            .collect();
+        let masks = vec![feature_bits::CONJUGATED_CORE; n];
+
+        let t_init = Instant::now();
+        let mut fp = DynamicFrameUploadMap::new(n, base_atoms, base_bonds, pairs, masks);
+        let init_ms = t_init.elapsed().as_secs_f64() * 1000.0;
+
+        let mut pos: Vec<[f32; 3]> = (0..n)
+            .map(|i| [(i % 100) as f32, ((i / 100) % 100) as f32, (i / 10_000) as f32])
+            .collect();
+        let mut frame_ms = Vec::with_capacity(50);
+        for f in 0..50 {
+            let off = (f as f32) * 0.05;
+            for p in &mut pos {
+                p[0] += off;
+            }
+            let t0 = Instant::now();
+            let stats = fp.stage_positions(&pos, None, 4.5);
+            frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(stats.gpu_reallocs, 0);
+        }
+        frame_ms.sort_by(|a, b| a.total_cmp(b));
+        let avg = frame_ms.iter().sum::<f64>() / frame_ms.len() as f64;
+        let p95 = frame_ms[(frame_ms.len() * 95) / 100];
+        println!(
+            "GATE3 300K FAST-PATH (50 frames): init={init_ms:.2} ms, avg={avg:.2} ms, p95={p95:.2} ms, reallocs=0"
+        );
+    }
 }

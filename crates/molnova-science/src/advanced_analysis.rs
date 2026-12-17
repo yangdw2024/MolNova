@@ -2555,7 +2555,7 @@ mod tests {
                 let pts = (0..6)
                     .map(|idx| [spec[idx].3[0] as f32 + disp, spec[idx].3[1] as f32, spec[idx].3[2] as f32])
                     .collect();
-                TrajectoryFrame::new(k as i32, t, pts, mol.cell)
+                TrajectoryFrame::new(k, t, pts, mol.cell)
             })
             .collect();
         let mut cache = TrajectoryCache::new(Box::new(VecTrajectory { frames }), 16);

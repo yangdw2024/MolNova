@@ -2700,7 +2700,7 @@ impl AppState {
         // PR 3: Explorer Mode HUD (crosshair, 3D box mini-map, rider trail, microenvironment card)
         if self.explorer.enabled {
             let cell_opt = self.active_scene.as_ref().and_then(|m| m.cell.as_ref());
-            crate::explorer::draw_explorer_hud(ui.ctx(), &self.camera, cell_opt, &self.explorer);
+            crate::explorer::draw_explorer_hud(ui.ctx(), &self.camera, cell_opt, &mut self.explorer);
         }
     }
 }

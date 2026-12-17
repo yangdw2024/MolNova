@@ -114,6 +114,9 @@ pub struct MolNovaWindowApp {
     pub explorer_fast_path: Option<molnova_render::fast_path::DynamicFrameUploadMap>,
     pub prev_traj_positions: Option<Vec<[f32; 3]>>,
     pub last_osc_mask_is_real: bool,
+    pub imd_client: molnova_science::imd::ImdClient,
+    pub toy_sandbox: molnova_science::imd::ToyRelaxationSandbox,
+    pub last_imd_frame_seq: u64,
     pub last_applied_preset_mode: u32,
 }
 
@@ -148,6 +151,9 @@ impl Default for MolNovaWindowApp {
             explorer_fast_path: None,
             prev_traj_positions: None,
             last_osc_mask_is_real: false,
+            imd_client: molnova_science::imd::ImdClient::default(),
+            toy_sandbox: molnova_science::imd::ToyRelaxationSandbox::default(),
+            last_imd_frame_seq: 0,
             last_applied_preset_mode: 0,
         }
     }
@@ -417,6 +423,26 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 self.app.status_toast = Some("Explorer Mode OFF".to_string());
                             }
                             self.last_explorer_tick = std::time::Instant::now();
+                        } else if self.app.explorer.enabled
+                            && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab))
+                        {
+                            let eye = [self.app.camera.eye.x, self.app.camera.eye.y, self.app.camera.eye.z];
+                            self.app.explorer.trigger_sonar(eye);
+                        } else if self.app.explorer.enabled
+                            && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Character("["))
+                        {
+                            self.app.explorer.bubble_radius_ang = (self.app.explorer.bubble_radius_ang - 0.5).clamp(1.5, 20.0);
+                        } else if self.app.explorer.enabled
+                            && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Character("]"))
+                        {
+                            self.app.explorer.bubble_radius_ang = (self.app.explorer.bubble_radius_ang + 0.5).clamp(1.5, 20.0);
+                        } else if self.app.explorer.enabled
+                            && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Character("c" | "C"))
+                        {
+                            self.app.explorer.collision_mode = match self.app.explorer.collision_mode {
+                                crate::explorer::CollisionMode::Ghost => crate::explorer::CollisionMode::PoreCollider,
+                                crate::explorer::CollisionMode::PoreCollider => crate::explorer::CollisionMode::Ghost,
+                            };
                         } else if self.app.explorer.enabled
                             && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Character("g" | "G"))
                         {
@@ -1067,7 +1093,22 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 mol.cell = Some(cell);
                             }
                             self.prev_traj_positions = Some(prev);
-                            fp.stage_positions(&frame.positions, mol.cell.as_ref(), 4.5);
+                            let mut interp_buf = Vec::new();
+                            let upload_pos: &[[f32; 3]] = if let Some(prev_pos) = &self.prev_traj_positions
+                                && prev_pos.len() == frame.positions.len()
+                            {
+                                molnova_render::fast_path::interpolate_positions_min_image(
+                                    prev_pos,
+                                    &frame.positions,
+                                    0.85,
+                                    mol.cell.as_ref(),
+                                    &mut interp_buf,
+                                );
+                                &interp_buf
+                            } else {
+                                &frame.positions
+                            };
+                            fp.stage_positions(upload_pos, mol.cell.as_ref(), 4.5);
                             fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
                             true
                         } else {
@@ -1276,7 +1317,115 @@ impl ApplicationHandler for MolNovaWindowApp {
                     let scale = window.scale_factor();
                     let px = (lx * scale).round().max(0.0) as u32;
                     let py = (ly * scale).round().max(0.0) as u32;
-                    renderer.camera = self.app.camera.clone();
+                    // PR 4 Closeout: Live VMD-IMD v2 TCP client & Local Toy Relaxation Sandbox
+                if self.app.explorer.imd_connect_requested {
+                    self.app.explorer.imd_connect_requested = false;
+                    let addr = format!("{}:{}", self.app.explorer.imd_host.trim(), self.app.explorer.imd_port);
+                    self.imd_client.connect(addr, self.app.explorer.imd_max_force);
+                }
+                if self.app.explorer.imd_disconnect_requested {
+                    self.app.explorer.imd_disconnect_requested = false;
+                    self.imd_client.disconnect();
+                }
+                if self.app.explorer.imd_pause_requested {
+                    self.app.explorer.imd_pause_requested = false;
+                    self.imd_client.send_pause();
+                }
+                if self.app.explorer.imd_go_requested {
+                    self.app.explorer.imd_go_requested = false;
+                    self.imd_client.send_go();
+                }
+                if self.app.explorer.imd_pull_requested {
+                    self.app.explorer.imd_pull_requested = false;
+                    let aid = self.app.explorer.micro_env.as_ref().map(|c| c.atom_id).unwrap_or(0);
+                    self.imd_client.send_forces(vec![(aid, [10.0, 0.0, 0.0])]);
+                }
+                if self.imd_client.is_active() || self.app.explorer.imd_connected {
+                    let snap = self.imd_client.poll_snapshot();
+                    self.app.explorer.imd_connected = matches!(snap.status, molnova_science::imd::ImdStatus::Connected);
+                    self.app.explorer.imd_status_label = snap.status.label();
+                    self.app.explorer.imd_last_force_mag = snap.last_sent_force_mag;
+                    if let Some(e) = snap.latest_energies {
+                        self.app.explorer.imd_last_temp = Some(e.temp);
+                        self.app.explorer.imd_last_etot = Some(e.e_tot);
+                    }
+                    self.app.explorer.imd_energy_sparkline = snap.energy_history.iter().map(|(e, _)| *e).collect();
+                    if snap.frame_seq != self.last_imd_frame_seq
+                        && let Some(coords) = &snap.latest_coords
+                        && let Some(scene_gpu) = &self.gpu_scene
+                        && let Some(fp) = &mut self.explorer_fast_path
+                        && let Some(mol_arc) = &mut self.app.active_scene
+                        && coords.len() == mol_arc.atoms.len()
+                        && fp.logical_atom_count == coords.len()
+                    {
+                        self.last_imd_frame_seq = snap.frame_seq;
+                        let mol = std::sync::Arc::make_mut(mol_arc);
+                        for (i, c) in coords.iter().enumerate() {
+                            mol.atoms.positions[i * 3] = c[0] as f64;
+                            mol.atoms.positions[i * 3 + 1] = c[1] as f64;
+                            mol.atoms.positions[i * 3 + 2] = c[2] as f64;
+                        }
+                        fp.stage_positions(coords, mol.cell.as_ref(), 4.5);
+                        fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
+                        window.request_redraw();
+                    }
+                }
+                if self.app.explorer.toy_reset_requested {
+                    self.app.explorer.toy_reset_requested = false;
+                    self.toy_sandbox.reset();
+                    if let Some(scene_gpu) = &self.gpu_scene
+                        && let Some(fp) = &mut self.explorer_fast_path
+                        && let Some(mol_arc) = &mut self.app.active_scene
+                        && self.toy_sandbox.positions.len() == mol_arc.atoms.len()
+                    {
+                        let mol = std::sync::Arc::make_mut(mol_arc);
+                        for (i, p) in self.toy_sandbox.positions.iter().enumerate() {
+                            mol.atoms.positions[i * 3] = p[0] as f64;
+                            mol.atoms.positions[i * 3 + 1] = p[1] as f64;
+                            mol.atoms.positions[i * 3 + 2] = p[2] as f64;
+                        }
+                        fp.stage_positions(&self.toy_sandbox.positions, mol.cell.as_ref(), 4.5);
+                        fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
+                    }
+                }
+                if self.app.explorer.toy_sandbox_enabled != self.toy_sandbox.enabled {
+                    self.toy_sandbox.enabled = self.app.explorer.toy_sandbox_enabled;
+                    if self.toy_sandbox.enabled
+                        && let Some(mol) = &self.app.active_scene
+                    {
+                        let pos: Vec<[f32; 3]> = (0..mol.atoms.len())
+                            .map(|i| [
+                                mol.atoms.positions[i * 3] as f32,
+                                mol.atoms.positions[i * 3 + 1] as f32,
+                                mol.atoms.positions[i * 3 + 2] as f32,
+                            ])
+                            .collect();
+                        let bonds: Vec<(usize, usize)> = (0..mol.bonds.len())
+                            .map(|i| (mol.bonds.atom_a[i].0 as usize, mol.bonds.atom_b[i].0 as usize))
+                            .collect();
+                        let anchor = self.app.explorer.micro_env.as_ref().map(|c| c.atom_id).unwrap_or(0);
+                        self.toy_sandbox.init(pos, bonds, anchor);
+                    }
+                }
+                if self.toy_sandbox.enabled
+                    && let Some(scene_gpu) = &self.gpu_scene
+                    && let Some(fp) = &mut self.explorer_fast_path
+                    && let Some(mol_arc) = &mut self.app.active_scene
+                    && self.toy_sandbox.positions.len() == mol_arc.atoms.len()
+                {
+                    self.toy_sandbox.step(0.016, None);
+                    let mol = std::sync::Arc::make_mut(mol_arc);
+                    for (i, p) in self.toy_sandbox.positions.iter().enumerate() {
+                        mol.atoms.positions[i * 3] = p[0] as f64;
+                        mol.atoms.positions[i * 3 + 1] = p[1] as f64;
+                        mol.atoms.positions[i * 3 + 2] = p[2] as f64;
+                    }
+                    fp.stage_positions(&self.toy_sandbox.positions, mol.cell.as_ref(), 4.5);
+                    fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
+                    window.request_redraw();
+                }
+
+                renderer.camera = self.app.camera.clone();
                     if let Some(atom_id) = renderer.pick(ctx, scene, (px, py)) {
                         self.app.select_atom(atom_id.as_usize());
                         self.app.show_right_inspector = true;
@@ -1527,21 +1676,34 @@ impl ApplicationHandler for MolNovaWindowApp {
                         .active_scene
                         .as_ref()
                         .and_then(|m| m.cell.as_ref());
+                    // Always keep Octree cache warm while Explorer Mode is active so crosshair
+                    // ray-pick and `G` Rider Cam work in default `Ghost` mode as well.
+                    if let Some(mol) = &self.app.active_scene {
+                        let atom_len = mol.atoms.len();
+                        if self
+                            .explorer_octree_cache
+                            .as_ref()
+                            .is_none_or(|(n, _)| *n != atom_len)
+                        {
+                            let tree = molnova_core::spatial::Octree::build(mol, 32, 8);
+                            self.explorer_octree_cache = Some((atom_len, tree));
+                        }
+                        if self.app.explorer.pbc_wrap_walk
+                            && let Some(cell) = &mol.cell
+                        {
+                            let ghosts = crate::explorer::collect_pbc_ghost_band(mol, cell, 6.0);
+                            self.app.explorer.pbc_ghost_count = ghosts.len();
+                        } else {
+                            self.app.explorer.pbc_ghost_count = 0;
+                        }
+                    }
                     let collider_opt = if self.app.explorer.collision_mode
                         == crate::explorer::CollisionMode::PoreCollider
                     {
-                        self.app.active_scene.as_ref().map(|mol| {
-                            let atom_len = mol.atoms.len();
-                            if self
-                                .explorer_octree_cache
+                        self.app.active_scene.as_ref().and_then(|mol| {
+                            self.explorer_octree_cache
                                 .as_ref()
-                                .is_none_or(|(n, _)| *n != atom_len)
-                            {
-                                let tree = molnova_core::spatial::Octree::build(mol, 32, 8);
-                                self.explorer_octree_cache = Some((atom_len, tree));
-                            }
-                            let tree_ref = &self.explorer_octree_cache.as_ref().unwrap().1;
-                            (tree_ref, mol.as_ref())
+                                .map(|(_, tree)| (tree, mol.as_ref()))
                         })
                     } else {
                         None
@@ -1637,12 +1799,14 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 base_atoms.push(a);
                             }
                         }
+                        let (base_bonds, bond_pairs) =
+                            crate::explorer::build_fast_path_bonds(mol, 0.14);
                         self.explorer_fast_path = Some(
                             molnova_render::fast_path::DynamicFrameUploadMap::new(
                                 mol.atoms.len(),
                                 base_atoms,
-                                Vec::new(),
-                                Vec::new(),
+                                base_bonds,
+                                bond_pairs,
                                 feat_masks,
                             ),
                         );

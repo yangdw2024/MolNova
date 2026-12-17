@@ -119,6 +119,13 @@ pub struct ExplorerState {
     pub imd_energy_sparkline: Vec<f32>,
     pub toy_sandbox_enabled: bool,
     pub show_imd_panel: bool,
+    pub imd_connect_requested: bool,
+    pub imd_disconnect_requested: bool,
+    pub imd_pause_requested: bool,
+    pub imd_go_requested: bool,
+    pub imd_pull_requested: bool,
+    pub toy_reset_requested: bool,
+    pub pbc_ghost_count: usize,
     pub velocity: [f32; 3],
     pub base_speed_ang_per_s: f32,
     pub sprint: bool,
@@ -167,6 +174,13 @@ impl Default for ExplorerState {
             imd_energy_sparkline: Vec::new(),
             toy_sandbox_enabled: false,
             show_imd_panel: false,
+            imd_connect_requested: false,
+            imd_disconnect_requested: false,
+            imd_pause_requested: false,
+            imd_go_requested: false,
+            imd_pull_requested: false,
+            toy_reset_requested: false,
+            pbc_ghost_count: 0,
             velocity: [0.0, 0.0, 0.0],
             base_speed_ang_per_s: 16.0,
             sprint: false,
@@ -859,10 +873,35 @@ pub fn build_osc_or_heuristic_feature_bitmask(
         *slot = bits;
     }
 
-    // Mark atoms participating in π-π stacking pairs as interface dimers when rings are available.
-    if let Some(pi) = pi_report {
-        for pair in &pi.stacking_pairs {
-            let _ = (pair.ring_i, pair.ring_j);
+    // Mark Donor/Acceptor conjugated-core atoms within 5.0 Å of an opposite-role core atom
+    // as `INTERFACE_DIMER` so `[F9]` visibly highlights real D-A interface dimer regions.
+    let has_dimer_signal = pi_report.is_some_and(|p| !p.stacking_pairs.is_empty());
+    let donor_cores: Vec<usize> = (0..n)
+        .filter(|&i| (out[i] & feature_bits::DONOR) != 0 && (out[i] & feature_bits::CONJUGATED_CORE) != 0)
+        .collect();
+    let acceptor_cores: Vec<usize> = (0..n)
+        .filter(|&i| (out[i] & feature_bits::ACCEPTOR) != 0 && (out[i] & feature_bits::CONJUGATED_CORE) != 0)
+        .collect();
+    if has_dimer_signal || (!donor_cores.is_empty() && !acceptor_cores.is_empty()) {
+        let cutoff2 = 5.0f64 * 5.0f64;
+        for &di in &donor_cores {
+            let pd = [
+                mol.atoms.positions[di * 3],
+                mol.atoms.positions[di * 3 + 1],
+                mol.atoms.positions[di * 3 + 2],
+            ];
+            for &ai in &acceptor_cores {
+                let pa = [
+                    mol.atoms.positions[ai * 3],
+                    mol.atoms.positions[ai * 3 + 1],
+                    mol.atoms.positions[ai * 3 + 2],
+                ];
+                let d2 = (pd[0] - pa[0]).powi(2) + (pd[1] - pa[1]).powi(2) + (pd[2] - pa[2]).powi(2);
+                if d2 <= cutoff2 {
+                    out[di] |= feature_bits::INTERFACE_DIMER;
+                    out[ai] |= feature_bits::INTERFACE_DIMER;
+                }
+            }
         }
     }
 
@@ -967,11 +1006,58 @@ pub fn compute_micro_env_card(
 
 /// Draw Explorer Mode HUD overlays: center crosshair, bottom-right microenvironment card,
 /// top-right 3D Box Mini-Map, and projected 30-frame Molecule Rider trail.
+/// Build initial `BondInstance` list and `(atom_a, atom_b, shift_a, shift_b)` pairs
+/// for `DynamicFrameUploadMap` so bonds move smoothly with atoms during trajectory
+/// playback, IMD streaming, and Toy Sandbox stepping (with PBC stretch guarding).
+pub type FastPathBondData = (
+    Vec<molnova_render::bonds::BondInstance>,
+    Vec<(u32, u32, [i8; 3], [i8; 3])>,
+);
+
+pub fn build_fast_path_bonds(
+    mol: &Molecule,
+    bond_radius: f32,
+) -> FastPathBondData {
+    let m = mol.bonds.len();
+    let n = mol.atoms.len();
+    let mut instances = Vec::with_capacity(m);
+    let mut pairs = Vec::with_capacity(m);
+    for idx in 0..m {
+        let a = mol.bonds.atom_a[idx].0 as usize;
+        let b = mol.bonds.atom_b[idx].0 as usize;
+        if a >= n || b >= n {
+            continue;
+        }
+        let p0 = [
+            mol.atoms.positions[a * 3] as f32,
+            mol.atoms.positions[a * 3 + 1] as f32,
+            mol.atoms.positions[a * 3 + 2] as f32,
+        ];
+        let p1 = [
+            mol.atoms.positions[b * 3] as f32,
+            mol.atoms.positions[b * 3 + 1] as f32,
+            mol.atoms.positions[b * 3 + 2] as f32,
+        ];
+        let c0 = molnova_render::gpu_types::GpuAtom::element_color(mol.atoms.elements[a].0);
+        let c1 = molnova_render::gpu_types::GpuAtom::element_color(mol.atoms.elements[b].0);
+        instances.push(molnova_render::bonds::BondInstance {
+            p0,
+            radius: bond_radius,
+            p1,
+            flags: 0,
+            color0: [c0[0], c0[1], c0[2], 1.0],
+            color1: [c1[0], c1[1], c1[2], 1.0],
+        });
+        pairs.push((a as u32, b as u32, [0, 0, 0], [0, 0, 0]));
+    }
+    (instances, pairs)
+}
+
 pub fn draw_explorer_hud(
     ctx: &egui::Context,
     camera: &Camera,
     cell: Option<&UnitCell>,
-    explorer: &ExplorerState,
+    explorer: &mut ExplorerState,
 ) {
     if !explorer.enabled {
         return;
@@ -1196,17 +1282,17 @@ pub fn draw_explorer_hud(
             });
     }
 
-    // 6. Optional Live IMD status strip (with sparkline when energies arrive)
-    if explorer.imd_connected || explorer.show_imd_panel {
+    // 6. Interactive Live IMD, Toy Sandbox & Explorer controls (left-bottom)
+    if explorer.imd_connected || explorer.show_imd_panel || explorer.toy_sandbox_enabled {
         egui::Area::new(egui::Id::unique("explorer_imd_status_card"))
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -34.0))
-            .interactable(false)
+            .interactable(true)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 205))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 140)))
+                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 222))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 160)))
                     .corner_radius(6.0)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         let status_col = if explorer.imd_connected {
                             egui::Color32::from_rgb(52, 211, 153)
@@ -1222,6 +1308,38 @@ pub fn draw_explorer_hud(
                             .strong()
                             .size(11.0),
                         );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut explorer.imd_host)
+                                    .desired_width(92.0)
+                                    .hint_text("127.0.0.1"),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut explorer.imd_port)
+                                    .range(1..=65535)
+                                    .prefix(":"),
+                            );
+                            if explorer.imd_connected {
+                                if ui.small_button("Disconnect").clicked() {
+                                    explorer.imd_disconnect_requested = true;
+                                }
+                            } else if ui.small_button("Connect").clicked() {
+                                explorer.imd_connect_requested = true;
+                            }
+                        });
+                        if explorer.imd_connected {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Go").clicked() {
+                                    explorer.imd_go_requested = true;
+                                }
+                                if ui.small_button("Pause").clicked() {
+                                    explorer.imd_pause_requested = true;
+                                }
+                                if ui.small_button("Pull +X").clicked() {
+                                    explorer.imd_pull_requested = true;
+                                }
+                            });
+                        }
                         if let Some(temp) = explorer.imd_last_temp {
                             let etot = explorer.imd_last_etot.unwrap_or(0.0);
                             ui.label(
@@ -1235,7 +1353,7 @@ pub fn draw_explorer_hud(
                         }
                         if explorer.imd_energy_sparkline.len() >= 2 {
                             let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(140.0, 26.0),
+                                egui::vec2(176.0, 26.0),
                                 egui::Sense::hover(),
                             );
                             let vals = &explorer.imd_energy_sparkline;
@@ -1257,6 +1375,39 @@ pub fn draw_explorer_hud(
                                 egui::Stroke::new(1.4, egui::Color32::from_rgb(56, 189, 248)),
                             ));
                         }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let coll_lbl = match explorer.collision_mode {
+                                CollisionMode::Ghost => "Collision: Ghost (C)",
+                                CollisionMode::PoreCollider => "Collision: Pore (C)",
+                            };
+                            if ui.small_button(coll_lbl).clicked() {
+                                explorer.collision_mode = match explorer.collision_mode {
+                                    CollisionMode::Ghost => CollisionMode::PoreCollider,
+                                    CollisionMode::PoreCollider => CollisionMode::Ghost,
+                                };
+                            }
+                            if ui.small_button("Sonar (Tab)").clicked() {
+                                let eye = [camera.eye.x, camera.eye.y, camera.eye.z];
+                                explorer.trigger_sonar(eye);
+                            }
+                        });
+                        ui.add(
+                            egui::Slider::new(&mut explorer.bubble_radius_ang, 1.5..=20.0)
+                                .text("Bubble Å ([/])"),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Reset Sandbox").clicked() {
+                                explorer.toy_reset_requested = true;
+                            }
+                            if explorer.pbc_ghost_count > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("PBC Ghosts: {}", explorer.pbc_ghost_count))
+                                        .color(egui::Color32::from_rgb(148, 163, 184))
+                                        .size(10.0),
+                                );
+                            }
+                        });
                         ui.label(
                             egui::RichText::new(molnova_science::imd::gromacs_imd_command(
                                 explorer.imd_port,
