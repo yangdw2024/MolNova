@@ -178,9 +178,13 @@ impl InputState {
         if !pressed {
             match key {
                 Key::Character(c) if c.eq_ignore_ascii_case("w") => self.freefly_keys.w = false,
+                Key::Named(NamedKey::ArrowUp) => self.freefly_keys.w = false,
                 Key::Character(c) if c.eq_ignore_ascii_case("a") => self.freefly_keys.a = false,
+                Key::Named(NamedKey::ArrowLeft) => self.freefly_keys.a = false,
                 Key::Character(c) if c.eq_ignore_ascii_case("s") => self.freefly_keys.s = false,
+                Key::Named(NamedKey::ArrowDown) => self.freefly_keys.s = false,
                 Key::Character(c) if c.eq_ignore_ascii_case("d") => self.freefly_keys.d = false,
+                Key::Named(NamedKey::ArrowRight) => self.freefly_keys.d = false,
                 Key::Character(c) if c.eq_ignore_ascii_case("q") => self.freefly_keys.q = false,
                 Key::Character(c) if c.eq_ignore_ascii_case("e") => self.freefly_keys.e = false,
                 _ => return false,
@@ -204,7 +208,15 @@ impl InputState {
                 self.freefly_keys.w = true;
                 true
             }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.freefly_keys.w = true;
+                true
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("a") => {
+                self.freefly_keys.a = true;
+                true
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
                 self.freefly_keys.a = true;
                 true
             }
@@ -212,7 +224,15 @@ impl InputState {
                 self.freefly_keys.s = true;
                 true
             }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.freefly_keys.s = true;
+                true
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("d") => {
+                self.freefly_keys.d = true;
+                true
+            }
+            Key::Named(NamedKey::ArrowRight) => {
                 self.freefly_keys.d = true;
                 true
             }
@@ -236,7 +256,7 @@ impl InputState {
         let fwd = (self.freefly_keys.w as i32 - self.freefly_keys.s as i32) as f32;
         let right = (self.freefly_keys.d as i32 - self.freefly_keys.a as i32) as f32;
         let up = (self.freefly_keys.e as i32 - self.freefly_keys.q as i32) as f32;
-        let boost = if self.shift_pressed { 2.5 } else { 1.0 };
+        let boost = if self.shift_pressed { 2.0 } else { 1.0 };
         (fwd * boost, right * boost, up * boost)
     }
 

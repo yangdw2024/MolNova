@@ -511,16 +511,22 @@ impl OscPanel {
         Some(csv)
     }
 
-    /// egui 面板渲染
+    /// egui 面板渲染（默认英文兼容旧调用）
     pub fn ui(&mut self, ui: &mut egui::Ui, molecule: Option<&Molecule>) {
-        ui.collapsing("OSC Scientific Analysis", |ui| {
-            ui.label("Donor Residues (comma-separated):");
+        self.ui_localized(ui, molecule, false);
+    }
+
+    /// egui 面板渲染（支持中英文切换）
+    pub fn ui_localized(&mut self, ui: &mut egui::Ui, molecule: Option<&Molecule>, zh: bool) {
+        let title = if zh { "OSC 经典体相统计分析" } else { "OSC Scientific Analysis" };
+        ui.collapsing(title, |ui| {
+            ui.label(if zh { "给体残基（逗号分隔）：" } else { "Donor Residues (comma-separated):" });
             ui.text_edit_singleline(&mut self.state.donor_rules_input);
 
-            ui.label("Acceptor Residues (comma-separated):");
+            ui.label(if zh { "受体残基（逗号分隔）：" } else { "Acceptor Residues (comma-separated):" });
             ui.text_edit_singleline(&mut self.state.acceptor_rules_input);
 
-            ui.label("Solvent Residues (comma-separated, optional):");
+            ui.label(if zh { "溶剂残基（逗号分隔，可选）：" } else { "Solvent Residues (comma-separated, optional):" });
             ui.text_edit_singleline(&mut self.state.solvent_rules_input);
 
             if !self.has_user_labels() {

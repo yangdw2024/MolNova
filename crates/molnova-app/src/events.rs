@@ -26,6 +26,9 @@ pub struct InputRouter {
     pub scene_bounds: Option<([f32; 3], [f32; 3])>,
     pub state: InputState,
     pub fullscreen_requested: bool,
+    pub explorer_active: bool,
+    pub pending_freefly_look: (f32, f32),
+    pub pending_freefly_dolly: f32,
     pub last_pick_click: Option<(f64, f64)>,
 }
 
@@ -64,6 +67,10 @@ impl InputRouter {
         }
         if matches!(key, Key::Named(NamedKey::Space)) {
             self.state.set_space_hand(pressed);
+            return ViewportAction::None;
+        }
+        // Always route WASD / Q / E / Arrow keys to FreeFly state on BOTH key-down and key-up.
+        if self.state.on_freefly_key(key, pressed, ui_wants_keyboard) {
             return ViewportAction::None;
         }
         if !pressed {
@@ -120,6 +127,14 @@ impl InputRouter {
         let Some((dx, dy)) = self.state.on_cursor_move(logical) else {
             return DragMode::None;
         };
+        // Explorer / FreeFly isolation: never run Orbit/Pan/Zoom drag while Explorer is active!
+        if self.explorer_active || self.state.camera_mode == molnova_render::camera::CameraMode::FreeFly {
+            if self.state.right_mouse && dx.is_finite() && dy.is_finite() {
+                self.pending_freefly_look.0 += dx;
+                self.pending_freefly_look.1 += dy;
+            }
+            return DragMode::None;
+        }
         let mode = self.state.current_drag_mode();
         match mode {
             DragMode::Orbit => camera.orbit(-dx * 0.008, -dy * 0.008),
@@ -145,6 +160,14 @@ impl InputRouter {
             return false;
         }
         let scroll = normalize_scroll_delta(delta, self.state.dpi_scale_factor);
+        if self.explorer_active || self.state.camera_mode == molnova_render::camera::CameraMode::FreeFly {
+            // Fixed-scale clamped dolly step (never multiplies by large Orbit target distance).
+            let step = scroll.clamp(-3.0, 3.0) * 1.25;
+            if step.is_finite() {
+                self.pending_freefly_dolly = (self.pending_freefly_dolly + step).clamp(-6.0, 6.0);
+            }
+            return true;
+        }
         camera.zoom(-scroll * 0.1);
         true
     }

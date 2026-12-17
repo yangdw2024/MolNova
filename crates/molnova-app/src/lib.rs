@@ -403,24 +403,27 @@ impl ApplicationHandler for MolNovaWindowApp {
                         {
                             let enabled = self.app.explorer.toggle_in_place(&mut self.app.camera);
                             self.input_router.state.set_camera_mode(self.app.camera.mode);
+                            self.input_router.explorer_active = enabled;
                             if enabled {
-                                let ok = window
-                                    .set_cursor_grab(winit::window::CursorGrabMode::Locked)
-                                    .or_else(|_| {
-                                        window.set_cursor_grab(
-                                            winit::window::CursorGrabMode::Confined,
-                                        )
-                                    })
-                                    .is_ok();
-                                self.app.explorer.last_cursor_grab_ok = ok;
-                                window.set_cursor_visible(!ok);
-                                self.app.status_toast =
-                                    Some("Explorer Mode ON (Shift+F / Esc)".to_string());
-                            } else {
+                                // Comfort default: never force-lock cursor; right-drag looks smoothly, UI stays clickable.
+                                self.app.explorer.saved_fog_density = Some(self.app.fog_density);
+                                self.app.fog_density = self
+                                    .app
+                                    .fog_density
+                                    .max(crate::explorer::EXPLORER_COMFORT_FOG_DENSITY);
                                 let _ =
                                     window.set_cursor_grab(winit::window::CursorGrabMode::None);
                                 window.set_cursor_visible(true);
-                                self.app.status_toast = Some("Explorer Mode OFF".to_string());
+                                self.app.status_toast =
+                                    Some("漫游探索已开启（WASD/方向键 · 右键拖动 · 滚轮推进 · Esc 退出）".to_string());
+                            } else {
+                                if let Some(prev_fog) = self.app.explorer.saved_fog_density.take() {
+                                    self.app.fog_density = prev_fog;
+                                }
+                                let _ =
+                                    window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                                window.set_cursor_visible(true);
+                                self.app.status_toast = Some("已退出漫游探索".to_string());
                             }
                             self.last_explorer_tick = std::time::Instant::now();
                         } else if self.app.explorer.enabled
@@ -1629,7 +1632,33 @@ impl ApplicationHandler for MolNovaWindowApp {
                 let now_tick = std::time::Instant::now();
                 let dt_raw = now_tick.duration_since(self.last_explorer_tick).as_secs_f32();
                 self.last_explorer_tick = now_tick;
+                self.input_router.explorer_active = self.app.explorer.enabled;
                 if self.app.explorer.enabled {
+                    // Ensure camera mode & fog stay synced even when toggled via bottom-bar button.
+                    if self.app.explorer.saved_fog_density.is_none() {
+                        self.app.explorer.saved_fog_density = Some(self.app.fog_density);
+                        self.app.fog_density = self
+                            .app
+                            .fog_density
+                            .max(crate::explorer::EXPLORER_COMFORT_FOG_DENSITY);
+                    }
+                    if self.app.explorer.lock_mouse_toggle_requested {
+                        self.app.explorer.lock_mouse_toggle_requested = false;
+                        self.app.explorer.mouse_locked = !self.app.explorer.mouse_locked;
+                        if self.app.explorer.mouse_locked {
+                            let ok = window
+                                .set_cursor_grab(winit::window::CursorGrabMode::Locked)
+                                .or_else(|_| {
+                                    window.set_cursor_grab(winit::window::CursorGrabMode::Confined)
+                                })
+                                .is_ok();
+                            self.app.explorer.last_cursor_grab_ok = ok;
+                            window.set_cursor_visible(!ok);
+                        } else {
+                            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                            window.set_cursor_visible(true);
+                        }
+                    }
                     let egui_kb = self.egui_ctx.egui_wants_keyboard_input();
                     self.app.explorer.apply_safety_gates(
                         false,
@@ -1641,8 +1670,59 @@ impl ApplicationHandler for MolNovaWindowApp {
                         let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
                         window.set_cursor_visible(true);
                     }
+                    self.app.explorer.sprint = self.input_router.shift_pressed;
                     let mut move_axes = self.input_router.state.freefly_axes();
-                    let mut look_delta = std::mem::take(&mut self.pending_mouse_delta);
+                    let raw_locked_delta = std::mem::take(&mut self.pending_mouse_delta);
+                    let drag_delta = std::mem::take(&mut self.input_router.pending_freefly_look);
+                    let mut look_delta = (
+                        if self.app.explorer.mouse_locked { raw_locked_delta.0 } else { 0.0 } + drag_delta.0,
+                        if self.app.explorer.mouse_locked { raw_locked_delta.1 } else { 0.0 } + drag_delta.1,
+                    );
+                    let dolly = std::mem::take(&mut self.input_router.pending_freefly_dolly);
+                    if dolly.abs() > 1e-4 {
+                        self.app.explorer.fly_to = None;
+                        let mut fwd = self.app.camera.target - self.app.camera.eye;
+                        if fwd.norm_squared() > 1e-8 {
+                            fwd.normalize_mut();
+                            let d = fwd * dolly;
+                            self.app.camera.eye += d;
+                            self.app.camera.target += d;
+                        }
+                        window.request_redraw();
+                    }
+                    if self.app.explorer.fly_to_hotspot_requested {
+                        self.app.explorer.fly_to_hotspot_requested = false;
+                        if let Some(mol) = &self.app.active_scene
+                            && !mol.atoms.is_empty()
+                        {
+                            let n = mol.atoms.len();
+                            let core_mask = crate::explorer::compute_heuristic_conjugated_core_mask(mol);
+                            let mut picked_idx: Option<usize> = None;
+                            let start = (self.app.explorer.hotspot_cursor * 137) % n;
+                            for off in 0..n.min(4000) {
+                                let idx = (start + off) % n;
+                                if core_mask.get(idx).copied().unwrap_or(false) {
+                                    picked_idx = Some(idx);
+                                    break;
+                                }
+                            }
+                            let idx = picked_idx.unwrap_or(start);
+                            self.app.explorer.hotspot_cursor = self.app.explorer.hotspot_cursor.wrapping_add(1);
+                            let p = [
+                                mol.atoms.positions[idx * 3] as f32,
+                                mol.atoms.positions[idx * 3 + 1] as f32,
+                                mol.atoms.positions[idx * 3 + 2] as f32,
+                            ];
+                            let res = mol.atoms.residue_indices.get(idx).and_then(|ri| mol.residues.get(*ri)).map(|r| r.res_name.clone()).unwrap_or_else(|| format!("#{idx}"));
+                            self.app.explorer.start_fly_to(&self.app.camera, p, 9.0, res, 0.9);
+                        }
+                    }
+                    if move_axes != (0.0, 0.0, 0.0) || look_delta != (0.0, 0.0) {
+                        self.app.explorer.fly_to = None;
+                    }
+                    if self.app.explorer.step_fly_to(dt_raw, &mut self.app.camera) {
+                        window.request_redraw();
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let gp = self.gamepad.poll();
@@ -1744,7 +1824,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                             &mol.atoms.positions,
                             None,
                         );
-                        self.app.explorer.micro_env = hit.map(|(atom_id, _)| {
+                        let card_opt = hit.map(|(atom_id, _)| {
                             crate::explorer::compute_micro_env_card(
                                 mol,
                                 atom_id,
@@ -1754,6 +1834,10 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 mol.cell.as_ref(),
                             )
                         });
+                        if let Some(ref c) = card_opt {
+                            self.app.explorer.record_discovery(c);
+                        }
+                        self.app.explorer.micro_env = card_opt;
                     }
                     if let Some(target_atom) = self.app.explorer.rider.target_atom {
                         let ti = target_atom as usize;

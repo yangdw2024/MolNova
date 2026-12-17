@@ -15,6 +15,20 @@ pub const OSC_MORPHOLOGY_MASK_LABEL: &str = "OSC Morphology Mask";
 
 /// Default PBC boundary ghost band thickness in Angstroms.
 pub const DEFAULT_GHOST_BAND_THICKNESS_ANG: f64 = 18.0;
+/// Gentle depth fog density applied while Explorer Mode is active (preserves all solvent/H atoms).
+pub const EXPLORER_COMFORT_FOG_DENSITY: f32 = 0.014;
+
+/// Smooth critically-damped camera glide to an interesting molecular hotspot (zero teleport).
+#[derive(Debug, Clone)]
+pub struct FlyToState {
+    pub start_eye: [f32; 3],
+    pub target_eye: [f32; 3],
+    pub start_target: [f32; 3],
+    pub target_target: [f32; 3],
+    pub elapsed_s: f32,
+    pub duration_s: f32,
+    pub label: String,
+}
 
 /// Damping time constant (seconds) for damped FreeFly velocity integration.
 pub const FREEFLY_DAMPING_TAU_S: f32 = 0.08;
@@ -61,12 +75,26 @@ impl OpvVisualPreset {
     }
 
     pub fn short_label(self) -> &'static str {
-        match self {
-            Self::None => "Standard",
-            Self::AlkylGhost => "F6: Alkyl Ghost",
-            Self::PhaseView => "F7: Phase View",
-            Self::Orientation => "F8: Orientation",
-            Self::InterfaceDimers => "F9: Interface Dimers",
+        self.short_label_localized(false)
+    }
+
+    pub fn short_label_localized(self, zh: bool) -> &'static str {
+        if zh {
+            match self {
+                Self::None => "标准视图",
+                Self::AlkylGhost => "F6: 侧链淡出",
+                Self::PhaseView => "F7: 给受体相区",
+                Self::Orientation => "F8: 分子取向",
+                Self::InterfaceDimers => "F9: 界面二聚体",
+            }
+        } else {
+            match self {
+                Self::None => "Standard",
+                Self::AlkylGhost => "F6: Alkyl Ghost",
+                Self::PhaseView => "F7: Phase View",
+                Self::Orientation => "F8: Orientation",
+                Self::InterfaceDimers => "F9: Interface Dimers",
+            }
         }
     }
 }
@@ -126,6 +154,17 @@ pub struct ExplorerState {
     pub imd_pull_requested: bool,
     pub toy_reset_requested: bool,
     pub pbc_ghost_count: usize,
+    pub saved_fog_density: Option<f32>,
+    pub show_advanced_controls: bool,
+    pub lock_mouse_toggle_requested: bool,
+    pub fly_to_hotspot_requested: bool,
+    pub fly_to: Option<FlyToState>,
+    pub hotspot_cursor: usize,
+    pub discovered_atoms: std::collections::BTreeSet<u32>,
+    pub discovered_donors: usize,
+    pub discovered_acceptors: usize,
+    pub discovered_cores: usize,
+    pub discovered_dimers: usize,
     pub velocity: [f32; 3],
     pub base_speed_ang_per_s: f32,
     pub sprint: bool,
@@ -150,12 +189,12 @@ impl Default for ExplorerState {
             sonar_radius_ang: 0.0,
             sonar_width_ang: 2.5,
             sonar_max_radius_ang: 85.0,
-            sonar_speed_ang_per_s: 36.0,
+            sonar_speed_ang_per_s: 18.0,
             sonar_mode: 0,
             sonar_origin: [0.0, 0.0, 0.0],
             highlight_color: [0.12, 0.88, 1.0, 1.0],
             xray_ghost_alpha: 0.18,
-            pbc_wrap_walk: true,
+            pbc_wrap_walk: false,
             collision_mode: CollisionMode::Ghost,
             collider_radius_ang: 1.6,
             visual_preset: OpvVisualPreset::None,
@@ -181,10 +220,21 @@ impl Default for ExplorerState {
             imd_pull_requested: false,
             toy_reset_requested: false,
             pbc_ghost_count: 0,
+            saved_fog_density: None,
+            show_advanced_controls: false,
+            lock_mouse_toggle_requested: false,
+            fly_to_hotspot_requested: false,
+            fly_to: None,
+            hotspot_cursor: 0,
+            discovered_atoms: std::collections::BTreeSet::new(),
+            discovered_donors: 0,
+            discovered_acceptors: 0,
+            discovered_cores: 0,
+            discovered_dimers: 0,
             velocity: [0.0, 0.0, 0.0],
-            base_speed_ang_per_s: 16.0,
+            base_speed_ang_per_s: 5.0,
             sprint: false,
-            mouse_sensitivity: 0.0026,
+            mouse_sensitivity: 0.0014,
             saved_camera_mode: CameraMode::Orbit,
             alt_held: false,
             window_focused: true,
@@ -205,7 +255,9 @@ impl ExplorerState {
             self.enabled = true;
             camera.mode = CameraMode::FreeFly;
             self.velocity = [0.0, 0.0, 0.0];
-            self.mouse_locked = self.window_focused && !self.alt_held;
+            // Comfort default: do NOT force-lock cursor on enter (right-drag looks smoothly, UI stays clickable).
+            self.mouse_locked = false;
+            self.fly_to = None;
         }
         self.enabled
     }
@@ -266,15 +318,98 @@ impl ExplorerState {
 
     /// HUD label describing the active core mask when `AlkylGhost` is enabled.
     pub fn active_mask_badge(&self) -> Option<&'static str> {
+        self.active_mask_badge_localized(false)
+    }
+
+    pub fn active_mask_badge_localized(&self, zh: bool) -> Option<&'static str> {
         if !self.enabled {
             return None;
         }
         if self.using_real_osc_mask {
-            Some(OSC_MORPHOLOGY_MASK_LABEL)
+            Some(if zh { "OSC 形貌掩码" } else { OSC_MORPHOLOGY_MASK_LABEL })
         } else if self.heuristic_mask_enabled {
-            Some(HEURISTIC_CORE_MASK_LABEL)
+            Some(if zh { "启发式共轭核掩码" } else { HEURISTIC_CORE_MASK_LABEL })
         } else {
             None
+        }
+    }
+
+    /// Record a scanned atom into the compact Field Scanner discovery counter.
+    pub fn record_discovery(&mut self, card: &MicroEnvCard) {
+        if !self.discovered_atoms.insert(card.atom_id) {
+            return;
+        }
+        let role = card.role_label;
+        if role.contains("Donor") || role.contains("给体") {
+            self.discovered_donors += 1;
+        } else if role.contains("Acceptor") || role.contains("受体") {
+            self.discovered_acceptors += 1;
+        }
+        if role.contains("Core") || role.contains("共轭") {
+            self.discovered_cores += 1;
+        }
+        if card.nearest_dimer_dist.is_some() {
+            self.discovered_dimers += 1;
+        }
+    }
+
+    /// Start a smooth critically-damped glide to a molecular hotspot (no teleport).
+    pub fn start_fly_to(
+        &mut self,
+        camera: &Camera,
+        target_pos: [f32; 3],
+        standoff_ang: f32,
+        label: String,
+        duration_s: f32,
+    ) {
+        let tgt = Point3::new(target_pos[0], target_pos[1], target_pos[2]);
+        let mut dir = camera.eye - tgt;
+        if dir.norm_squared() < 1e-6 {
+            dir = Vector3::new(0.0, 0.35, 1.0);
+        }
+        dir.normalize_mut();
+        let end_eye = tgt + dir * standoff_ang.max(4.0);
+        self.fly_to = Some(FlyToState {
+            start_eye: [camera.eye.x, camera.eye.y, camera.eye.z],
+            target_eye: [end_eye.x, end_eye.y, end_eye.z],
+            start_target: [camera.target.x, camera.target.y, camera.target.z],
+            target_target: [tgt.x, tgt.y, tgt.z],
+            elapsed_s: 0.0,
+            duration_s: duration_s.clamp(0.35, 4.0),
+            label,
+        });
+        self.velocity = [0.0, 0.0, 0.0];
+    }
+
+    /// Step active hotspot glide; returns true while gliding.
+    pub fn step_fly_to(&mut self, dt_raw: f32, camera: &mut Camera) -> bool {
+        let Some(ft) = &mut self.fly_to else {
+            return false;
+        };
+        let dt = if dt_raw.is_finite() {
+            dt_raw.clamp(DT_MIN_S, DT_MAX_S)
+        } else {
+            return false;
+        };
+        ft.elapsed_s += dt;
+        let t = (ft.elapsed_s / ft.duration_s).clamp(0.0, 1.0);
+        // Smoothstep cubic easing (zero snap at start/end).
+        let s = t * t * (3.0 - 2.0 * t);
+        camera.eye = Point3::new(
+            ft.start_eye[0] + (ft.target_eye[0] - ft.start_eye[0]) * s,
+            ft.start_eye[1] + (ft.target_eye[1] - ft.start_eye[1]) * s,
+            ft.start_eye[2] + (ft.target_eye[2] - ft.start_eye[2]) * s,
+        );
+        camera.target = Point3::new(
+            ft.start_target[0] + (ft.target_target[0] - ft.start_target[0]) * s,
+            ft.start_target[1] + (ft.target_target[1] - ft.start_target[1]) * s,
+            ft.start_target[2] + (ft.target_target[2] - ft.start_target[2]) * s,
+        );
+        if t >= 1.0 {
+            self.fly_to = None;
+            false
+        } else {
+            true
         }
     }
 
@@ -338,9 +473,9 @@ impl ExplorerState {
             return;
         };
 
-        // 1. Apply finite mouse/stick look delta.
+        // 1. Apply finite mouse/stick look delta (locked cursor OR right-click drag handled in caller).
         let (dx, dy) = look_delta;
-        if self.mouse_locked && dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+        if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
             let yaw = -dx * self.mouse_sensitivity;
             let pitch = -dy * self.mouse_sensitivity;
             camera.freefly(0.0, 0.0, 0.0, yaw, pitch);
@@ -387,7 +522,7 @@ impl ExplorerState {
             desired_dir /= mag;
         }
 
-        let speed_mul = if self.sprint { 3.0 } else { 1.0 };
+        let speed_mul = if self.sprint { 2.0 } else { 1.0 };
         let speed = self.base_speed_ang_per_s.max(0.1) * speed_mul;
         let target_vel = desired_dir * speed;
 
@@ -1058,198 +1193,165 @@ pub fn draw_explorer_hud(
     camera: &Camera,
     cell: Option<&UnitCell>,
     explorer: &mut ExplorerState,
+    zh: bool,
 ) {
-    if !explorer.enabled {
-        return;
-    }
     let screen = ctx.content_rect();
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("explorer_hud_layer"),
-    ));
+    let center = screen.center();
 
     // 1. Subtle center crosshair
-    let c = screen.center();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("explorer_crosshair"),
+    ));
     let ch_col = egui::Color32::from_rgba_unmultiplied(226, 232, 240, 175);
-    let r = 6.0f32;
-    let gap = 2.5f32;
-    painter.line_segment([egui::pos2(c.x - r, c.y), egui::pos2(c.x - gap, c.y)], egui::Stroke::new(1.2, ch_col));
-    painter.line_segment([egui::pos2(c.x + gap, c.y), egui::pos2(c.x + r, c.y)], egui::Stroke::new(1.2, ch_col));
-    painter.line_segment([egui::pos2(c.x, c.y - r), egui::pos2(c.x, c.y - gap)], egui::Stroke::new(1.2, ch_col));
-    painter.line_segment([egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + r)], egui::Stroke::new(1.2, ch_col));
+    let r = 6.0;
+    painter.line_segment([egui::pos2(center.x - r, center.y), egui::pos2(center.x - 2.0, center.y)], egui::Stroke::new(1.2, ch_col));
+    painter.line_segment([egui::pos2(center.x + 2.0, center.y), egui::pos2(center.x + r, center.y)], egui::Stroke::new(1.2, ch_col));
+    painter.line_segment([egui::pos2(center.x, center.y - r), egui::pos2(center.x, center.y - 2.0)], egui::Stroke::new(1.2, ch_col));
+    painter.line_segment([egui::pos2(center.x, center.y + 2.0), egui::pos2(center.x, center.y + r)], egui::Stroke::new(1.2, ch_col));
 
-    // 2. Top-right 3D Box Mini-Map (orthographic projection of 12 cell edges + camera + view cone)
+    // 2. Compact top-center Field Scanner status & Fly-to-Hotspot pill
+    egui::Area::new(egui::Id::unique("explorer_top_pill"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 58.0))
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 205))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 130)))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::symmetric(12, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let scan_txt = if zh {
+                            format!(
+                                "扫描 {} · 给体 {} / 受体 {} / 共轭 {} / 二聚体 {}",
+                                explorer.discovered_atoms.len(),
+                                explorer.discovered_donors,
+                                explorer.discovered_acceptors,
+                                explorer.discovered_cores,
+                                explorer.discovered_dimers
+                            )
+                        } else {
+                            format!(
+                                "Scanned {} · D {} / A {} / Core {} / Dimer {}",
+                                explorer.discovered_atoms.len(),
+                                explorer.discovered_donors,
+                                explorer.discovered_acceptors,
+                                explorer.discovered_cores,
+                                explorer.discovered_dimers
+                            )
+                        };
+                        ui.label(egui::RichText::new(scan_txt).color(egui::Color32::from_rgb(203, 213, 225)).size(11.0));
+                        if let Some(ft) = &explorer.fly_to {
+                            let lbl = if zh {
+                                format!("飞往: {} · 取消", ft.label)
+                            } else {
+                                format!("Flying: {} · Cancel", ft.label)
+                            };
+                            if ui.small_button(lbl).clicked() {
+                                explorer.fly_to = None;
+                            }
+                        } else {
+                            let btn = if zh { "飞往热点" } else { "Fly to Hotspot" };
+                            if ui.small_button(btn).clicked() {
+                                explorer.fly_to_hotspot_requested = true;
+                            }
+                        }
+                    });
+                });
+        });
+
+    // 3. Lightweight 3D unit cell minimap (top-right, offset below gizmo)
     if let Some(uc) = cell
         && let Some(mat) = unit_cell_matrix(uc)
+        && let Some(inv) = mat.try_inverse()
     {
-        let map_size = 112.0f32;
-        let map_rect = egui::Rect::from_min_size(
-            egui::pos2(screen.right() - map_size - 14.0, screen.top() + 44.0),
-            egui::vec2(map_size, map_size),
-        );
-        painter.rect_filled(
-            map_rect,
-            6.0,
-            egui::Color32::from_rgba_unmultiplied(15, 23, 42, 185),
-        );
-        painter.rect_stroke(
-            map_rect,
-            6.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 140)),
-            egui::StrokeKind::Inside,
-        );
-
-        let ca = mat.column(0);
-        let cb = mat.column(1);
-        let cc = mat.column(2);
-        let a = [ca[0], ca[1], ca[2]];
-        let b = [cb[0], cb[1], cb[2]];
-        let cv = [cc[0], cc[1], cc[2]];
-        let corners = [
-            [0.0, 0.0, 0.0],
-            a,
-            b,
-            [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
-            cv,
-            [a[0] + cv[0], a[1] + cv[1], a[2] + cv[2]],
-            [b[0] + cv[0], b[1] + cv[1], b[2] + cv[2]],
-            [a[0] + b[0] + cv[0], a[1] + b[1] + cv[1], a[2] + b[2] + cv[2]],
-        ];
-        let mut mn = [f64::INFINITY; 3];
-        let mut mx = [f64::NEG_INFINITY; 3];
-        for p in &corners {
-            for k in 0..3 {
-                mn[k] = mn[k].min(p[k]);
-                mx[k] = mx[k].max(p[k]);
-            }
-        }
-        let span = ((mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2])).max(1.0) as f32;
-        let center_w = [
-            ((mn[0] + mx[0]) * 0.5) as f32,
-            ((mn[1] + mx[1]) * 0.5) as f32,
-            ((mn[2] + mx[2]) * 0.5) as f32,
-        ];
-        let scale = (map_size - 24.0) / span;
-        let proj = |p: [f32; 3]| -> egui::Pos2 {
-            let x = (p[0] - center_w[0]) * scale;
-            let y = (p[1] - center_w[1]) * scale;
-            let z = (p[2] - center_w[2]) * scale;
-            // Mild isometric tilt so all 12 box edges remain visible
-            let sx = map_rect.center().x + x * 0.85 + z * 0.35;
-            let sy = map_rect.center().y - y * 0.85 + z * 0.25;
-            egui::pos2(sx, sy)
-        };
-        let edges = [
-            (0, 1), (0, 2), (1, 3), (2, 3),
-            (4, 5), (4, 6), (5, 7), (6, 7),
-            (0, 4), (1, 5), (2, 6), (3, 7),
-        ];
-        let edge_col = egui::Color32::from_rgba_unmultiplied(148, 163, 184, 155);
-        for (i, j) in edges {
-            let p0 = [corners[i][0] as f32, corners[i][1] as f32, corners[i][2] as f32];
-            let p1 = [corners[j][0] as f32, corners[j][1] as f32, corners[j][2] as f32];
-            painter.line_segment([proj(p0), proj(p1)], egui::Stroke::new(1.0, edge_col));
-        }
-
-        // Camera position + view cone
-        let eye = [camera.eye.x, camera.eye.y, camera.eye.z];
-        let fwd = (camera.target - camera.eye).normalize();
-        let p_eye = proj(eye);
-        let tip = [eye[0] + fwd.x * span * 0.22, eye[1] + fwd.y * span * 0.22, eye[2] + fwd.z * span * 0.22];
-        let p_tip = proj(tip);
-        painter.line_segment(
-            [p_eye, p_tip],
-            egui::Stroke::new(1.6, egui::Color32::from_rgb(56, 189, 248)),
-        );
-        painter.circle_filled(p_eye, 3.0, egui::Color32::from_rgb(56, 189, 248));
-
-        // Locked Rider target centroid
-        if explorer.rider.target_atom.is_some()
-            && let Some(rc) = explorer.rider.last_wrapped_centroid
-        {
-            painter.circle_filled(proj(rc), 3.2, egui::Color32::from_rgb(250, 204, 21));
-        }
+        egui::Area::new(egui::Id::unique("explorer_minimap"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 260.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                let size = egui::vec2(84.0, 84.0);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(rect, 6.0, egui::Color32::from_rgba_unmultiplied(15, 23, 42, 165));
+                p.rect_stroke(rect, 6.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 120)), egui::StrokeKind::Inside);
+                let eye = Vector3::new(camera.eye.x as f64, camera.eye.y as f64, camera.eye.z as f64);
+                let frac = inv * eye;
+                let fx = frac.x.rem_euclid(1.0) as f32;
+                let fz = frac.z.rem_euclid(1.0) as f32;
+                let dot = egui::pos2(rect.left() + 8.0 + fx * (size.x - 16.0), rect.top() + 8.0 + fz * (size.y - 16.0));
+                p.circle_filled(dot, 3.5, egui::Color32::from_rgb(56, 189, 248));
+            });
     }
 
-    // 3. Molecule Rider Cam 30-frame motion trail (screen projection, skipping half-box jumps)
-    if explorer.rider.trail.len() >= 2 {
-        let vp = camera.view_proj_matrix();
-        let half_box = cell.map(|uc| (uc.a.min(uc.b).min(uc.c) * 0.5) as f32);
-        let to_screen = |p: [f32; 3]| -> Option<egui::Pos2> {
-            let clip = vp * nalgebra::Vector4::new(p[0], p[1], p[2], 1.0);
-            if clip.w <= 1e-4 {
-                return None;
-            }
-            let nx = clip.x / clip.w;
-            let ny = clip.y / clip.w;
-            Some(egui::pos2(
-                screen.left() + (nx * 0.5 + 0.5) * screen.width(),
-                screen.top() + (0.5 - ny * 0.5) * screen.height(),
-            ))
-        };
-        let len = explorer.rider.trail.len();
-        for i in 1..len {
-            let a = explorer.rider.trail[i - 1];
-            let b = explorer.rider.trail[i];
-            let dist = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-            if half_box.is_some_and(|hb| dist > hb) {
-                continue;
-            }
-            if let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) {
-                let alpha = ((i as f32 / len as f32) * 200.0) as u8;
-                painter.line_segment(
-                    [sa, sb],
-                    egui::Stroke::new(1.8, egui::Color32::from_rgba_unmultiplied(250, 204, 21, alpha)),
-                );
-            }
-        }
-    }
-
-    // 4. Bottom-right live microenvironment card
+    // 4. Right-bottom microenvironment readout card
     if let Some(card) = &explorer.micro_env {
         egui::Area::new(egui::Id::unique("explorer_micro_env_card"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -34.0))
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 205))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 140)))
+                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 212))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 150)))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
+                        let role_zh = if zh {
+                            match card.role_label {
+                                "Donor" => "给体",
+                                "Acceptor" => "受体",
+                                "Solvent" => "溶剂",
+                                "Conjugated Core" => "共轭核",
+                                "Aliphatic / Sidechain" => "烷基/侧链",
+                                other => other,
+                            }
+                        } else {
+                            card.role_label
+                        };
                         ui.label(
-                            egui::RichText::new(format!("{} · #{} ({})", card.role_label, card.atom_id, card.residue_name))
+                            egui::RichText::new(format!("{role_zh} · #{} ({})", card.atom_id, card.residue_name))
                                 .color(egui::Color32::from_rgb(56, 189, 248))
                                 .strong()
                                 .size(11.5),
                         );
                         if let Some(tilt) = card.tilt_deg {
-                            ui.label(
-                                egui::RichText::new(format!("Tilt: {tilt:.1}° ({})", card.orientation_label))
-                                    .color(egui::Color32::LIGHT_GRAY)
-                                    .size(11.0),
-                            );
+                            let orient = if zh {
+                                match card.orientation_label {
+                                    "Face-on" => "面朝向",
+                                    "Edge-on" => "边朝向",
+                                    "Tilted" => "倾斜",
+                                    other => other,
+                                }
+                            } else {
+                                card.orientation_label
+                            };
+                            let lbl = if zh {
+                                format!("倾角：{tilt:.1}°（{orient}）")
+                            } else {
+                                format!("Tilt: {tilt:.1}° ({orient})")
+                            };
+                            ui.label(egui::RichText::new(lbl).color(egui::Color32::LIGHT_GRAY).size(11.0));
                         }
                         if let (Some(d), Some(s)) = (card.nearest_dimer_dist, card.nearest_dimer_slip) {
-                            ui.label(
-                                egui::RichText::new(format!("Dimer: d={d:.2} Å, slip={s:.2} Å"))
-                                    .color(egui::Color32::LIGHT_GRAY)
-                                    .size(11.0),
-                            );
+                            let lbl = if zh {
+                                format!("最近二聚体：d={d:.2} Å，滑移={s:.2} Å")
+                            } else {
+                                format!("Dimer: d={d:.2} Å, slip={s:.2} Å")
+                            };
+                            ui.label(egui::RichText::new(lbl).color(egui::Color32::LIGHT_GRAY).size(11.0));
                         }
                         if let Some(spd) = card.speed_ang_per_frame {
-                            ui.label(
-                                egui::RichText::new(format!("Speed: {spd:.3} Å/frame"))
-                                    .color(egui::Color32::LIGHT_GRAY)
-                                    .size(11.0),
-                            );
+                            let lbl = if zh {
+                                format!("速度：{spd:.3} Å/帧")
+                            } else {
+                                format!("Speed: {spd:.3} Å/frame")
+                            };
+                            ui.label(egui::RichText::new(lbl).color(egui::Color32::LIGHT_GRAY).size(11.0));
                         }
                         if explorer.rider.target_atom.is_some() {
-                            ui.label(
-                                egui::RichText::new("Rider Cam ON (G to unlock)")
-                                    .color(egui::Color32::from_rgb(250, 204, 21))
-                                    .size(10.5),
-                            );
+                            let lbl = if zh { "跟随视角已开启（按 G 解锁）" } else { "Rider Cam ON (G to unlock)" };
+                            ui.label(egui::RichText::new(lbl).color(egui::Color32::from_rgb(250, 204, 21)).size(10.5));
                         }
                     });
             });
@@ -1268,13 +1370,13 @@ pub fn draw_explorer_hud(
                     .inner_margin(egui::Margin::symmetric(8, 5))
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(molnova_science::imd::SANDBOX_MODE_BADGE)
+                            egui::RichText::new(if zh { "沙盒模式 · 启发式局部松弛" } else { molnova_science::imd::SANDBOX_MODE_BADGE })
                                 .color(egui::Color32::from_rgb(253, 224, 71))
                                 .strong()
                                 .size(11.0),
                         );
                         ui.label(
-                            egui::RichText::new(molnova_science::imd::TOY_PHYSICS_BADGE)
+                            egui::RichText::new(if zh { "非力场简化物理（仅用于交互演示）" } else { molnova_science::imd::TOY_PHYSICS_BADGE })
                                 .color(egui::Color32::WHITE)
                                 .size(10.0),
                         );
@@ -1282,60 +1384,124 @@ pub fn draw_explorer_hud(
             });
     }
 
-    // 6. Interactive Live IMD, Toy Sandbox & Explorer controls (left-bottom)
-    if explorer.imd_connected || explorer.show_imd_panel || explorer.toy_sandbox_enabled {
-        egui::Area::new(egui::Id::unique("explorer_imd_status_card"))
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -34.0))
-            .interactable(true)
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 222))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 160)))
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
+    // 6. Clean left-bottom Explorer card (essential controls only; advanced IMD/debug collapsed by default)
+    egui::Area::new(egui::Id::unique("explorer_imd_status_card"))
+        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -34.0))
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 212))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 140)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(if zh {
+                            "WASD/方向键 移动 · 右键拖动 视角 · 滚轮 推进 · Esc 退出"
+                        } else {
+                            "WASD/Arrows move · Right-drag look · Wheel dolly · Esc exit"
+                        })
+                        .color(egui::Color32::from_rgb(148, 163, 184))
+                        .size(10.0),
+                    );
+                    ui.horizontal(|ui| {
+                        let coll_lbl = match explorer.collision_mode {
+                            CollisionMode::Ghost => if zh { "穿模模式 (C)" } else { "Ghost (C)" },
+                            CollisionMode::PoreCollider => if zh { "碰撞模式 (C)" } else { "Collider (C)" },
+                        };
+                        if ui.small_button(coll_lbl).clicked() {
+                            explorer.collision_mode = match explorer.collision_mode {
+                                CollisionMode::Ghost => CollisionMode::PoreCollider,
+                                CollisionMode::PoreCollider => CollisionMode::Ghost,
+                            };
+                        }
+                        if ui.small_button(if zh { "声呐 (Tab)" } else { "Sonar (Tab)" }).clicked() {
+                            let eye = [camera.eye.x, camera.eye.y, camera.eye.z];
+                            explorer.trigger_sonar(eye);
+                        }
+                        let adv_lbl = if explorer.show_advanced_controls {
+                            if zh { "高级 / IMD ▾" } else { "Advanced / IMD ▾" }
+                        } else if zh {
+                            "高级 / IMD ▸"
+                        } else {
+                            "Advanced / IMD ▸"
+                        };
+                        if ui.small_button(adv_lbl).clicked() {
+                            explorer.show_advanced_controls = !explorer.show_advanced_controls;
+                        }
+                    });
+                    ui.add(
+                        egui::Slider::new(&mut explorer.bubble_radius_ang, 1.5..=20.0)
+                            .text(if zh { "防挡视线气泡 Å ([/])" } else { "Bubble Å ([/])" }),
+                    );
+                    if explorer.show_advanced_controls || explorer.imd_connected || explorer.toy_sandbox_enabled {
+                        ui.separator();
+                        ui.add(
+                            egui::Slider::new(&mut explorer.base_speed_ang_per_s, 1.0..=20.0)
+                                .text(if zh { "漫游速度 Å/s" } else { "Speed Å/s" }),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut explorer.pbc_wrap_walk, if zh { "边界循环" } else { "PBC Wrap" });
+                            let lock_lbl = if explorer.mouse_locked {
+                                if zh { "解锁鼠标" } else { "Unlock Mouse" }
+                            } else if zh {
+                                "锁定鼠标"
+                            } else {
+                                "Lock Mouse"
+                            };
+                            if ui.small_button(lock_lbl).clicked() {
+                                explorer.lock_mouse_toggle_requested = true;
+                            }
+                        });
                         let status_col = if explorer.imd_connected {
                             egui::Color32::from_rgb(52, 211, 153)
                         } else {
                             egui::Color32::LIGHT_GRAY
                         };
+                        let status_zh = if zh {
+                            match explorer.imd_status_label.as_str() {
+                                "Disconnected" => "未连接",
+                                "Connected" => "已连接",
+                                "Paused" => "已暂停",
+                                "Running" => "运行中",
+                                other => other,
+                            }
+                        } else {
+                            explorer.imd_status_label.as_str()
+                        };
                         ui.label(
                             egui::RichText::new(format!(
-                                "IMD {}:{} · {}",
-                                explorer.imd_host, explorer.imd_port, explorer.imd_status_label
+                                "IMD {}:{} · {status_zh}",
+                                explorer.imd_host, explorer.imd_port
                             ))
                             .color(status_col)
                             .strong()
-                            .size(11.0),
+                            .size(10.5),
                         );
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut explorer.imd_host)
-                                    .desired_width(92.0)
+                                    .desired_width(88.0)
                                     .hint_text("127.0.0.1"),
                             );
-                            ui.add(
-                                egui::DragValue::new(&mut explorer.imd_port)
-                                    .range(1..=65535)
-                                    .prefix(":"),
-                            );
+                            ui.add(egui::DragValue::new(&mut explorer.imd_port).range(1..=65535).prefix(":"));
                             if explorer.imd_connected {
-                                if ui.small_button("Disconnect").clicked() {
+                                if ui.small_button(if zh { "断开" } else { "Disconnect" }).clicked() {
                                     explorer.imd_disconnect_requested = true;
                                 }
-                            } else if ui.small_button("Connect").clicked() {
+                            } else if ui.small_button(if zh { "连接" } else { "Connect" }).clicked() {
                                 explorer.imd_connect_requested = true;
                             }
                         });
                         if explorer.imd_connected {
                             ui.horizontal(|ui| {
-                                if ui.small_button("Go").clicked() {
+                                if ui.small_button(if zh { "继续" } else { "Go" }).clicked() {
                                     explorer.imd_go_requested = true;
                                 }
-                                if ui.small_button("Pause").clicked() {
+                                if ui.small_button(if zh { "暂停" } else { "Pause" }).clicked() {
                                     explorer.imd_pause_requested = true;
                                 }
-                                if ui.small_button("Pull +X").clicked() {
+                                if ui.small_button(if zh { "拉动 +X" } else { "Pull +X" }).clicked() {
                                     explorer.imd_pull_requested = true;
                                 }
                             });
@@ -1344,80 +1510,38 @@ pub fn draw_explorer_hud(
                             let etot = explorer.imd_last_etot.unwrap_or(0.0);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "T={temp:.1} K  E_tot={etot:.1}  F_pull={:.2}",
+                                    "T={temp:.1} K  E={etot:.1}  F={:.2}",
                                     explorer.imd_last_force_mag
                                 ))
                                 .color(egui::Color32::LIGHT_GRAY)
-                                .size(10.5),
+                                .size(10.0),
                             );
                         }
-                        if explorer.imd_energy_sparkline.len() >= 2 {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(176.0, 26.0),
-                                egui::Sense::hover(),
-                            );
-                            let vals = &explorer.imd_energy_sparkline;
-                            let mn = vals.iter().copied().fold(f32::INFINITY, f32::min);
-                            let mx = vals.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                            let span = (mx - mn).max(1e-3);
-                            let pts: Vec<egui::Pos2> = vals
-                                .iter()
-                                .enumerate()
-                                .map(|(i, v)| {
-                                    let x = rect.left()
-                                        + (i as f32 / (vals.len() - 1) as f32) * rect.width();
-                                    let y = rect.bottom() - ((v - mn) / span) * rect.height();
-                                    egui::pos2(x, y)
-                                })
-                                .collect();
-                            ui.painter().add(egui::Shape::line(
-                                pts,
-                                egui::Stroke::new(1.4, egui::Color32::from_rgb(56, 189, 248)),
-                            ));
-                        }
-                        ui.separator();
                         ui.horizontal(|ui| {
-                            let coll_lbl = match explorer.collision_mode {
-                                CollisionMode::Ghost => "Collision: Ghost (C)",
-                                CollisionMode::PoreCollider => "Collision: Pore (C)",
-                            };
-                            if ui.small_button(coll_lbl).clicked() {
-                                explorer.collision_mode = match explorer.collision_mode {
-                                    CollisionMode::Ghost => CollisionMode::PoreCollider,
-                                    CollisionMode::PoreCollider => CollisionMode::Ghost,
-                                };
-                            }
-                            if ui.small_button("Sonar (Tab)").clicked() {
-                                let eye = [camera.eye.x, camera.eye.y, camera.eye.z];
-                                explorer.trigger_sonar(eye);
-                            }
-                        });
-                        ui.add(
-                            egui::Slider::new(&mut explorer.bubble_radius_ang, 1.5..=20.0)
-                                .text("Bubble Å ([/])"),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Reset Sandbox").clicked() {
+                            ui.checkbox(&mut explorer.toy_sandbox_enabled, if zh { "局部松弛沙盒" } else { "Toy Sandbox" });
+                            if ui.small_button(if zh { "重置沙盒" } else { "Reset" }).clicked() {
                                 explorer.toy_reset_requested = true;
                             }
-                            if explorer.pbc_ghost_count > 0 {
-                                ui.label(
-                                    egui::RichText::new(format!("PBC Ghosts: {}", explorer.pbc_ghost_count))
-                                        .color(egui::Color32::from_rgb(148, 163, 184))
-                                        .size(10.0),
-                                );
-                            }
                         });
+                        if explorer.pbc_ghost_count > 0 {
+                            ui.label(
+                                egui::RichText::new(if zh {
+                                    format!("边界镜像原子：{}", explorer.pbc_ghost_count)
+                                } else {
+                                    format!("PBC Ghosts: {}", explorer.pbc_ghost_count)
+                                })
+                                .color(egui::Color32::from_rgb(148, 163, 184))
+                                .size(9.5),
+                            );
+                        }
                         ui.label(
-                            egui::RichText::new(molnova_science::imd::gromacs_imd_command(
-                                explorer.imd_port,
-                            ))
-                            .color(egui::Color32::from_rgb(148, 163, 184))
-                            .size(9.5),
+                            egui::RichText::new(molnova_science::imd::gromacs_imd_command(explorer.imd_port))
+                                .color(egui::Color32::from_rgb(148, 163, 184))
+                                .size(9.0),
                         );
-                    });
-            });
-    }
+                    }
+                });
+        });
 }
 
 #[cfg(test)]
@@ -1460,7 +1584,8 @@ mod tests {
         let mut cam = Camera::new();
         st.toggle_in_place(&mut cam);
         assert!(st.enabled);
-        assert!(st.mouse_locked);
+        assert!(!st.mouse_locked); // Comfort default: no forced grab on enter
+        st.mouse_locked = true;
 
         // Esc unlocks
         st.velocity = [3.0, 2.0, -1.0];
@@ -1640,5 +1765,66 @@ mod tests {
         assert!(used_real_r);
         assert_ne!(r_masks[0] & feature_bits::DONOR, 0);
         assert_ne!(r_masks[0] & feature_bits::CONJUGATED_CORE, 0);
+    }
+
+    #[test]
+    fn comfort_defaults_and_fly_to_hotspot_glide() {
+        let mut st = ExplorerState::default();
+        assert!((st.base_speed_ang_per_s - 5.0).abs() < 1e-4);
+        assert!((st.mouse_sensitivity - 0.0014).abs() < 1e-5);
+        assert!(!st.pbc_wrap_walk);
+        assert!(!st.show_advanced_controls);
+
+        let mut cam = Camera::new();
+        cam.eye = Point3::new(0.0, 0.0, 0.0);
+        cam.target = Point3::new(0.0, 0.0, 10.0);
+        st.start_fly_to(&cam, [20.0, 0.0, 20.0], 8.0, "共轭核".to_string(), 1.0);
+        assert!(st.fly_to.is_some());
+        let active_mid = st.step_fly_to(0.05, &mut cam);
+        assert!(active_mid);
+        let mid_dist = cam.eye.x;
+        assert!(mid_dist > 0.0 && mid_dist < 20.0, "mid_dist={mid_dist}");
+        for _ in 0..40 {
+            st.step_fly_to(0.05, &mut cam);
+        }
+        assert!(st.fly_to.is_none());
+    }
+
+    #[test]
+    fn wasd_arrow_routing_and_explorer_orbit_isolation() {
+        use crate::events::InputRouter;
+        use winit::event::MouseScrollDelta;
+        use winit::keyboard::{Key, NamedKey};
+
+        let mut router = InputRouter::new();
+        router.state.set_viewport_focus(true);
+        router.state.set_camera_mode(CameraMode::FreeFly);
+        router.explorer_active = true;
+        let mut cam = Camera::new();
+        let eye_before = cam.eye;
+
+        // Key-down ArrowUp + key-up clears cleanly
+        router.handle_key_press(&Key::Named(NamedKey::ArrowUp), true, false, &mut cam);
+        assert_eq!(router.state.freefly_axes().0, 1.0);
+        router.handle_key_press(&Key::Named(NamedKey::ArrowUp), false, false, &mut cam);
+        assert_eq!(router.state.freefly_axes().0, 0.0);
+
+        // Key-down W / S / A / D
+        router.handle_key_press(&Key::Character("w".into()), true, false, &mut cam);
+        assert_eq!(router.state.freefly_axes().0, 1.0);
+        router.handle_key_press(&Key::Character("w".into()), false, false, &mut cam);
+        assert_eq!(router.state.freefly_axes().0, 0.0);
+
+        // Scroll in Explorer does NOT run wild Orbit zoom
+        assert!(router.handle_scroll(MouseScrollDelta::LineDelta(0.0, 5.0), false, &mut cam));
+        assert_eq!(cam.eye, eye_before);
+        assert!(router.pending_freefly_dolly > 0.0 && router.pending_freefly_dolly <= 6.0);
+
+        // Right-drag routes to pending_freefly_look, never Orbit
+        router.state.right_mouse = true;
+        let _ = router.handle_pointer_move((100.0, 100.0), false, &mut cam);
+        let _ = router.handle_pointer_move((120.0, 95.0), false, &mut cam);
+        assert_eq!(cam.eye, eye_before);
+        assert!(router.pending_freefly_look.0 > 0.0);
     }
 }

@@ -708,28 +708,38 @@ impl AppState {
                 }
                 ui.separator();
                 let exp_btn_label = if self.explorer.enabled {
-                    "Explorer ON (Shift+F)"
+                    if zh { "漫游中 (Shift+F)" } else { "Explorer ON (Shift+F)" }
+                } else if zh {
+                    "漫游探索 (Shift+F)"
                 } else {
                     "Explorer (Shift+F)"
                 };
                 if ui.small_button(exp_btn_label).clicked() {
-                    self.explorer.toggle_in_place(&mut self.camera);
+                    let entering = self.explorer.toggle_in_place(&mut self.camera);
+                    if entering {
+                        self.explorer.saved_fog_density = Some(self.fog_density);
+                        self.fog_density = self.fog_density.max(crate::explorer::EXPLORER_COMFORT_FOG_DENSITY);
+                    } else if let Some(prev_fog) = self.explorer.saved_fog_density.take() {
+                        self.fog_density = prev_fog;
+                    }
                 }
                 if self.explorer.enabled {
-                    let imd_label = if self.explorer.show_imd_panel { "IMD ON" } else { "IMD" };
-                    if ui.small_button(imd_label).clicked() {
-                        self.explorer.show_imd_panel = !self.explorer.show_imd_panel;
-                    }
-                    let sb_label = if self.explorer.toy_sandbox_enabled { "Sandbox ON" } else { "Sandbox" };
-                    if ui.small_button(sb_label).clicked() {
-                        self.explorer.toy_sandbox_enabled = !self.explorer.toy_sandbox_enabled;
+                    let adv_label = if self.explorer.show_advanced_controls {
+                        if zh { "高级/IMD（开）" } else { "Advanced/IMD ON" }
+                    } else if zh {
+                        "高级/IMD"
+                    } else {
+                        "Advanced/IMD"
+                    };
+                    if ui.small_button(adv_label).clicked() {
+                        self.explorer.show_advanced_controls = !self.explorer.show_advanced_controls;
                     }
                 }
-                if let Some(badge) = self.explorer.active_mask_badge() {
+                if let Some(badge) = self.explorer.active_mask_badge_localized(zh) {
                     ui.colored_label(egui::Color32::from_rgb(56, 189, 248), badge);
                 } else if self.explorer.visual_preset != crate::explorer::OpvVisualPreset::None {
                     ui.label(
-                        egui::RichText::new(self.explorer.visual_preset.short_label())
+                        egui::RichText::new(self.explorer.visual_preset.short_label_localized(zh))
                             .color(muted),
                     );
                 }
@@ -765,11 +775,11 @@ impl AppState {
         // 5. 左侧分页卡片式工作室侧栏（结构 | 渲染 | 工具 | 分析）
         if self.show_left_panel {
             egui::Panel::left("left_control_panel")
-                .default_size(290.0)
-                .min_size(190.0)
-                .max_size(760.0)
+                .default_size(300.0)
+                .size_range(190.0..=760.0)
                 .resizable(true)
                 .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     ui.add_space(4.0);
                     // 顶部分段标签栏
                     ui.horizontal(|ui| {
@@ -795,12 +805,17 @@ impl AppState {
                     });
                     ui.add_space(6.0);
 
+                    let sidebar_inner_w = (ui.available_width() - 4.0).max(160.0);
                     egui::ScrollArea::vertical()
                         .id_salt("left_sidebar_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            let content_w = (ui.available_width() - 8.0).clamp(150.0, sidebar_inner_w);
+                            ui.set_min_width(content_w);
+                            ui.set_max_width(content_w);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.spacing_mut().slider_width =
-                                (ui.available_width() - 120.0).clamp(72.0, 180.0);
+                                (content_w - 110.0).clamp(64.0, 220.0);
                             match self.sidebar_tab {
                                 crate::theme::SidebarTab::Structure => {
                                     // 分子概览指标卡
@@ -1647,10 +1662,10 @@ impl AppState {
         if self.show_right_inspector {
             let resp = egui::Panel::right("inspector_panel")
                 .default_size(275.0)
-                .min_size(190.0)
-                .max_size(720.0)
+                .size_range(190.0..=720.0)
                 .resizable(true)
                 .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(
@@ -2700,7 +2715,7 @@ impl AppState {
         // PR 3: Explorer Mode HUD (crosshair, 3D box mini-map, rider trail, microenvironment card)
         if self.explorer.enabled {
             let cell_opt = self.active_scene.as_ref().and_then(|m| m.cell.as_ref());
-            crate::explorer::draw_explorer_hud(ui.ctx(), &self.camera, cell_opt, &mut self.explorer);
+            crate::explorer::draw_explorer_hud(ui.ctx(), &self.camera, cell_opt, &mut self.explorer, zh);
         }
     }
 }

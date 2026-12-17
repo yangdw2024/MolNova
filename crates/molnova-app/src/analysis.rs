@@ -1929,7 +1929,7 @@ impl AnalysisWorkbench {
                         "OSC Scientific Analysis"
                     }),
                     |ui| {
-                        osc_panel.ui(ui, mol);
+                        osc_panel.ui_localized(ui, mol, zh);
                     },
                 );
             }
