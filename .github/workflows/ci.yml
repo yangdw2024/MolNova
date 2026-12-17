@@ -22,7 +22,7 @@ jobs:
       - name: Install Mesa Lavapipe (software Vulkan)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libudev-dev pkg-config
       - name: Clippy core/io/science/compat/render
         run: cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render --lib -- -D warnings
       - name: Test core/io/science/compat
