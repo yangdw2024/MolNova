@@ -706,6 +706,33 @@ impl AppState {
                     ui.separator();
                     ui.colored_label(accent, toast);
                 }
+                ui.separator();
+                let exp_btn_label = if self.explorer.enabled {
+                    "Explorer ON (Shift+F)"
+                } else {
+                    "Explorer (Shift+F)"
+                };
+                if ui.small_button(exp_btn_label).clicked() {
+                    self.explorer.toggle_in_place(&mut self.camera);
+                }
+                if self.explorer.enabled {
+                    let imd_label = if self.explorer.show_imd_panel { "IMD ON" } else { "IMD" };
+                    if ui.small_button(imd_label).clicked() {
+                        self.explorer.show_imd_panel = !self.explorer.show_imd_panel;
+                    }
+                    let sb_label = if self.explorer.toy_sandbox_enabled { "Sandbox ON" } else { "Sandbox" };
+                    if ui.small_button(sb_label).clicked() {
+                        self.explorer.toy_sandbox_enabled = !self.explorer.toy_sandbox_enabled;
+                    }
+                }
+                if let Some(badge) = self.explorer.active_mask_badge() {
+                    ui.colored_label(egui::Color32::from_rgb(56, 189, 248), badge);
+                } else if self.explorer.visual_preset != crate::explorer::OpvVisualPreset::None {
+                    ui.label(
+                        egui::RichText::new(self.explorer.visual_preset.short_label())
+                            .color(muted),
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let w = self.window_size.0.to_string();
                     let h = self.window_size.1.to_string();
@@ -2668,6 +2695,12 @@ impl AppState {
                     }
                 }
             }
+        }
+
+        // PR 3: Explorer Mode HUD (crosshair, 3D box mini-map, rider trail, microenvironment card)
+        if self.explorer.enabled {
+            let cell_opt = self.active_scene.as_ref().and_then(|m| m.cell.as_ref());
+            crate::explorer::draw_explorer_hud(ui.ctx(), &self.camera, cell_opt, &self.explorer);
         }
     }
 }

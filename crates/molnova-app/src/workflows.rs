@@ -625,8 +625,10 @@ mod tests {
 
     #[test]
     fn whitebox_recipe_respects_step_toggles_and_generates_tcl() {
-        let mut wf = WorkflowStudioState::default();
-        wf.osc_step_solvent = false;
+        let wf = WorkflowStudioState {
+            osc_step_solvent: false,
+            ..Default::default()
+        };
         let layers = wf.build_osc_layers();
         assert_eq!(layers.len(), 2, "unchecked solvent step must not be emitted");
 

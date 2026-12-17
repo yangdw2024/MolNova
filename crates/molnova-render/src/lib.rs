@@ -8,6 +8,7 @@ pub mod capture;
 pub mod cartoon;
 pub mod colors;
 pub mod context;
+pub mod fast_path;
 pub mod gpu_types;
 pub mod picking;
 pub mod pipelines;
@@ -20,7 +21,7 @@ pub mod visibility;
 pub mod volume;
 
 pub use bonds::{BondInstance, GpuBondBuffer, LineVertex};
-pub use camera::{Camera, CameraBookmark, CameraMode, CameraUniforms, PresetView, ViewportState};
+pub use camera::{Camera, CameraBookmark, CameraMode, CameraUniforms, ExplorerUniforms, PresetView, ViewportState};
 pub use capture::{
     BackgroundMode, OffscreenExportMetadata, capture_scene_offscreen_png, capture_viewport_png,
     validate_export_dimensions,
@@ -38,6 +39,11 @@ pub use colors::{
 };
 pub use context::{
     DeviceHealth, DeviceReport, GpuLifecycleLog, GpuTier, RenderContext, probe_adapter,
+};
+pub use fast_path::{
+    AtomInstanceSlot, BondSlot, DynamicFrameUploadMap, FastPathStats,
+    PBC_BOND_STRETCH_THRESHOLD_ANG, feature_bits, interpolate_positions_min_image,
+    min_image_delta, shade_atom_for_preset,
 };
 pub use gpu_types::{GpuAtom, GpuAtomCompact8B};
 pub use picking::{PickingPipeline, PickingResources, RectPickMode, rectangle_pick};

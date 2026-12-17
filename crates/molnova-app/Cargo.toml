@@ -31,10 +31,13 @@ egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 winit.workspace = true
+nalgebra.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs = "0.11"
 
 [dev-dependencies]
 molnova-bench = { path = "../molnova-bench" }
-nalgebra.workspace = true
 bytemuck = { version = "1.19", features = ["derive"] }
 
 

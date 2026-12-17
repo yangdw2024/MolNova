@@ -14,7 +14,10 @@ pub mod components;
 pub mod diagnostics;
 pub mod events;
 pub mod export;
+pub mod explorer;
 pub mod export_studio;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gamepad;
 pub mod file_menu;
 pub mod i18n;
 pub mod input;
@@ -101,6 +104,17 @@ pub struct MolNovaWindowApp {
     pub last_custom_font: Option<PathBuf>,
     /// 延迟显窗标记：首帧 wgpu + egui 渲染完成后再 set_visible(true)，彻底消除启动白屏/黑条闪烁
     pub window_shown: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub gamepad: crate::gamepad::GamepadInput,
+    pub last_explorer_tick: std::time::Instant,
+    pub explorer_alt_held: bool,
+    pub explorer_window_focused: bool,
+    pub pending_mouse_delta: (f32, f32),
+    pub explorer_octree_cache: Option<(usize, molnova_core::spatial::Octree)>,
+    pub explorer_fast_path: Option<molnova_render::fast_path::DynamicFrameUploadMap>,
+    pub prev_traj_positions: Option<Vec<[f32; 3]>>,
+    pub last_osc_mask_is_real: bool,
+    pub last_applied_preset_mode: u32,
 }
 
 impl Default for MolNovaWindowApp {
@@ -124,6 +138,17 @@ impl Default for MolNovaWindowApp {
             last_font_preset: None,
             last_custom_font: None,
             window_shown: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            gamepad: crate::gamepad::GamepadInput::new(),
+            last_explorer_tick: std::time::Instant::now(),
+            explorer_alt_held: false,
+            explorer_window_focused: true,
+            pending_mouse_delta: (0.0, 0.0),
+            explorer_octree_cache: None,
+            explorer_fast_path: None,
+            prev_traj_positions: None,
+            last_osc_mask_is_real: false,
+            last_applied_preset_mode: 0,
         }
     }
 }
@@ -277,6 +302,26 @@ impl ApplicationHandler for MolNovaWindowApp {
         }
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+            && self.app.explorer.enabled
+            && self.app.explorer.mouse_locked
+            && dx.is_finite()
+            && dy.is_finite()
+        {
+            self.pending_mouse_delta.0 += dx as f32;
+            self.pending_mouse_delta.1 += dy as f32;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let mut need_redraw = false;
         if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
@@ -293,9 +338,28 @@ impl ApplicationHandler for MolNovaWindowApp {
             }
             // 3D 视口相机拖拽、滚轮缩放、快捷键均需立刻触发重绘（egui 未消费时 response.repaint 可能为 false）
             match &event {
+                WindowEvent::Focused(focused) => {
+                    self.explorer_window_focused = *focused;
+                    if !*focused {
+                        self.app.explorer.apply_safety_gates(false, self.explorer_alt_held, false, false);
+                        self.input_router.state.freefly_keys.clear();
+                        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                        window.set_cursor_visible(true);
+                    }
+                    need_redraw = true;
+                }
+                WindowEvent::ModifiersChanged(mods) => {
+                    self.explorer_alt_held = mods.state().alt_key();
+                    if self.explorer_alt_held && self.app.explorer.enabled {
+                        self.app.explorer.apply_safety_gates(false, true, self.explorer_window_focused, false);
+                        self.input_router.state.freefly_keys.clear();
+                        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                        window.set_cursor_visible(true);
+                    }
+                    need_redraw = true;
+                }
                 WindowEvent::MouseInput { .. }
-                | WindowEvent::MouseWheel { .. }
-                | WindowEvent::ModifiersChanged(_) => {
+                | WindowEvent::MouseWheel { .. } => {
                     need_redraw = true;
                 }
                 WindowEvent::CursorMoved { .. } => {
@@ -310,6 +374,78 @@ impl ApplicationHandler for MolNovaWindowApp {
                     if key_event.state == winit::event::ElementState::Pressed
                         && !self.egui_ctx.egui_wants_keyboard_input()
                     {
+                        if matches!(
+                            &key_event.logical_key,
+                            winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                        ) && self.app.explorer.enabled
+                        {
+                            self.app.explorer.apply_safety_gates(
+                                true,
+                                self.explorer_alt_held,
+                                self.explorer_window_focused,
+                                false,
+                            );
+                            self.input_router.state.freefly_keys.clear();
+                            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                            window.set_cursor_visible(true);
+                        } else if self.input_router.shift_pressed
+                            && !self.input_router.ctrl_pressed
+                            && matches!(
+                                &key_event.logical_key,
+                                winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("f")
+                            )
+                        {
+                            let enabled = self.app.explorer.toggle_in_place(&mut self.app.camera);
+                            self.input_router.state.set_camera_mode(self.app.camera.mode);
+                            if enabled {
+                                let ok = window
+                                    .set_cursor_grab(winit::window::CursorGrabMode::Locked)
+                                    .or_else(|_| {
+                                        window.set_cursor_grab(
+                                            winit::window::CursorGrabMode::Confined,
+                                        )
+                                    })
+                                    .is_ok();
+                                self.app.explorer.last_cursor_grab_ok = ok;
+                                window.set_cursor_visible(!ok);
+                                self.app.status_toast =
+                                    Some("Explorer Mode ON (Shift+F / Esc)".to_string());
+                            } else {
+                                let _ =
+                                    window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                                window.set_cursor_visible(true);
+                                self.app.status_toast = Some("Explorer Mode OFF".to_string());
+                            }
+                            self.last_explorer_tick = std::time::Instant::now();
+                        } else if self.app.explorer.enabled
+                            && matches!(key_event.logical_key.as_ref(), winit::keyboard::Key::Character("g" | "G"))
+                        {
+                            let hit_atom = self.app.explorer.micro_env.as_ref().map(|c| c.atom_id);
+                            let centroid = hit_atom.and_then(|aid| {
+                                let mol = self.app.active_scene.as_ref()?;
+                                let i = aid as usize;
+                                if i * 3 + 2 < mol.atoms.positions.len() {
+                                    Some([
+                                        mol.atoms.positions[i * 3] as f32,
+                                        mol.atoms.positions[i * 3 + 1] as f32,
+                                        mol.atoms.positions[i * 3 + 2] as f32,
+                                    ])
+                                } else {
+                                    None
+                                }
+                            });
+                            self.app.explorer.rider.toggle_lock(hit_atom, centroid);
+                        } else if let Some(preset) =
+                            crate::explorer::OpvVisualPreset::from_key(&key_event.logical_key)
+                        {
+                            self.app.explorer.toggle_preset(preset);
+                            let label = if let Some(badge) = self.app.explorer.active_mask_badge() {
+                                format!("{} · {badge}", self.app.explorer.visual_preset.short_label())
+                            } else {
+                                self.app.explorer.visual_preset.short_label().to_string()
+                            };
+                            self.app.status_toast = Some(label);
+                        }
                         if self.input_router.ctrl_pressed
                             && matches!(&key_event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("o"))
                         {
@@ -906,7 +1042,40 @@ impl ApplicationHandler for MolNovaWindowApp {
                         false
                     };
                     if advanced {
-                        self.app.apply_trajectory_frame();
+                        let used_fast_path = if let Some(traj) = &self.app.trajectory
+                            && let Some(frame) = traj.current_frame()
+                            && let Some(scene_gpu) = &self.gpu_scene
+                            && let Some(fp) = &mut self.explorer_fast_path
+                            && let Some(mol_arc) = &mut self.app.active_scene
+                            && fp.logical_atom_count == mol_arc.atoms.len()
+                            && frame.positions.len() >= fp.logical_atom_count
+                        {
+                            let mol = std::sync::Arc::make_mut(mol_arc);
+                            let n = fp.logical_atom_count;
+                            let mut prev = Vec::with_capacity(n);
+                            for i in 0..n {
+                                prev.push([
+                                    mol.atoms.positions[i * 3] as f32,
+                                    mol.atoms.positions[i * 3 + 1] as f32,
+                                    mol.atoms.positions[i * 3 + 2] as f32,
+                                ]);
+                                mol.atoms.positions[i * 3] = frame.positions[i][0] as f64;
+                                mol.atoms.positions[i * 3 + 1] = frame.positions[i][1] as f64;
+                                mol.atoms.positions[i * 3 + 2] = frame.positions[i][2] as f64;
+                            }
+                            if let Some(cell) = frame.cell {
+                                mol.cell = Some(cell);
+                            }
+                            self.prev_traj_positions = Some(prev);
+                            fp.stage_positions(&frame.positions, mol.cell.as_ref(), 4.5);
+                            fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
+                            true
+                        } else {
+                            false
+                        };
+                        if !used_fast_path {
+                            self.app.apply_trajectory_frame();
+                        }
                     }
                     window.request_redraw();
                 }
@@ -1307,6 +1476,183 @@ impl ApplicationHandler for MolNovaWindowApp {
                 }
 
                 // 同步相机与实时 SSAO 环境光遮蔽开关
+                                // Explorer / Game Mode per-frame dt step, gamepad poll, safety gates & GPU uniform sync
+                let now_tick = std::time::Instant::now();
+                let dt_raw = now_tick.duration_since(self.last_explorer_tick).as_secs_f32();
+                self.last_explorer_tick = now_tick;
+                if self.app.explorer.enabled {
+                    let egui_kb = self.egui_ctx.egui_wants_keyboard_input();
+                    self.app.explorer.apply_safety_gates(
+                        false,
+                        self.explorer_alt_held,
+                        self.explorer_window_focused,
+                        egui_kb,
+                    );
+                    if !self.app.explorer.mouse_locked {
+                        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                        window.set_cursor_visible(true);
+                    }
+                    let mut move_axes = self.input_router.state.freefly_axes();
+                    let mut look_delta = std::mem::take(&mut self.pending_mouse_delta);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let gp = self.gamepad.poll();
+                        if gp.connected_count > 0 {
+                            move_axes.0 = (move_axes.0 + gp.move_axes.0).clamp(-1.0, 1.0);
+                            move_axes.1 = (move_axes.1 + gp.move_axes.1).clamp(-1.0, 1.0);
+                            move_axes.2 = (move_axes.2 + gp.move_axes.2).clamp(-1.0, 1.0);
+                            look_delta.0 += gp.look_axes.0 * 14.0;
+                            look_delta.1 += gp.look_axes.1 * 14.0;
+                            self.app.explorer.sprint = self.app.explorer.sprint || gp.sprint;
+                            if gp.sonar_pulse {
+                                let eye = [
+                                    self.app.camera.eye.x,
+                                    self.app.camera.eye.y,
+                                    self.app.camera.eye.z,
+                                ];
+                                self.app.explorer.trigger_sonar(eye);
+                            }
+                            if gp.reset_or_unlock {
+                                self.app.explorer.force_unlock();
+                            }
+                            if gp.rt_trigger > 0.05 || gp.lt_trigger > 0.05 {
+                                let delta_r = (gp.rt_trigger - gp.lt_trigger) * 12.0 * dt_raw.clamp(0.001, 0.05);
+                                self.app.explorer.bubble_radius_ang =
+                                    (self.app.explorer.bubble_radius_ang + delta_r).clamp(0.0, 18.0);
+                            }
+                        }
+                    }
+                    let cell_opt = self
+                        .app
+                        .active_scene
+                        .as_ref()
+                        .and_then(|m| m.cell.as_ref());
+                    let collider_opt = if self.app.explorer.collision_mode
+                        == crate::explorer::CollisionMode::PoreCollider
+                    {
+                        self.app.active_scene.as_ref().map(|mol| {
+                            let atom_len = mol.atoms.len();
+                            if self
+                                .explorer_octree_cache
+                                .as_ref()
+                                .is_none_or(|(n, _)| *n != atom_len)
+                            {
+                                let tree = molnova_core::spatial::Octree::build(mol, 32, 8);
+                                self.explorer_octree_cache = Some((atom_len, tree));
+                            }
+                            let tree_ref = &self.explorer_octree_cache.as_ref().unwrap().1;
+                            (tree_ref, mol.as_ref())
+                        })
+                    } else {
+                        None
+                    };
+                    self.app.explorer.step_movement(
+                        dt_raw,
+                        move_axes,
+                        look_delta,
+                        &mut self.app.camera,
+                        cell_opt,
+                        collider_opt,
+                    );
+                    if self.app.explorer.sonar_active
+                        || move_axes != (0.0, 0.0, 0.0)
+                        || self.app.explorer.velocity.iter().any(|v| v.abs() > 1e-3)
+                    {
+                        window.request_redraw();
+                    }
+                }
+                let exp_uniforms = self.app.explorer.to_uniforms(&self.app.camera);
+                renderer.set_explorer_uniforms(&ctx.queue, exp_uniforms);
+                if self.app.explorer.enabled
+                    && let Some(mol) = &self.app.active_scene
+                {
+                    let origin = [
+                        self.app.camera.eye.x as f64,
+                        self.app.camera.eye.y as f64,
+                        self.app.camera.eye.z as f64,
+                    ];
+                    let fwd = (self.app.camera.target - self.app.camera.eye).normalize();
+                    let dir = [fwd.x as f64, fwd.y as f64, fwd.z as f64];
+                    if let Some((_, ref tree)) = self.explorer_octree_cache {
+                        let hit = tree.ray_pick_closest(
+                            origin,
+                            dir,
+                            80.0,
+                            2.2,
+                            &mol.atoms.positions,
+                            None,
+                        );
+                        self.app.explorer.micro_env = hit.map(|(atom_id, _)| {
+                            crate::explorer::compute_micro_env_card(
+                                mol,
+                                atom_id,
+                                self.app.osc_panel.state.last_labels.as_ref(),
+                                self.app.osc_panel.state.last_pi_stacking.as_ref(),
+                                self.prev_traj_positions.as_deref(),
+                                mol.cell.as_ref(),
+                            )
+                        });
+                    }
+                    if let Some(target_atom) = self.app.explorer.rider.target_atom {
+                        let ti = target_atom as usize;
+                        if ti * 3 + 2 < mol.atoms.positions.len() {
+                            let c = [
+                                mol.atoms.positions[ti * 3] as f32,
+                                mol.atoms.positions[ti * 3 + 1] as f32,
+                                mol.atoms.positions[ti * 3 + 2] as f32,
+                            ];
+                            let d = self.app.explorer.rider.update(c, mol.cell.as_ref());
+                            let dv = nalgebra::Vector3::new(d[0], d[1], d[2]);
+                            self.app.camera.eye += dv;
+                            self.app.camera.target += dv;
+                        }
+                    }
+                }
+                let preset_mode = self.app.explorer.visual_preset.gpu_preset_mode();
+                let has_real_osc = self.app.osc_panel.state.last_labels.is_some();
+                if (preset_mode != self.last_applied_preset_mode || has_real_osc != self.last_osc_mask_is_real)
+                    && let Some(scene) = &self.gpu_scene
+                    && let Some(mol) = &self.app.active_scene
+                {
+                    if self.explorer_fast_path.as_ref().is_none_or(|m| m.logical_atom_count != mol.atoms.len())
+                        || has_real_osc != self.last_osc_mask_is_real
+                    {
+                        let core_mask = crate::explorer::compute_heuristic_conjugated_core_mask(mol);
+                        let (feat_masks, used_real) =
+                            crate::explorer::build_osc_or_heuristic_feature_bitmask(
+                                mol,
+                                &core_mask,
+                                self.app.osc_panel.state.last_labels.as_ref(),
+                                self.app.osc_panel.state.last_pi_stacking.as_ref(),
+                            );
+                        self.app.explorer.using_real_osc_mask = used_real;
+                        self.last_osc_mask_is_real = used_real;
+                        let mut base_atoms = Vec::with_capacity(mol.atoms.len());
+                        for i in 0..mol.atoms.len() {
+                            if let Ok(a) = molnova_render::gpu_types::GpuAtom::from_molecule_atom_scaled(
+                                mol,
+                                i,
+                                renderer.config.sphere_quality,
+                            ) {
+                                base_atoms.push(a);
+                            }
+                        }
+                        self.explorer_fast_path = Some(
+                            molnova_render::fast_path::DynamicFrameUploadMap::new(
+                                mol.atoms.len(),
+                                base_atoms,
+                                Vec::new(),
+                                Vec::new(),
+                                feat_masks,
+                            ),
+                        );
+                    }
+                    if let Some(fp) = &mut self.explorer_fast_path {
+                        fp.apply_preset_in_place(preset_mode, self.app.explorer.xray_ghost_alpha);
+                        fp.upload_in_place(&ctx.queue, scene, self.gpu_bonds.as_ref());
+                        self.last_applied_preset_mode = preset_mode;
+                    }
+                }
                 renderer.camera = self.app.camera.clone();
                 renderer.ssao_enabled = self.app.ssao_enabled;
 

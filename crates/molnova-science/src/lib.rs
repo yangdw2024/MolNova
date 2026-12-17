@@ -10,6 +10,7 @@
 
 pub mod advanced_analysis;
 pub mod gro_trajectory;
+pub mod imd;
 pub mod osc;
 pub mod secondary_structure;
 pub mod trajectory;

@@ -647,13 +647,26 @@ mod verify_p5_08_tests {
                     contents: bytemuck::bytes_of(&uniforms),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
+            let exp_buf = ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("p5_08_exp_buf"),
+                    contents: bytemuck::bytes_of(&crate::camera::ExplorerUniforms::default()),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
             let cam_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("p5_08_cam_bg"),
                 layout: &sphere_pipe.bind_group_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: cam_buf.as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: cam_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: exp_buf.as_entire_binding(),
+                    },
+                ],
             });
 
             let mut encoder = ctx
@@ -782,13 +795,26 @@ mod verify_p5_08_tests {
                         contents: bytemuck::bytes_of(&uniforms),
                         usage: wgpu::BufferUsages::UNIFORM,
                     });
+                let exp_buf = ctx
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("p5_08_pick_exp_buf"),
+                        contents: bytemuck::bytes_of(&crate::camera::ExplorerUniforms::default()),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
                 let cam_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("p5_08_pick_cam_bg"),
                     layout: &sphere_pipe.bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: cam_buf.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: cam_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: exp_buf.as_entire_binding(),
+                        },
+                    ],
                 });
 
                 let probe_pts = [

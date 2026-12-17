@@ -378,7 +378,258 @@ impl Octree {
     }
 
     /// 视锥剔除查询：返回所有可能可见的 AtomId（F5-02 契约兼容方法）
+    /// Query candidate atom indices whose leaf AABBs intersect a sphere `(center, radius)`.
+    pub fn query_sphere(&self, center: [f64; 3], radius: f64) -> Vec<u32> {
+        let mut out = Vec::new();
+        if !radius.is_finite() || radius <= 0.0 || !center.iter().all(|v| v.is_finite()) {
+            return out;
+        }
+        let Some(root) = &self.root else {
+            return out;
+        };
+        let r2 = radius * radius;
+        fn recurse(node: &OctreeNode, center: [f64; 3], r2: f64, out: &mut Vec<u32>) {
+            let mut d2 = 0.0f64;
+            for (i, &c) in center.iter().enumerate() {
+                let mn = node.bbox.min[i];
+                let mx = node.bbox.max[i];
+                if c < mn {
+                    let d = mn - c;
+                    d2 += d * d;
+                } else if c > mx {
+                    let d = c - mx;
+                    d2 += d * d;
+                }
+            }
+            if d2 > r2 {
+                return;
+            }
+            if node.children.is_empty() {
+                out.extend_from_slice(&node.atom_indices);
+            } else {
+                for ch in &node.children {
+                    recurse(ch, center, r2, out);
+                }
+            }
+        }
+        recurse(root, center, r2, &mut out);
+        out
+    }
+
+    /// Pick the closest atom hit along ray `origin + t * dir` (`t in [0, max_dist]`)
+    /// treating each atom as a sphere of radius `hit_radius`.
+    /// Uses slab ray-AABB pruning on internal octree nodes and honors `filter_mask` when provided.
+    pub fn ray_pick_closest(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_dist: f64,
+        hit_radius: f64,
+        positions: &[f64],
+        filter_mask: Option<&[bool]>,
+    ) -> Option<(u32, f64)> {
+        if !max_dist.is_finite()
+            || max_dist <= 0.0
+            || !hit_radius.is_finite()
+            || hit_radius <= 0.0
+            || !origin.iter().all(|v| v.is_finite())
+            || !dir.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let dir_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if dir_len <= 1e-12 {
+            return None;
+        }
+        let d = [dir[0] / dir_len, dir[1] / dir_len, dir[2] / dir_len];
+        let inv = [
+            if d[0].abs() > 1e-12 { 1.0 / d[0] } else { f64::INFINITY },
+            if d[1].abs() > 1e-12 { 1.0 / d[1] } else { f64::INFINITY },
+            if d[2].abs() > 1e-12 { 1.0 / d[2] } else { f64::INFINITY },
+        ];
+        let Some(root) = &self.root else {
+            return None;
+        };
+
+        fn ray_aabb_hit(
+            origin: [f64; 3],
+            inv: [f64; 3],
+            d: [f64; 3],
+            bbox: &Aabb3,
+            pad: f64,
+            t_max: f64,
+        ) -> bool {
+            let mut tmin = 0.0f64;
+            let mut tmax = t_max;
+            for i in 0..3 {
+                let mn = bbox.min[i] - pad;
+                let mx = bbox.max[i] + pad;
+                if d[i].abs() <= 1e-12 {
+                    if origin[i] < mn || origin[i] > mx {
+                        return false;
+                    }
+                    continue;
+                }
+                let mut t0 = (mn - origin[i]) * inv[i];
+                let mut t1 = (mx - origin[i]) * inv[i];
+                if t0 > t1 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                tmin = tmin.max(t0);
+                tmax = tmax.min(t1);
+                if tmin > tmax {
+                    return false;
+                }
+            }
+            true
+        }
+
+        struct RayCtx<'a> {
+            origin: [f64; 3],
+            dir: [f64; 3],
+            inv: [f64; 3],
+            hit_radius: f64,
+            r2: f64,
+            positions: &'a [f64],
+            filter_mask: Option<&'a [bool]>,
+            best: Option<(u32, f64)>,
+            best_t: f64,
+        }
+
+        fn recurse(node: &OctreeNode, ctx: &mut RayCtx<'_>) {
+            if !ray_aabb_hit(ctx.origin, ctx.inv, ctx.dir, &node.bbox, ctx.hit_radius, ctx.best_t) {
+                return;
+            }
+            if node.children.is_empty() {
+                for &idx in &node.atom_indices {
+                    let i = idx as usize;
+                    if let Some(mask) = ctx.filter_mask
+                        && !mask.get(i).copied().unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let base = i * 3;
+                    if base + 2 >= ctx.positions.len() {
+                        continue;
+                    }
+                    let oc = [
+                        ctx.positions[base] - ctx.origin[0],
+                        ctx.positions[base + 1] - ctx.origin[1],
+                        ctx.positions[base + 2] - ctx.origin[2],
+                    ];
+                    let proj = oc[0] * ctx.dir[0] + oc[1] * ctx.dir[1] + oc[2] * ctx.dir[2];
+                    if proj < -ctx.hit_radius || proj > ctx.best_t + ctx.hit_radius {
+                        continue;
+                    }
+                    let oc2 = oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2];
+                    let perp2 = oc2 - proj * proj;
+                    if perp2 <= ctx.r2 {
+                        let thc = (ctx.r2 - perp2).max(0.0).sqrt();
+                        let t_hit = if proj - thc >= 0.0 {
+                            proj - thc
+                        } else if proj + thc >= 0.0 {
+                            0.0
+                        } else {
+                            continue;
+                        };
+                        if t_hit <= ctx.best_t
+                            && (ctx.best.is_none_or(|(bi, bt)| t_hit < bt || (t_hit == bt && idx < bi)))
+                        {
+                            ctx.best_t = t_hit;
+                            ctx.best = Some((idx, t_hit));
+                        }
+                    }
+                }
+            } else {
+                for ch in &node.children {
+                    recurse(ch, ctx);
+                }
+            }
+        }
+
+        let mut ctx = RayCtx {
+            origin,
+            dir: d,
+            inv,
+            hit_radius,
+            r2: hit_radius * hit_radius,
+            positions,
+            filter_mask,
+            best: None,
+            best_t: max_dist,
+        };
+        recurse(root, &mut ctx);
+        ctx.best
+    }
+
     pub fn query_frustum(&self, frustum: &Frustum) -> Vec<u32> {
         self.query(frustum).collect_atom_ids()
     }
+}
+
+#[cfg(test)]
+mod ray_pick_tests {
+    use super::*;
+
+    #[test]
+    fn ray_pick_closest_matches_bruteforce_and_respects_filter_mask() {
+        let mut mol = Molecule::new();
+        let pts = [
+            [0.0, 0.0, 5.0],
+            [0.4, 0.0, 12.0],
+            [0.0, 0.0, 20.0],
+            [8.0, 8.0, 8.0],
+            [-0.2, 0.2, 8.0],
+        ];
+        for p in pts {
+            let _ = mol.atoms.push(
+                crate::atom::PositionAngstrom([p[0], p[1], p[2]]),
+                crate::atom::ElementIndex(6),
+                0,
+                0,
+                0,
+            );
+        }
+        let tree = Octree::build(&mol, 2, 6);
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [0.0, 0.0, 1.0];
+        let r = 1.5;
+
+        // Without filter: atom 0 at z=5 is closest hit (t = 3.5)
+        let hit = tree.ray_pick_closest(origin, dir, 50.0, r, &mol.atoms.positions, None);
+        assert!(hit.is_some());
+        let (idx, t) = hit.unwrap();
+        assert_eq!(idx, 0);
+        assert!((t - 3.5).abs() < 1e-6);
+
+        // With filter excluding atom 0: atom 4 at (-0.2, 0.2, 8.0) wins over atom 1 at z=12
+        let mask = [false, true, true, true, true];
+        let hit_f = tree.ray_pick_closest(origin, dir, 50.0, r, &mol.atoms.positions, Some(&mask));
+        let (idx_f, _) = hit_f.unwrap();
+        assert_eq!(idx_f, 4);
+
+        // Brute-force comparison on off-axis ray
+        let rdir: [f64; 3] = [0.03, -0.02, 1.0];
+        let len = (rdir[0] * rdir[0] + rdir[1] * rdir[1] + rdir[2] * rdir[2]).sqrt();
+        let d = [rdir[0] / len, rdir[1] / len, rdir[2] / len];
+        let mut bf: Option<(u32, f64)> = None;
+        for (i, p) in pts.iter().enumerate() {
+            let oc = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+            let proj = oc[0] * d[0] + oc[1] * d[1] + oc[2] * d[2];
+            let oc2 = oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2];
+            let perp2 = oc2 - proj * proj;
+            if perp2 <= r * r {
+                let thc = (r * r - perp2).max(0.0).sqrt();
+                let t_hit = (proj - thc).max(0.0);
+                if bf.is_none_or(|(_, bt)| t_hit < bt) {
+                    bf = Some((i as u32, t_hit));
+                }
+            }
+        }
+        let oct_hit = tree.ray_pick_closest(origin, rdir, 50.0, r, &mol.atoms.positions, None);
+        assert_eq!(oct_hit.map(|(i, _)| i), bf.map(|(i, _)| i));
+        assert!((oct_hit.unwrap().1 - bf.unwrap().1).abs() < 1e-6);
+    }
+
+
 }

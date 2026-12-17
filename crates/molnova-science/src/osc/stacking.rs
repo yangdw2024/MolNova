@@ -616,13 +616,26 @@ mod verify_p5_12_stacking_tests {
             });
 
         let pipe = SpherePipeline::new(&ctx.device, format, Some(DepthTarget::FORMAT));
+        let exp_buf = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("p5_12_exp_buf"),
+                contents: &[0u8; std::mem::size_of::<molnova_render::camera::ExplorerUniforms>()],
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("p5_12_bg"),
             layout: &pipe.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cam_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: cam_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: exp_buf.as_entire_binding(),
+                },
+            ],
         });
         let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("p5_12_color"),

@@ -2,7 +2,7 @@
 //!
 //! 提供 Ray-Casting Impostor 球体管线构建与顶点/实例布局。
 
-use crate::camera::{Camera, CameraUniforms};
+use crate::camera::{Camera, CameraUniforms, ExplorerUniforms};
 use crate::context::{RenderContext, RenderError};
 use crate::renderer::DepthTarget;
 use std::path::Path;
@@ -64,19 +64,34 @@ pub fn sphere_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 pub fn create_sphere_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("MolNova Sphere Camera BindGroupLayout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: Some(
-                    std::num::NonZeroU64::new(std::mem::size_of::<CameraUniforms>() as u64)
-                        .expect("CameraUniforms non-zero size"),
-                ),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: Some(
+                        std::num::NonZeroU64::new(std::mem::size_of::<CameraUniforms>() as u64)
+                            .expect("CameraUniforms non-zero size"),
+                    ),
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: Some(
+                        std::num::NonZeroU64::new(std::mem::size_of::<ExplorerUniforms>() as u64)
+                            .expect("ExplorerUniforms non-zero size"),
+                    ),
+                },
+                count: None,
+            },
+        ],
     })
 }
 
@@ -416,13 +431,29 @@ impl SpherePipeline {
         ctx.queue
             .write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
+        let explorer_uniforms = ExplorerUniforms::default();
+        let explorer_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sphere Explorer Uniform Buffer"),
+            size: std::mem::size_of::<ExplorerUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        ctx.queue
+            .write_buffer(&explorer_buf, 0, bytemuck::bytes_of(&explorer_uniforms));
+
         let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Sphere Camera BindGroup"),
             layout: &self.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: explorer_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let instance_buf_size =

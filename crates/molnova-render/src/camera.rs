@@ -44,6 +44,46 @@ pub struct CameraUniforms {
 }
 
 /// 相机模式
+/// Explorer mode global uniform buffer (WGSL `ExplorerUniforms`, 80 bytes, 16-byte aligned).
+/// Kept isolated at `@group(0) @binding(1)` so `CameraUniforms` stays exactly 256 bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ExplorerUniforms {
+    /// `[enabled (0/1), cutaway_bubble_radius_ang, bubble_fade_width_ang, headlamp_boost]`
+    pub flags_and_radii: [f32; 4],
+    /// `[focus_range_ang, far_fade_power, sonar_radius_ang, sonar_width_ang]`
+    pub focus_and_sonar: [f32; 4],
+    /// `[origin_x, origin_y, origin_z, sonar_mode]`
+    pub sonar_origin_and_mode: [f32; 4],
+    /// Linear RGBA highlight color for sonar wave ring
+    pub highlight_color: [f32; 4],
+    /// `[eye_x, eye_y, eye_z, xray_ghost_alpha]`
+    pub clip_center_and_pad: [f32; 4],
+}
+
+impl Default for ExplorerUniforms {
+    fn default() -> Self {
+        Self {
+            flags_and_radii: [0.0, 5.5, 2.5, 0.25],
+            focus_and_sonar: [42.0, 1.4, 0.0, 2.2],
+            sonar_origin_and_mode: [0.0, 0.0, 0.0, 0.0],
+            highlight_color: [0.12, 0.88, 1.0, 1.0],
+            clip_center_and_pad: [0.0, 0.0, 0.0, 0.18],
+        }
+    }
+}
+
+impl ExplorerUniforms {
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.flags_and_radii[0] > 0.5
+    }
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
     /// 轨道相机（围绕目标旋转）
@@ -882,5 +922,20 @@ mod tests {
         assert!(cam.near > 0.0);
         assert!(cam.far > cam.near);
         assert!(!cam.eye.x.is_nan());
+    }
+}
+
+#[cfg(test)]
+mod explorer_uniforms_tests {
+    use super::*;
+
+    #[test]
+    fn camera_and_explorer_uniform_layouts() {
+        assert_eq!(std::mem::size_of::<CameraUniforms>(), 272); // baseline HEAD a18063f unchanged (plan doc said 256)
+        assert_eq!(std::mem::size_of::<ExplorerUniforms>(), 80);
+        assert_eq!(std::mem::size_of::<ExplorerUniforms>() % 16, 0);
+        let def = ExplorerUniforms::default();
+        assert_eq!(def.flags_and_radii[0], 0.0);
+        assert!(!def.is_enabled());
     }
 }

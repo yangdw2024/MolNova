@@ -20,6 +20,31 @@ struct CameraUniforms {
 @group(0) @binding(0)
 var<uniform> camera: CameraUniforms;
 
+struct ExplorerUniforms {
+    flags_and_radii: vec4<f32>,
+    focus_and_sonar: vec4<f32>,
+    sonar_origin_and_mode: vec4<f32>,
+    highlight_color: vec4<f32>,
+    clip_center_and_pad: vec4<f32>,
+};
+
+@group(0) @binding(1)
+var<uniform> explorer: ExplorerUniforms;
+
+fn bayer4x4(p: vec2<f32>) -> f32 {
+    let x = i32(floor(p.x)) & 3;
+    let y = i32(floor(p.y)) & 3;
+    let idx = y * 4 + x;
+    var vals = array<f32, 16>(
+         0.0,  8.0,  2.0, 10.0,
+        12.0,  4.0, 14.0,  6.0,
+         3.0, 11.0,  1.0,  9.0,
+        15.0,  7.0, 13.0,  5.0
+    );
+    return (vals[idx] + 0.5) / 16.0;
+}
+
+
 struct CylinderInstance {
     @builtin(vertex_index) vertex_idx: u32,
     @location(0) p0: vec3<f32>,
@@ -213,6 +238,37 @@ fn fs_cylinder(in: CylinderVertexOutput) -> FragmentOutput {
         let rel = (-hit_view.z - target_dist * 0.82) / max(target_dist * 1.15, 1.0);
         let fog_t = clamp(rel, 0.0, 1.0) * fog_density * 0.88;
         lit_rgb = mix(lit_rgb, camera.fog_color_density.xyz, fog_t);
+    }
+
+    // Explorer mode: anti-face-blocking bubble + local headlamp + sonar wave ring
+    if (explorer.flags_and_radii.x > 0.5) {
+        let eye_dist = length(p_hit - camera.camera_pos);
+        let bubble_r = max(explorer.flags_and_radii.y, 0.0);
+        let fade_w = max(explorer.flags_and_radii.z, 0.001);
+        if (eye_dist < bubble_r) {
+            discard;
+        }
+        if (eye_dist < bubble_r + fade_w) {
+            let t_fade = (eye_dist - bubble_r) / fade_w;
+            if (bayer4x4(in.clip_pos.xy) > t_fade) {
+                discard;
+            }
+        }
+        let focus_r = max(explorer.focus_and_sonar.x, bubble_r + 1.0);
+        let headlamp_boost = max(explorer.flags_and_radii.w, 0.0);
+        if (headlamp_boost > 0.0 && eye_dist < focus_r) {
+            let hl = 1.0 - clamp((eye_dist - bubble_r) / max(focus_r - bubble_r, 1.0), 0.0, 1.0);
+            lit_rgb = lit_rgb * (1.0 + headlamp_boost * hl * hl);
+        }
+        let sonar_r = explorer.focus_and_sonar.z;
+        let sonar_w = max(explorer.focus_and_sonar.w, 0.001);
+        if (sonar_r > 0.0) {
+            let d_s = abs(eye_dist - sonar_r);
+            if (d_s < sonar_w) {
+                let ring = 1.0 - d_s / sonar_w;
+                lit_rgb = mix(lit_rgb, explorer.highlight_color.rgb, clamp(ring * ring * 0.78, 0.0, 0.85));
+            }
+        }
     }
 
     // 数学精确深度写入

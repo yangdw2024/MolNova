@@ -9,7 +9,7 @@
 //! - 亿级体系 ROI 守卫：大体系仅对蛋白 ROI 重建局部 mesh，禁止全局每帧重建
 //! - 与球形原子/键共用同一个 DepthTarget，实现正确深度互掩
 
-use crate::camera::CameraUniforms;
+use crate::camera::{CameraUniforms, ExplorerUniforms};
 use crate::colors::{SELECTION_HIGHLIGHT_COLOR, chain_color};
 use bytemuck::{Pod, Zeroable};
 use std::f32::consts::PI;
@@ -640,6 +640,18 @@ impl CartoonPipeline {
                     ),
                 },
                 count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(
+                        std::mem::size_of::<ExplorerUniforms>() as u64
+                    ),
+                },
+                count: None,
             }],
         });
 
@@ -943,21 +955,38 @@ mod verify_p5_07_tests {
         let cartoon_pipe = CartoonPipeline::new(&ctx.device, format, DepthTarget::FORMAT);
         let sphere_pipe = SpherePipeline::new(&ctx.device, format, Some(DepthTarget::FORMAT));
 
+        let exp_buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("p5_07_exp_buf"),
+            contents: bytemuck::bytes_of(&ExplorerUniforms::default()),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let cartoon_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("p5_07_cartoon_bg"),
             layout: &cartoon_pipe.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cam_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: cam_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: exp_buf.as_entire_binding(),
+                },
+            ],
         });
         let sphere_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("p5_07_sphere_bg"),
             layout: &sphere_pipe.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cam_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: cam_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: exp_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let render_once = || -> (wgpu::Texture, Vec<u8>) {

@@ -1,7 +1,7 @@
 //! Renderer — 真实 wgpu 帧生命周期、深度附件与错误恢复
 
 use crate::bonds::GpuBondBuffer;
-use crate::camera::{Camera, CameraUniforms};
+use crate::camera::{Camera, CameraUniforms, ExplorerUniforms};
 use crate::colors::{AtomStyleMap, ColorScheme, Representation, RepresentationLodDecision};
 use crate::context::{RenderContext, RenderError};
 use crate::picking::{PickingPipeline, PickingResources};
@@ -219,6 +219,8 @@ pub struct SceneRenderer {
     pub picking_pipeline: PickingPipeline,
     pub picking_resources: Option<PickingResources>,
     pub camera_uniform_buffer: wgpu::Buffer,
+    pub explorer_uniform_buffer: wgpu::Buffer,
+    pub explorer_uniforms: ExplorerUniforms,
     pub camera_bind_group: wgpu::BindGroup,
     pub last_draw_stats: DrawStats,
 }
@@ -280,13 +282,32 @@ impl SceneRenderer {
         ctx.queue
             .write_buffer(&camera_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
+        let explorer_uniforms = ExplorerUniforms::default();
+        let explorer_uniform_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SceneRenderer Explorer Uniform Buffer"),
+            size: std::mem::size_of::<ExplorerUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        ctx.queue.write_buffer(
+            &explorer_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&explorer_uniforms),
+        );
+
         let camera_bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SceneRenderer Camera BindGroup"),
             layout: &sphere_pipeline.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_uniform_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: explorer_uniform_buffer.as_entire_binding(),
+                },
+            ],
         });
 
         Self {
@@ -310,6 +331,8 @@ impl SceneRenderer {
             picking_pipeline,
             picking_resources: None,
             camera_uniform_buffer,
+            explorer_uniform_buffer,
+            explorer_uniforms,
             camera_bind_group,
             last_draw_stats: DrawStats::default(),
         }
@@ -648,6 +671,16 @@ impl SceneRenderer {
     }
 
     /// 在指定的 RenderPass 中绘制 GpuScene 中的所有原子（球体 Impostor 管线）
+    /// Update Explorer mode GPU uniforms (`enabled = 0.0` by default for zero regression).
+    pub fn set_explorer_uniforms(&mut self, queue: &wgpu::Queue, uniforms: ExplorerUniforms) {
+        self.explorer_uniforms = uniforms;
+        queue.write_buffer(
+            &self.explorer_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&self.explorer_uniforms),
+        );
+    }
+
     pub fn draw_atoms<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scene: &'a GpuScene) {
         if scene.atom_count == 0 {
             return;

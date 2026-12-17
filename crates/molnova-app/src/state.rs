@@ -191,6 +191,8 @@ pub struct AppState {
     pub pending_export_action: Option<crate::export_studio::ExportAction>,
     /// 透明白盒可调工作流配方（每步可见/可勾选/可改参/可转脚本）
     pub workflow_studio: crate::workflows::WorkflowStudioState,
+    /// Explorer / Game Mode state (Phase 0 + Phase 1)
+    pub explorer: crate::explorer::ExplorerState,
 }
 
 impl Default for AppState {
@@ -316,6 +318,7 @@ impl AppState {
             export_studio: crate::export_studio::ExportStudioState::default(),
             pending_export_action: None,
             workflow_studio: crate::workflows::WorkflowStudioState::default(),
+            explorer: crate::explorer::ExplorerState::default(),
         }
     }
 
