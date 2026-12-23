@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"/>
+<title>MolNova v4.3.1 用户说明书</title>
+<style>
+:root{--bg:#0b1120;--panel:#111827;--card:#151f33;--fg:#e5e7eb;--muted:#94a3b8;--accent:#38bdf8;--border:rgba(148,163,184,.22)}
+body.light{--bg:#f4f7fb;--panel:#ffffff;--card:#ffffff;--fg:#0f172a;--muted:#475569;--accent:#0284c7;--border:rgba(15,23,42,.12)}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:var(--bg);color:var(--fg);line-height:1.65;display:flex;min-height:100vh}
+nav{width:250px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--border);padding:20px 16px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:18px;margin:0 0 4px}
+nav .ver{color:var(--muted);font-size:12px;margin-bottom:14px}
+nav a{display:block;color:var(--muted);text-decoration:none;font-size:13px;padding:6px 8px;border-radius:6px;margin-bottom:2px}
+nav a:hover{color:var(--fg);background:rgba(56,189,248,.12)}
+nav button{margin-top:12px;width:100%;padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer}
+main{flex:1;max-width:960px;padding:32px 36px 64px}
+section{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:20px 24px;margin-bottom:18px}
+h2{margin:0 0 10px;font-size:20px;color:var(--accent)}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+pre{background:rgba(15,23,42,.55);color:#e2e8f0;padding:12px 14px;border-radius:8px;overflow:auto}
+body.light pre{background:#0f172a;color:#f8fafc}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
+th,td{border:1px solid var(--border);padding:8px 10px;text-align:left}
+img{max-width:100%;border-radius:8px;border:1px solid var(--border);margin-top:8px}
+@media(max-width:860px){body{flex-direction:column}nav{width:100%;height:auto;position:static}}
+</style>
+</head>
+<body>
+<nav>
+  <h1>MolNova</h1>
+  <div class="ver">v4.3.1 官方离线说明书</div>
+  <a href="#install">1. 安装与快速启动</a>
+  <a href="#ui">2. 界面与多图层渲染</a>
+  <a href="#science">3. 科学分析工作室</a>
+  <a href="#explorer">4. 游戏探索与 IMD v2</a>
+  <a href="#multiwfn">5. Multiwfn 隔离沙箱</a>
+  <a href="#export">6. 16 格式导出与 3D HTML</a>
+  <a href="#cli">7. 无头 CLI 与 JSON IPC</a>
+  <a href="#gallery">8. 实测渲染图集</a>
+  <a href="#honesty">9. 科学边界说明</a>
+  <button id="themeBtn" type="button">切换浅色 / 深色</button>
+</nav>
+<main>
+  <section id="install">
+    <h2>1. 安装与快速启动</h2>
+    <p>纯原生 Rust（<code>wgpu 30</code> + <code>egui 0.37</code> + <code>winit 0.30</code>）分子、轨迹与体数据可视化平台，零 Python / Conda / Electron 运行时依赖。</p>
+    <pre>pip install molnova && molnova --self-test && molnova
+npx molnova --self-test
+cargo install molnova-app</pre>
+    <p>预编译包覆盖 <code>windows-x86_64</code>、<code>linux-x86_64</code>、<code>macos-arm64</code>、<code>macos-x86_64</code>，所有启动器强制校验 <code>SHA256SUMS.txt</code>。</p>
+  </section>
+  <section id="ui">
+    <h2>2. 界面与多图层渲染</h2>
+    <ul>
+      <li>左侧可拖拽工作区：<strong>结构 / 渲染 / 工具 / 分析</strong> 四大标签。</li>
+      <li>支持 VMD 风格多选区图层叠加（Ball &amp; Stick、Licorice、Hyperball、Spacefill、Wireframe、Points），独立不透明度。</li>
+      <li><strong>2-Pass 半透明等值面深度预写</strong>：消除 ESP / 轨道曲面双层条纹与背面穿透。</li>
+      <li>118 号元素周期表、8 套主题、7 种强调色、字号缩放与 <code>preferences.json</code> 启动恢复。</li>
+    </ul>
+  </section>
+  <section id="science">
+    <h2>3. 科学分析工作室</h2>
+    <table>
+      <tr><th>模块</th><th>核心能力</th></tr>
+      <tr><td>OSC 有机光伏形貌</td><td>共轭核心 PCA 取向、Herman S、D–A/D–D/A–A 二聚体扫描、体素相域与 Z 渗流、批量 Gaussian 16 3-SP 任务包</td></tr>
+      <tr><td>MD 轨迹分析</td><td>Kabsch RMSD、Welford RMSF、R<sub>g</sub>(t)、MSD(t)+Einstein D、密度分布 ρ(z)、O(N) RDF g(r)、氢键/卤键/硫族锁</td></tr>
+      <tr><td>量子与体数据</td><td>Gaussian CUBE / OpenDX / CCP4 / XSF / PHI、ESP 表面描述符、2D RDG 散点刷选联动 3D 等值面</td></tr>
+    </table>
+  </section>
+  <section id="explorer">
+    <h2>4. 游戏探索模式与 VMD-IMD v2</h2>
+    <p>按 <code>Shift + F</code> 进入第一人称飞行模式，深入 OPV 周期性共混盒观察堆叠与孔道：</p>
+    <table>
+      <tr><th>快捷键</th><th>作用</th></tr>
+      <tr><td><code>WASD / Q / E</code></td><td>水平移动 / 垂直升降</td></tr>
+      <tr><td><code>F6 / F7 / F8 / F9</code></td><td><code>AlkylGhost</code> / <code>PhaseView</code> / <code>Orientation</code> / <code>InterfaceDimers</code></td></tr>
+      <tr><td><code>Esc</code></td><td>解锁鼠标并清零速度</td></tr>
+    </table>
+    <p>支持对接 GROMACS <code>-imdport</code> 的实时 VMD-IMD v2 客户端，以及显式标注 <code>HEURISTIC_TOY_PHYSICS</code> 的本地沙箱。</p>
+  </section>
+  <section id="multiwfn">
+    <h2>5. Multiwfn 隔离沙箱</h2>
+    <p>后台异步线程运行，每次创建独立临时目录并传递 <code>Multiwfnpath</code> / <code>settings.ini</code>；RAII <code>ActiveProcessGuard</code> 在取消或退出时自动终止子进程并删除临时目录；文件名白名单拦截非 Multiwfn 可执行文件，检测到 <code>2026+</code> 启动横幅自动告警。</p>
+  </section>
+  <section id="export">
+    <h2>6. 16 格式导出与离线 3D HTML</h2>
+    <p>支持 PNG/TIFF(300–600 DPI)/SVG、PDB/GRO/XYZ/ExtXYZ/MOL V2000/Gaussian <code>.gjf</code>/ORCA <code>.inp</code>、OBJ/STL、CSV/JSON/LaTeX/Markdown、相对路径 <code>.tcl</code> 脚本，以及<strong>零外链、严格 CSP、防 XSS 的离线单文件交互 3D HTML</strong>。2D 出版图默认采用与暗色 UI 解耦的 <strong>ACS 粗体纯白底</strong>。</p>
+  </section>
+  <section id="cli">
+    <h2>7. 无头 CLI 与 JSON IPC</h2>
+    <pre>molnova --open blend.gro --traj prod.xtc --frame 42 --cube esp.cub --iso 0.02 \
+        --screenshot render.png --scene-json meta.json --width 1920 --height 1080
+molnova --diagnose-json -
+echo '{"open":"blend.gro","rotate_y_deg":35,"screenshot":"out.png"}' | molnova --ipc-json -</pre>
+    <p>所有日志统一输出至 <code>stderr</code>，保证 <code>stdout</code> JSON 绝对纯净。</p>
+  </section>
+  <section id="gallery">
+    <h2>8. 实测桌面界面与渲染图集</h2>
+    <p>MolNova v4.3.1 真实桌面窗口（加载 69,110 原子 <code>p4PM6-FClFCl-mix</code> 体系与 92.7 Å 晶胞框）：</p>
+    <img src="assets/gui_main_window.png" alt="MolNova v4.3.1 desktop GUI"/>
+    <p>PM6:FClFCl OPV 共混体系（321,554 原子 / 211,079 键）：</p>
+    <img src="assets/render_opv_321k.png" alt="PM6:FClFCl 321k OPV blend"/>
+    <p>FClFCl MD 快照（69,110 原子）：</p>
+    <img src="assets/render_fclfcl_69k.png" alt="FClFCl 69k MD snapshot"/>
+    <p>蛋白质 α-螺旋 / β-折叠（128 原子）：</p>
+    <img src="assets/render_protein_128.png" alt="Protein 128 atoms"/>
+  </section>
+  <section id="honesty">
+    <h2>9. 科学诚实边界</h2>
+    <p>二级结构启发式标 <code>is_dssp = false</code>；OSC 界面接触面积代理标 <code>is_heuristic_proxy = true</code>；超 250k 可见实例预算触发 <code>PROXY_VIEW</code>；Toy Relaxation 标 <code>HEURISTIC_TOY_PHYSICS</code>。完整验证见仓库 <code>docs/VALIDATION.md</code>。</p>
+  </section>
+</main>
+<script>
+document.getElementById("themeBtn").onclick = function () {
+  document.body.classList.toggle("light");
+};
+</script>
+</body>
+</html>

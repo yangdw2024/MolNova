@@ -1,0 +1,50 @@
+# MolNova（中文说明）
+
+[![Release](https://img.shields.io/github/v/release/yangdw2024/MolNova?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/MolNova/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/MolNova/ci.yml?branch=master&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932741.svg)](https://doi.org/10.5281/zenodo.24932741) [![License](https://img.shields.io/github/license/yangdw2024/MolNova?style=flat-square)](LICENSE)
+
+[English README](README.md) · [完整说明书 (TUTORIAL.md)](docs/TUTORIAL.md) · [交互式网页手册](docs/manual.html) · [科学验证报告](docs/VALIDATION.md) · [文档总目录](docs/README.md)
+
+![MolNova Demo](docs/assets/molnova_demo.gif)
+
+![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
+
+**MolNova v4.3.1** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux / macOS** 三大桌面平台。
+
+## 真实体系渲染与性能实测
+
+以下为本机 **AMD Ryzen 7 9700X / RTX 5060 Ti 16 GB** 实测渲染与 CLI 端到端加载结果：
+
+| 真实体系 | 原子 / 键数 | MolNova 加载（对比 VMD 1.9.3） | 实测渲染截图 |
+| :--- | ---: | :--- | :--- |
+| **PM6:FClFCl OPV 共混体系** (`.pdb`, 33.3 MB) | 321,554 / 211,079 | **1.60 s**（CLI 全流程）/ **1.70×** 快于 VMD，内存 **-47.3%** | ![](docs/assets/render_opv_321k.png) |
+| **FClFCl MD 快照** (`.gro`, 4.77 MB) | 69,110 | **1.28 s**（CLI 全流程）/ **3.28×** 快于 VMD，内存 **-9.9%** | ![](docs/assets/render_fclfcl_69k.png) |
+| **蛋白质 α-螺旋 / β-折叠** (`.pdb`) | 128 | 毫秒级即时加载 | ![](docs/assets/render_protein_128.png) |
+
+## 快速安装
+
+```bash
+# Python / PyPI（自动下载对应平台二进制并校验 SHA256SUMS.txt）
+pip install molnova && molnova --self-test && molnova
+
+# Node.js / npm
+npx molnova --self-test
+npx molnova
+
+# Rust / crates.io
+cargo install molnova-app
+```
+
+预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.1](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.1)。
+
+## 核心亮点
+
+- **2-Pass 半透明等值面与 6 种实时 GPU 着色风格**，消除双层条纹与背面穿模。
+- **第一人称 OPV 游戏探索模式（`Shift + F`）**：`F6`–`F9` 预设、手柄支持、PBC 环绕与 **VMD-IMD v2** 实时交互（对接 GROMACS `-imdport`）。
+- **Multiwfn 隔离沙箱与异步联动**：自动传递 `Multiwfnpath` / `settings.ini`，RAII 自动回收子进程与临时目录，带 `2026+` 菜单契约告警。
+- **统一 16 格式导出 + 离线单文件交互 3D HTML**（零外链、严格 CSP、防 XSS）。
+- **全工作区零生产 `.unwrap()`、多编码自动解码、有界读取与奇异晶胞护栏**。
+- **可验证科学套件**：`python -m unittest discover -s tests/scientific_validation -p "test_*.py" -v`（已接入 GitHub Actions CI）。
+
+## 许可证
+
+MIT License — 详见 [LICENSE](LICENSE)。

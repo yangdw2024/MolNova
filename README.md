@@ -3,7 +3,11 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932741.svg)](https://doi.org/10.5281/zenodo.24932741)
 [![Release](https://img.shields.io/github/v/release/yangdw2024/MolNova?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/MolNova/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/MolNova/ci.yml?branch=master&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/MolNova/) [![License](https://img.shields.io/github/license/yangdw2024/MolNova?style=flat-square)](LICENSE) [![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-475569?style=flat-square)](https://yangdw2024.github.io/MolNova/)
 
+[中文说明 (README_ZH.md)](README_ZH.md) · [User Manual (TUTORIAL.md)](docs/TUTORIAL.md) · [Offline HTML Manual](docs/manual.html) · [Validation Report](docs/VALIDATION.md) · [Docs Index](docs/README.md)
+
 ![MolNova Demo](docs/assets/molnova_demo.gif)
+
+![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
 
 **MolNova** is a pure native Rust (`wgpu` + `egui` + `winit`) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer with zero Python, Conda, or Electron runtime dependencies.
 
@@ -32,13 +36,19 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 | **PM6:FClFCl OPV Blend (PDB, 33.3 MB)** | **321,554** | **1,913.2 ms** | 3,246.9 ms | **1.70×** | **255.3 MB** | 484.6 MB (**-47.3%**) |
 | **FClFCl MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
 
+### Verified Real GPU Renders (`1280×720`)
+
+| PM6:FClFCl OPV Blend (`321,554` atoms) | FClFCl MD Snapshot (`69,110` atoms) | Protein α-Helix / β-Sheet (`128` atoms) |
+| :---: | :---: | :---: |
+| ![OPV 321k](docs/assets/render_opv_321k.png) | ![FClFCl 69k](docs/assets/render_fclfcl_69k.png) | ![Protein 128](docs/assets/render_protein_128.png) |
+
 ## Quick Start
 
 ### Install or Launch
 
 ```bash
-# Windows installer / portable binary
-# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.2.1
+# Prebuilt binaries (Windows x64 / Linux x86_64 / macOS arm64 & x86_64)
+# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.1
 
 # Rust / crates.io
 cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)

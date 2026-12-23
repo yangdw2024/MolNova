@@ -2025,7 +2025,7 @@ impl AppState {
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(
-                                egui::RichText::new("MolNova v4.2")
+                                egui::RichText::new(format!("MolNova v{}", env!("CARGO_PKG_VERSION")))
                                     .size(26.0)
                                     .strong()
                                     .color(accent),

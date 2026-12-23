@@ -210,7 +210,7 @@ impl ApplicationHandler for MolNovaWindowApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let mut window_attrs = Window::default_attributes()
-                .with_title("MolNova v4.2")
+                .with_title(format!("MolNova v{}", env!("CARGO_PKG_VERSION")))
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0))
                 .with_visible(false);
             if let Some(icon) = crate::native_dialog::load_embedded_window_icon() {
