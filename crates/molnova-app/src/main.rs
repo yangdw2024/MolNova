@@ -502,69 +502,25 @@ fn apply_headless_tcl_camera(script: &str, camera: &mut molnova_render::camera::
 }
 
 fn parse_cube_summary(path: &Path) -> Result<([usize; 3], f32, f32)> {
-    let text = std::fs::read_to_string(path)?;
-    let mut lines = text.lines();
-    let _c1 = lines.next().context("cube missing comment line 1")?;
-    let _c2 = lines.next().context("cube missing comment line 2")?;
-    let l3 = lines.next().context("cube missing atom count line")?;
-    let raw_natoms = l3
-        .split_whitespace()
-        .next()
-        .context("cube missing natoms")?
-        .parse::<isize>()?;
-    let is_mo_cube = raw_natoms < 0;
-    let natoms = raw_natoms.unsigned_abs();
-    let mut dims = [0usize; 3];
-    for d in &mut dims {
-        let axis_line = lines.next().context("cube missing axis line")?;
-        *d = axis_line
-            .split_whitespace()
-            .next()
-            .context("cube missing axis count")?
-            .parse::<isize>()?
-            .unsigned_abs();
-    }
-    if dims.contains(&0) {
-        bail!("cube grid has zero dimension: {dims:?}");
-    }
-    for _ in 0..natoms {
-        let _ = lines.next();
-    }
-    if is_mo_cube {
-        // Skip Gaussian MO orbital index header line(s): first integer is NMO
-        if let Some(mo_line) = lines.next() {
-            let mut toks = mo_line.split_whitespace();
-            if let Some(nmo_str) = toks.next()
-                && let Ok(nmo) = nmo_str.parse::<usize>()
-            {
-                let mut seen = toks.count();
-                while seen < nmo {
-                    match lines.next() {
-                        Some(extra) => seen += extra.split_whitespace().count(),
-                        None => break,
-                    }
-                }
-            }
-        }
-    }
+    let text = molnova_io::guard::read_text_file_bounded(
+        path,
+        molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+    )?;
+    let cube = molnova_compat::cube::parse_cube(&text)
+        .map_err(|e| anyhow::anyhow!("invalid Gaussian Cube: {e}"))?;
     let mut vmin = f32::INFINITY;
     let mut vmax = f32::NEG_INFINITY;
-    let mut count = 0usize;
-    for line in lines {
-        for tok in line.split_whitespace() {
-            if let Ok(v) = tok.parse::<f32>()
-                && v.is_finite()
-            {
-                vmin = vmin.min(v);
-                vmax = vmax.max(v);
-                count += 1;
-            }
+    for &v in &cube.grid.data {
+        if !v.is_finite() {
+            bail!("cube file contains non-finite voxel scalar value");
         }
+        vmin = vmin.min(v);
+        vmax = vmax.max(v);
     }
-    if count == 0 || !vmin.is_finite() || !vmax.is_finite() {
+    if cube.grid.data.is_empty() || !vmin.is_finite() || !vmax.is_finite() {
         bail!("cube file contains no finite voxel scalar values");
     }
-    Ok((dims, vmin, vmax))
+    Ok((cube.grid.dims, vmin, vmax))
 }
 
 fn write_json_target(target: &str, payload: &Value) -> Result<()> {
