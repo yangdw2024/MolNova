@@ -483,7 +483,7 @@ pub fn studio_card<R>(
         .corner_radius(vis.widgets.noninteractive.corner_radius)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_max_width(ui.available_width().max(120.0));
             if let Some(t) = title {
                 ui.add(egui::Label::new(RichText::new(t).strong().size(13.0).color(title_color)).wrap());
                 ui.add_space(4.0);
@@ -527,7 +527,7 @@ pub fn collapsible_studio_card<R: Default>(
         .corner_radius(vis.widgets.noninteractive.corner_radius)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_max_width(ui.available_width().max(120.0));
             ui.horizontal_wrapped(|ui| {
                 let arrow = if is_open { "▾" } else { "▸" };
                 if ui
@@ -857,12 +857,36 @@ pub fn unconfined_window_rect(ctx: &egui::Context) -> egui::Rect {
     )
 }
 
+/// Compute an adaptive default window size clamped inside the current viewport so no floating
+/// studio window ever overflows smaller laptop/split-screen displays.
+pub fn adaptive_window_size(
+    ctx: &egui::Context,
+    preferred_w: f32,
+    preferred_h: f32,
+    min_w: f32,
+    min_h: f32,
+) -> Vec2 {
+    let sc = ctx.content_rect();
+    let max_w = (sc.width() * 0.90).max(min_w);
+    let max_h = (sc.height() * 0.86).max(min_h);
+    Vec2::new(
+        preferred_w.clamp(min_w, max_w),
+        preferred_h.clamp(min_h, max_h),
+    )
+}
+
+/// Dynamic upper bound for resizable docked side panels (never hardcoded to a fixed pixel cap).
+pub fn adaptive_panel_max_width(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().width() * 0.65).max(320.0)
+}
+
 /// Compute a guaranteed-visible centered initial position for floating windows.
 pub fn centered_window_pos(ctx: &egui::Context, default_w: f32, default_h: f32) -> Pos2 {
     let sc = ctx.content_rect();
+    let sz = adaptive_window_size(ctx, default_w, default_h, 240.0, 180.0);
     Pos2::new(
-        (sc.center().x - default_w * 0.5).clamp(sc.min.x + 16.0, (sc.max.x - 160.0).max(sc.min.x + 16.0)),
-        (sc.center().y - default_h * 0.5).clamp(sc.min.y + 68.0, (sc.max.y - 120.0).max(sc.min.y + 68.0)),
+        (sc.center().x - sz.x * 0.5).clamp(sc.min.x + 12.0, (sc.max.x - 160.0).max(sc.min.x + 12.0)),
+        (sc.center().y - sz.y * 0.5).clamp(sc.min.y + 64.0, (sc.max.y - 120.0).max(sc.min.y + 64.0)),
     )
 }
 

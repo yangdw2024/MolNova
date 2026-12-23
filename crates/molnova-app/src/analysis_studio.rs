@@ -283,6 +283,7 @@ impl AnalysisStudioState {
             return act;
         }
         let mut open = self.detached_window_open;
+        let default_sz = crate::theme::adaptive_window_size(ctx, 920.0, 620.0, 340.0, 260.0);
         let mut win = egui::Window::new(if zh {
             "MolNova 科研分析工作室（OPV 形貌 · MD 动力学 · 相互作用 · 量化体积）"
         } else {
@@ -292,8 +293,8 @@ impl AnalysisStudioState {
             "molnova_detached_analysis_studio_win",
         )))
         .open(&mut open)
-        .default_pos(crate::theme::centered_window_pos(ctx, 920.0, 620.0))
-        .default_size([920.0, 620.0])
+        .default_pos(crate::theme::centered_window_pos(ctx, default_sz.x, default_sz.y))
+        .default_size(default_sz)
         .min_size([340.0, 260.0])
         .constrain_to(crate::theme::unconfined_window_rect(ctx))
         .resizable(true)
@@ -427,18 +428,32 @@ impl AnalysisStudioState {
                 "OSC Morphology, Herman Orientation & 3D Percolation"
             }),
             |ui| {
-                let field_w = if wide {
-                    150.0
+                if wide {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(if zh { "给体残基:" } else { "Donor:" });
+                        ui.add(egui::TextEdit::singleline(&mut self.donor_expr).desired_width(150.0));
+                        ui.label(if zh { "受体:" } else { "Acceptor:" });
+                        ui.add(egui::TextEdit::singleline(&mut self.acceptor_expr).desired_width(150.0));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.pi_cutoff_ang, 2.8..=6.5)
+                                .text(if zh { "π–π 截断 Å" } else { "π-π Cutoff" }),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.voxel_size_ang, 1.5..=8.0)
+                                .text(if zh { "相区体素 Å" } else { "Voxel Å" }),
+                        );
+                        ui.checkbox(&mut self.use_pbc, if zh { "PBC 最小镜像" } else { "PBC MIC" });
+                    });
                 } else {
-                    (ui.available_width() - 78.0).clamp(90.0, 180.0)
-                };
-                ui.horizontal_wrapped(|ui| {
+                    let input_w = (ui.available_width() - 4.0).max(100.0);
                     ui.label(if zh { "给体残基:" } else { "Donor:" });
-                    ui.add(egui::TextEdit::singleline(&mut self.donor_expr).desired_width(field_w));
-                    ui.label(if zh { "受体:" } else { "Acceptor:" });
-                    ui.add(egui::TextEdit::singleline(&mut self.acceptor_expr).desired_width(field_w));
-                });
-                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.donor_expr).desired_width(input_w));
+                    ui.label(if zh { "受体残基:" } else { "Acceptor:" });
+                    ui.add(egui::TextEdit::singleline(&mut self.acceptor_expr).desired_width(input_w));
+                    ui.add_space(2.0);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 125.0).clamp(56.0, 175.0);
                     ui.add(
                         egui::Slider::new(&mut self.pi_cutoff_ang, 2.8..=6.5)
                             .text(if zh { "π–π 截断 Å" } else { "π-π Cutoff" }),
@@ -448,7 +463,7 @@ impl AnalysisStudioState {
                             .text(if zh { "相区体素 Å" } else { "Voxel Å" }),
                     );
                     ui.checkbox(&mut self.use_pbc, if zh { "PBC 最小镜像" } else { "PBC MIC" });
-                });
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button(if zh {

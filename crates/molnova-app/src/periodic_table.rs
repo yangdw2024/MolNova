@@ -559,6 +559,7 @@ pub fn render_periodic_table_window(
     }
 
     let mut is_open = *open;
+    let default_sz = crate::theme::adaptive_window_size(ctx, 980.0, 680.0, 340.0, 260.0);
     let mut win = egui::Window::new(if zh {
         "全 118 号元素周期表 & 专业色彩定制工作室"
     } else {
@@ -571,9 +572,9 @@ pub fn render_periodic_table_window(
     .resizable(true)
     .collapsible(true)
     .constrain_to(crate::theme::unconfined_window_rect(ctx))
-    .default_pos(crate::theme::centered_window_pos(ctx, 980.0, 680.0))
+    .default_pos(crate::theme::centered_window_pos(ctx, default_sz.x, default_sz.y))
     .min_size(Vec2::new(340.0, 260.0))
-    .default_size(Vec2::new(980.0, 680.0));
+    .default_size(default_sz);
 
     if picker_state.reset_window_pos {
         let sc = ctx.content_rect();

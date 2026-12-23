@@ -774,15 +774,16 @@ impl AppState {
 
         // 5. 左侧分页卡片式工作室侧栏（结构 | 渲染 | 工具 | 分析）
         if self.show_left_panel {
+            let max_panel_w = crate::theme::adaptive_panel_max_width(ui.ctx());
             egui::Panel::left("left_control_panel")
                 .default_size(300.0)
-                .size_range(190.0..=760.0)
+                .size_range(190.0..=max_panel_w)
                 .resizable(true)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     ui.add_space(4.0);
-                    // 顶部分段标签栏
-                    ui.horizontal(|ui| {
+                    // 顶部分段标签栏（窄侧栏下自动换行，避免撑宽面板）
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         use crate::theme::SidebarTab;
                         for (tab, cn, en) in [
@@ -811,11 +812,10 @@ impl AppState {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let content_w = (ui.available_width() - 8.0).clamp(150.0, sidebar_inner_w);
-                            ui.set_min_width(content_w);
                             ui.set_max_width(content_w);
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.spacing_mut().slider_width =
-                                (content_w - 110.0).clamp(64.0, 220.0);
+                                (content_w - 120.0).clamp(56.0, 175.0);
                             match self.sidebar_tab {
                                 crate::theme::SidebarTab::Structure => {
                                     // 分子概览指标卡
@@ -1660,9 +1660,10 @@ impl AppState {
         // 6. 可折叠右侧原子属性检视器（选中原子或点击顶栏「检视器」时展开，释放宽屏 3D 画布）
         let mut right_panel_width = 0.0_f32;
         if self.show_right_inspector {
+            let max_inspector_w = crate::theme::adaptive_panel_max_width(ui.ctx());
             let resp = egui::Panel::right("inspector_panel")
                 .default_size(275.0)
-                .size_range(190.0..=720.0)
+                .size_range(190.0..=max_inspector_w)
                 .resizable(true)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);

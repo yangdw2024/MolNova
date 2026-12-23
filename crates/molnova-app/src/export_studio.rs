@@ -189,6 +189,7 @@ pub fn ui_export_studio_window(
     let mut action: Option<ExportAction> = None;
     let mut is_open = state.open;
 
+    let default_sz = crate::theme::adaptive_window_size(ctx, 660.0, 520.0, 360.0, 280.0);
     egui::Window::new(if zh {
         "MolNova 统一导出中心 · 图像 / 结构 / 量化 / 3D网格 / 数据 / 脚本"
     } else {
@@ -201,8 +202,8 @@ pub fn ui_export_studio_window(
     .resizable(true)
     .collapsible(true)
     .constrain_to(unconfined_window_rect(ctx))
-    .default_pos(crate::theme::centered_window_pos(ctx, 660.0, 520.0))
-    .default_size(Vec2::new(660.0, 520.0))
+    .default_pos(crate::theme::centered_window_pos(ctx, default_sz.x, default_sz.y))
+    .default_size(default_sz)
     .min_size(Vec2::new(360.0, 280.0))
     .show(ctx, |ui| {
         // 顶部分类标签栏

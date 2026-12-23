@@ -302,6 +302,7 @@ pub fn ui_workflow_studio_window(
     let mut action: Option<WorkflowAction> = None;
     let mut is_open = state.open;
 
+    let default_sz = crate::theme::adaptive_window_size(ctx, 620.0, 540.0, 340.0, 260.0);
     egui::Window::new(if zh {
         "透明白盒工作流配方 · 每一步可见 / 可勾选 / 可改参 / 可转脚本"
     } else {
@@ -314,8 +315,8 @@ pub fn ui_workflow_studio_window(
     .resizable(true)
     .collapsible(true)
     .constrain_to(unconfined_window_rect(ctx))
-    .default_pos(crate::theme::centered_window_pos(ctx, 620.0, 540.0))
-    .default_size(Vec2::new(620.0, 540.0))
+    .default_pos(crate::theme::centered_window_pos(ctx, default_sz.x, default_sz.y))
+    .default_size(default_sz)
     .min_size(Vec2::new(340.0, 260.0))
     .show(ctx, |ui| {
         ui.horizontal_wrapped(|ui| {

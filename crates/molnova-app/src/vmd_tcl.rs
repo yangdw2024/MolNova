@@ -975,6 +975,7 @@ pub fn ui_tcl_console_window(app: &mut AppState, ctx: &egui::Context) {
     let mut run_cmd: Option<String> = None;
     let mut run_script = false;
 
+    let default_sz = crate::theme::adaptive_window_size(ctx, 620.0, 520.0, 320.0, 220.0);
     egui::Window::new(if zh {
         "VMD-Tcl 兼容命令控制台 & 脚本工作台"
     } else {
@@ -984,8 +985,8 @@ pub fn ui_tcl_console_window(app: &mut AppState, ctx: &egui::Context) {
         "vmd_tcl_console_win",
     )))
     .open(&mut open)
-    .default_pos(crate::theme::centered_window_pos(ctx, 620.0, 520.0))
-    .default_size([620.0, 520.0])
+    .default_pos(crate::theme::centered_window_pos(ctx, default_sz.x, default_sz.y))
+    .default_size(default_sz)
     .min_size([320.0, 220.0])
     .constrain_to(crate::theme::unconfined_window_rect(ctx))
     .resizable(true)
