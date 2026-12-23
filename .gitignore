@@ -33,6 +33,11 @@ evidence/**/*.log
 *.bak
 ~$*
 
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
 # Secrets & credentials (OSS Engineering Red Line 4)
 .env
 .env.*
