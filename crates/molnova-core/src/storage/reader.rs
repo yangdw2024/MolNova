@@ -75,7 +75,16 @@ pub fn read_mnov_v1(path: &Path) -> Result<Molecule, MnovError> {
 
     let mut positions = Vec::with_capacity(n * 3);
     for _ in 0..(n * 3) {
-        let val = f64::from_le_bytes(payload[cursor..cursor + 8].try_into().unwrap());
+        let val = f64::from_le_bytes([
+            payload[cursor],
+            payload[cursor + 1],
+            payload[cursor + 2],
+            payload[cursor + 3],
+            payload[cursor + 4],
+            payload[cursor + 5],
+            payload[cursor + 6],
+            payload[cursor + 7],
+        ]);
         positions.push(val);
         cursor += 8;
     }
@@ -170,16 +179,17 @@ impl MnovReader {
         if header[0..8] != MNOV_STREAM_MAGIC {
             return Err(MnovError::InvalidMagic);
         }
-        let major = u16::from_le_bytes(header[8..10].try_into().unwrap());
+        let major = u16::from_le_bytes([header[8], header[9]]);
         if major != MNOV_MAJOR_VERSION {
             return Err(MnovError::UnsupportedVersion(major));
         }
-        let endian = u32::from_le_bytes(header[12..16].try_into().unwrap());
+        let endian = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
         if endian != MNOV_ENDIAN_LITTLE as u32 {
             return Err(MnovError::UnsupportedEndian(endian as u8));
         }
 
-        let header_crc_expected = u32::from_le_bytes(header[52..56].try_into().unwrap());
+        let header_crc_expected =
+            u32::from_le_bytes([header[52], header[53], header[54], header[55]]);
         let header_crc_actual = fast_crc32(&header[0..52]);
         if header_crc_actual != header_crc_expected {
             return Err(MnovError::CrcMismatch {
@@ -188,11 +198,20 @@ impl MnovReader {
             });
         }
 
-        let total_atoms = u64::from_le_bytes(header[16..24].try_into().unwrap());
-        let tile_count = u32::from_le_bytes(header[24..28].try_into().unwrap());
-        let directory_offset = u64::from_le_bytes(header[32..40].try_into().unwrap());
-        let directory_bytes = u64::from_le_bytes(header[40..48].try_into().unwrap());
-        let directory_crc32 = u32::from_le_bytes(header[48..52].try_into().unwrap());
+        let total_atoms = u64::from_le_bytes([
+            header[16], header[17], header[18], header[19], header[20], header[21], header[22],
+            header[23],
+        ]);
+        let tile_count = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+        let directory_offset = u64::from_le_bytes([
+            header[32], header[33], header[34], header[35], header[36], header[37], header[38],
+            header[39],
+        ]);
+        let directory_bytes = u64::from_le_bytes([
+            header[40], header[41], header[42], header[43], header[44], header[45], header[46],
+            header[47],
+        ]);
+        let directory_crc32 = u32::from_le_bytes([header[48], header[49], header[50], header[51]]);
 
         let expected_dir_bytes = (tile_count as u64)
             .checked_mul(TILE_RECORD_WIRE_BYTES as u64)
@@ -335,7 +354,16 @@ impl MnovReader {
         let mut hot = Vec::with_capacity(n);
         for i in 0..n {
             let off = i * STREAM_HOT_ATOM_BYTES;
-            let arr: [u8; 8] = raw[off..off + 8].try_into().unwrap();
+            let arr = [
+                raw[off],
+                raw[off + 1],
+                raw[off + 2],
+                raw[off + 3],
+                raw[off + 4],
+                raw[off + 5],
+                raw[off + 6],
+                raw[off + 7],
+            ];
             hot.push(HotAtom8B::from_bytes(&arr));
         }
 
@@ -343,9 +371,36 @@ impl MnovReader {
         let mut elements = Vec::with_capacity(n);
         for i in 0..n {
             let off = hot_len + i * STREAM_COLD_ATOM_BYTES;
-            let x = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-            let y = f64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
-            let z = f64::from_le_bytes(raw[off + 16..off + 24].try_into().unwrap());
+            let x = f64::from_le_bytes([
+                raw[off],
+                raw[off + 1],
+                raw[off + 2],
+                raw[off + 3],
+                raw[off + 4],
+                raw[off + 5],
+                raw[off + 6],
+                raw[off + 7],
+            ]);
+            let y = f64::from_le_bytes([
+                raw[off + 8],
+                raw[off + 9],
+                raw[off + 10],
+                raw[off + 11],
+                raw[off + 12],
+                raw[off + 13],
+                raw[off + 14],
+                raw[off + 15],
+            ]);
+            let z = f64::from_le_bytes([
+                raw[off + 16],
+                raw[off + 17],
+                raw[off + 18],
+                raw[off + 19],
+                raw[off + 20],
+                raw[off + 21],
+                raw[off + 22],
+                raw[off + 23],
+            ]);
             let el = raw[off + 24];
             positions.push([x, y, z]);
             elements.push(el);
@@ -382,9 +437,15 @@ impl MnovReader {
             .read_exact(&mut buf)
             .map_err(|e| MnovError::Io(e.to_string()))?;
 
-        let x = f64::from_le_bytes(buf[0..8].try_into().unwrap());
-        let y = f64::from_le_bytes(buf[8..16].try_into().unwrap());
-        let z = f64::from_le_bytes(buf[16..24].try_into().unwrap());
+        let x = f64::from_le_bytes([
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+        ]);
+        let y = f64::from_le_bytes([
+            buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+        ]);
+        let z = f64::from_le_bytes([
+            buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23],
+        ]);
         let el = buf[24];
         Ok(PreciseAtom {
             atom_id,

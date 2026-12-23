@@ -222,7 +222,9 @@ impl MeasurementPanel {
                         .unwrap_or_else(|| "unknown".to_string()),
                 };
                 self.records.push(rec);
-                Ok(self.records.last().unwrap())
+                self.records
+                    .last()
+                    .ok_or_else(|| "Measurement record insertion failed".to_string())
             }
             Err(e) => {
                 let msg = e.to_string();

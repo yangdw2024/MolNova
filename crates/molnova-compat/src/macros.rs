@@ -341,11 +341,13 @@ pub fn execute_macro_script(
         let detail = match cmd {
             MacroCommand::Load { path } => {
                 let resolved = validate_sandbox_path(&policy.sandbox_root, path)?;
-                let text = std::fs::read_to_string(&resolved).map_err(|e| {
-                    MacroError::ExecutionFailed {
-                        step: idx + 1,
-                        message: format!("Failed to read '{}': {e}", resolved.display()),
-                    }
+                let text = molnova_io::guard::read_text_file_bounded(
+                    &resolved,
+                    molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+                )
+                .map_err(|e| MacroError::ExecutionFailed {
+                    step: idx + 1,
+                    message: format!("Failed to read '{}': {e}", resolved.display()),
                 })?;
                 let ext = resolved
                     .extension()
@@ -442,7 +444,7 @@ pub fn execute_macro_script(
                         "representation": rep,
                         "preset": preset,
                     }))
-                    .unwrap(),
+                    .unwrap_or_else(|_| "{}".to_string()),
                     "selection_csv" => {
                         let mut csv = String::from("atom_index\n");
                         for &id in &selected_indices {

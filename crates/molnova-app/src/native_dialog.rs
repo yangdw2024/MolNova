@@ -6,7 +6,7 @@ use molnova_core::bond::{BondOrder, BondOrigin};
 use molnova_core::molecule::Molecule;
 use std::path::PathBuf;
 
-/// Open a native Windows file picker for supported molecular formats.
+/// Open a native file picker for supported molecular formats.
 pub fn pick_open_molecular_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -15,26 +15,26 @@ pub fn pick_open_molecular_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Open Molecular File - MolNova", None)
     }
 }
 
-/// Open a native Windows save dialog with custom title, filter label, and default extension.
+/// Open a native save dialog with custom title, filter label, and default extension.
 pub fn pick_save_file_with_ext(title: &str, filter_label: &str, ext: &str) -> Option<PathBuf> {
+    let clean_ext = ext.trim_start_matches('.');
     #[cfg(target_os = "windows")]
     {
-        let clean_ext = ext.trim_start_matches('.');
         let filter = format!("{filter_label} (*.{clean_ext})\0*.{clean_ext}\0All Files (*.*)\0*.*\0\0");
         win32_file_dialog(true, title, &filter, Some(clean_ext))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (title, filter_label, ext);
-        None
+        let _ = filter_label;
+        unix_file_dialog(true, title, Some(clean_ext))
     }
 }
 
-/// Open a native Windows save dialog for exporting PNG images.
+/// Open a native save dialog for exporting PNG images.
 pub fn pick_save_png_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -43,11 +43,11 @@ pub fn pick_save_png_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(true, "Export PNG Image - MolNova", Some("png"))
     }
 }
 
-/// Open a native Windows save dialog for saving `.mproj` projects.
+/// Open a native save dialog for saving `.mproj` projects.
 pub fn pick_save_project_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -56,11 +56,11 @@ pub fn pick_save_project_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(true, "Save MolNova Project", Some("mproj"))
     }
 }
 
-/// Open a native Windows file picker for MD trajectory files (.xtc / multi-frame .gro).
+/// Open a native file picker for MD trajectory files (.xtc / multi-frame .gro).
 pub fn pick_open_trajectory_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -69,11 +69,11 @@ pub fn pick_open_trajectory_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Open MD Trajectory - MolNova", None)
     }
 }
 
-/// Open a native Windows file picker for GROMACS `.xvg` curve files.
+/// Open a native file picker for GROMACS `.xvg` curve files.
 pub fn pick_open_xvg_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -82,11 +82,11 @@ pub fn pick_open_xvg_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Open GROMACS XVG Curve - MolNova", None)
     }
 }
 
-/// Open a native Windows save dialog for exporting extracted Dimer/Cluster (.xyz / .pdb / .gjf).
+/// Open a native save dialog for exporting extracted Dimer/Cluster (.xyz / .pdb / .gjf).
 pub fn pick_save_structure_file(default_ext: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -99,12 +99,11 @@ pub fn pick_save_structure_file(default_ext: &str) -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = default_ext;
-        None
+        unix_file_dialog(true, "Export Dimer / Cluster - MolNova", Some(default_ext))
     }
 }
 
-/// Open a native Windows save dialog for exporting scientific CSV curves (RMSD / RMSF / RDF / XVG).
+/// Open a native save dialog for exporting scientific CSV curves (RMSD / RMSF / RDF / XVG).
 pub fn pick_save_csv_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -113,11 +112,11 @@ pub fn pick_save_csv_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(true, "Export CSV Data - MolNova", Some("csv"))
     }
 }
 
-/// Open a native Windows file picker for importing any custom local font (.ttf / .otf / .ttc).
+/// Open a native file picker for importing any custom local font (.ttf / .otf / .ttc).
 pub fn pick_open_font_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -126,11 +125,11 @@ pub fn pick_open_font_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Choose Custom UI Font - MolNova", None)
     }
 }
 
-/// Open a native Windows file picker for Gaussian CUBE (.cub / .cube) volumetric grids.
+/// Open a native file picker for Gaussian CUBE (.cub / .cube) volumetric grids.
 pub fn pick_open_cube_file(title: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -139,12 +138,11 @@ pub fn pick_open_cube_file(title: &str) -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = title;
-        None
+        unix_file_dialog(false, title, None)
     }
 }
 
-/// Open a native Windows file picker for Multiwfn wavefunction files (.fch / .fchk / .wfn / .molden).
+/// Open a native file picker for Multiwfn wavefunction files (.fch / .fchk / .wfn / .molden).
 pub fn pick_open_wfn_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -153,11 +151,11 @@ pub fn pick_open_wfn_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Select Wavefunction for Multiwfn - MolNova", None)
     }
 }
 
-/// Open a native Windows file picker for locating local Multiwfn executable.
+/// Open a native file picker for locating local Multiwfn executable.
 pub fn pick_open_exe_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -166,11 +164,11 @@ pub fn pick_open_exe_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Locate Multiwfn Executable - MolNova", None)
     }
 }
 
-/// Open a native Windows file picker for VMD / Tcl visualization scripts (.tcl / .vmd).
+/// Open a native file picker for VMD / Tcl visualization scripts (.tcl / .vmd).
 pub fn pick_open_tcl_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -179,11 +177,11 @@ pub fn pick_open_tcl_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(false, "Import & Run VMD-Tcl Script - MolNova", None)
     }
 }
 
-/// Open a native Windows save dialog for vector publication SVG charts.
+/// Open a native save dialog for vector publication SVG charts.
 pub fn pick_save_svg_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -192,7 +190,7 @@ pub fn pick_save_svg_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(true, "Export Publication SVG Figure - MolNova", Some("svg"))
     }
 }
 
@@ -210,7 +208,11 @@ pub fn pick_save_gjf_bundle_anchor() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        unix_file_dialog(
+            true,
+            "Choose Folder & Prefix for Batch Gaussian 16 3-SP Jobs",
+            None,
+        )
     }
 }
 
@@ -258,6 +260,11 @@ fn win32_file_dialog(
         fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
     }
 
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut core::ffi::c_void;
+    }
+
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
@@ -276,9 +283,11 @@ fn win32_file_dialog(
         OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST
     };
 
+    let owner = unsafe { GetForegroundWindow() };
+
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
-        hwnd_owner: ptr::null_mut(),
+        hwnd_owner: owner,
         h_instance: ptr::null_mut(),
         lpstr_filter: filter_w.as_ptr(),
         lpstr_custom_filter: ptr::null_mut(),
@@ -318,6 +327,71 @@ fn win32_file_dialog(
         return None;
     }
     Some(PathBuf::from(OsString::from_wide(&file_buf[..end])))
+}
+
+/// Zero-dependency native file dialog fallback for macOS (`osascript`) and Linux (`zenity` / `kdialog`).
+#[cfg(not(target_os = "windows"))]
+fn unix_file_dialog(is_save: bool, title: &str, default_ext: Option<&str>) -> Option<PathBuf> {
+    use std::process::Command;
+
+    let safe_title = title.replace(['"', '\\', '\r', '\n', '\0'], " ");
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = if is_save {
+            let def_name = default_ext
+                .map(|e| format!("output.{e}"))
+                .unwrap_or_else(|| "output".to_string());
+            format!(
+                "POSIX path of (choose file name with prompt \"{safe_title}\" default name \"{def_name}\")"
+            )
+        } else {
+            format!("POSIX path of (choose file with prompt \"{safe_title}\")")
+        };
+        let out = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return if s.is_empty() { None } else { Some(PathBuf::from(s)) };
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut zenity_args = vec!["--file-selection".to_string(), format!("--title={safe_title}")];
+        if is_save {
+            zenity_args.push("--save".to_string());
+            zenity_args.push("--confirm-overwrite".to_string());
+            if let Some(ext) = default_ext {
+                zenity_args.push(format!("--filename=output.{ext}"));
+            }
+        }
+        if let Ok(out) = Command::new("zenity").args(&zenity_args).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
+                }
+            } else {
+                return None;
+            }
+        }
+
+        let mode = if is_save { "--getsavefilename" } else { "--getopenfilename" };
+        if let Ok(out) = Command::new("kdialog")
+            .args([mode, ".", "--title", &safe_title])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
+                }
+            }
+        }
+        let _ = default_ext;
+        None
+    }
 }
 
 /// Build a built-in realistic 3D Caffeine (C8H10N4O2) molecule for instant onboarding.

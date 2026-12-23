@@ -514,7 +514,11 @@ impl SceneRenderer {
         if need_recreate {
             self.picking_resources = Some(PickingResources::new(&ctx.device, vp_w, vp_h));
         }
-        let res = self.picking_resources.as_ref().unwrap();
+        let res = self
+            .picking_resources
+            .as_ref()
+            .ok_or(())
+            .ok()?;
 
         // 拾取与当前相机参数与缩放严格对齐
         self.sync_camera_uniforms(&ctx.queue);
@@ -1018,10 +1022,12 @@ impl SceneRenderer {
                     if let Some(vm) = volume_mesh
                         && vm.index_count > 0
                     {
-                        overlay.set_pipeline(&self.volume_pipeline.iso_pipeline);
                         overlay.set_bind_group(0, &self.camera_bind_group, &[]);
                         overlay.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
                         overlay.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        overlay.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
+                        overlay.draw_indexed(0..vm.index_count, 0, 0..1);
+                        overlay.set_pipeline(&self.volume_pipeline.iso_pipeline);
                         overlay.draw_indexed(0..vm.index_count, 0, 0..1);
                     }
                 }
@@ -1073,10 +1079,12 @@ impl SceneRenderer {
             if let Some(vm) = volume_mesh
                 && vm.index_count > 0
             {
-                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
                 pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
+                pass.draw_indexed(0..vm.index_count, 0, 0..1);
+                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
                 pass.draw_indexed(0..vm.index_count, 0, 0..1);
             }
         }
@@ -1171,10 +1179,12 @@ impl SceneRenderer {
             if let Some(vm) = volume_mesh
                 && vm.index_count > 0
             {
-                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
                 pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
+                pass.draw_indexed(0..vm.index_count, 0, 0..1);
+                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
                 pass.draw_indexed(0..vm.index_count, 0, 0..1);
             }
         }

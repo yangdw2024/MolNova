@@ -220,7 +220,10 @@ impl CpuTileCache {
             self.hits += 1;
             self.lru_order.retain(|&id| id != tile_id);
             self.lru_order.push_back(tile_id);
-            return Ok(self.entries.get(&tile_id).unwrap());
+            return self
+                .entries
+                .get(&tile_id)
+                .ok_or_else(|| format!("tile {tile_id} missing from cache after contains_key"));
         }
 
         self.misses += 1;
@@ -246,7 +249,9 @@ impl CpuTileCache {
                 bytes: data,
             },
         );
-        Ok(self.entries.get(&tile_id).unwrap())
+        self.entries
+            .get(&tile_id)
+            .ok_or_else(|| format!("tile {tile_id} missing from cache after insert"))
     }
 
     /// 加载并立即固定为选区 ROI tile（若剩余空间不足则拒绝且绝不挤掉其他 pinned 项）
@@ -256,7 +261,9 @@ impl CpuTileCache {
     {
         let _ = self.load(tile_id, loader)?;
         self.pin_tile(tile_id)?;
-        Ok(self.entries.get(&tile_id).unwrap())
+        self.entries
+            .get(&tile_id)
+            .ok_or_else(|| format!("tile {tile_id} missing from cache after pin"))
     }
 }
 

@@ -16,7 +16,167 @@ use molnova_core::volume::VolumeGrid;
 use molnova_render::camera::{Camera, ProjectionMode};
 use molnova_render::volume::{GpuVolumeMesh, SurfaceColorMap};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// RAII process + temp-directory guard: guarantees no orphan Multiwfn process or temp dir leaks.
+struct ActiveProcessGuard {
+    child: Option<Child>,
+    work_dir: PathBuf,
+}
+
+impl ActiveProcessGuard {
+    fn new(child: Child, work_dir: PathBuf) -> Self {
+        Self {
+            child: Some(child),
+            work_dir,
+        }
+    }
+
+    fn take_child(&mut self) -> Option<Child> {
+        self.child.take()
+    }
+}
+
+impl Drop for ActiveProcessGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.work_dir);
+    }
+}
+
+/// Validate Multiwfn executable path (filename whitelist + disallow temp directory).
+pub fn validate_multiwfn_executable(exe: &Path) -> Result<(), String> {
+    if !exe.is_file() {
+        return Err(format!("找不到 Multiwfn 程序: {}", exe.display()));
+    }
+    let name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let allowed = matches!(
+        name.as_str(),
+        "multiwfn.exe" | "multiwfn_nogui.exe" | "multiwfn" | "multiwfn_nogui"
+    );
+    if !allowed {
+        return Err(format!(
+            "安全限制：仅允许 Multiwfn 可执行文件名 (Multiwfn / Multiwfn_noGUI)，收到: {name}"
+        ));
+    }
+    if let (Ok(canon_exe), Ok(canon_tmp)) = (
+        std::fs::canonicalize(exe),
+        std::fs::canonicalize(std::env::temp_dir()),
+    ) && canon_exe.starts_with(&canon_tmp)
+    {
+        return Err("安全限制：禁止运行位于系统临时目录内的 Multiwfn 可执行文件".to_string());
+    }
+    Ok(())
+}
+
+/// Inspect Multiwfn banner stdout and warn when a 2026+ build is detected (menu contract drift).
+pub fn detect_multiwfn_version_warning(stdout: &str) -> Option<String> {
+    for line in stdout.lines().take(40) {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("multiwfn") && (line.contains("2026.") || line.contains("2027.")) {
+            return Some(format!(
+                "检测到新版 Multiwfn（{}），请核对 Menu 5/20 生成结果是否与 3.8 契约一致。",
+                line.trim()
+            ));
+        }
+    }
+    None
+}
+
+/// Completed in-memory output of a background Multiwfn preset run (temp dir already cleaned).
+pub struct MultiwfnJobOutput {
+    pub task: MultiwfnPresetTask,
+    pub surface_name: String,
+    pub surface_cube: CubeData,
+    pub surface_mol: Option<Molecule>,
+    pub color_name: Option<String>,
+    pub color_cube: Option<CubeData>,
+    pub version_warning: Option<String>,
+}
+
+/// Poll state of an async Multiwfn job.
+pub enum MultiwfnJobPoll {
+    Running { stage: String, elapsed_secs: f32 },
+    Done(Box<Result<MultiwfnJobOutput, String>>),
+    Cancelled,
+}
+
+/// Handle for a background Multiwfn job (never blocks UI thread).
+pub struct MultiwfnJobHandle {
+    pub task: MultiwfnPresetTask,
+    pub started_at: Instant,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub stage: Arc<std::sync::Mutex<String>>,
+    rx: Receiver<Result<MultiwfnJobOutput, String>>,
+}
+
+impl std::fmt::Debug for MultiwfnJobHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MultiwfnJobHandle")
+            .field("task", &self.task)
+            .field("elapsed_secs", &self.started_at.elapsed().as_secs_f32())
+            .finish()
+    }
+}
+
+impl MultiwfnJobHandle {
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn elapsed_secs(&self) -> f32 {
+        self.started_at.elapsed().as_secs_f32()
+    }
+
+    pub fn stage_text(&self) -> String {
+        self.stage
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "运行中".to_string())
+    }
+
+    pub fn poll(&self) -> MultiwfnJobPoll {
+        match self.rx.try_recv() {
+            Ok(res) => {
+                if self.cancel_flag.load(Ordering::Relaxed) {
+                    MultiwfnJobPoll::Cancelled
+                } else {
+                    MultiwfnJobPoll::Done(Box::new(res))
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                if self.cancel_flag.load(Ordering::Relaxed) {
+                    MultiwfnJobPoll::Cancelled
+                } else {
+                    MultiwfnJobPoll::Running {
+                        stage: self.stage_text(),
+                        elapsed_secs: self.elapsed_secs(),
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                MultiwfnJobPoll::Done(Box::new(Err("Multiwfn 后台线程意外中断".to_string())))
+            }
+        }
+    }
+}
+
+impl Drop for MultiwfnJobHandle {
+    fn drop(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+}
 
 /// 等值面渲染模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,7 +237,7 @@ pub struct QcStudioAction {
 }
 
 /// 量子化学 & 体数据等值面工作台状态
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct QcVolumeStudio {
     pub enabled: bool,
     pub mode: QcSurfaceMode,
@@ -106,6 +266,7 @@ pub struct QcVolumeStudio {
     pub multiwfn_bin: Option<PathBuf>,
     pub wfn_path: Option<PathBuf>,
     pub status_msg: Option<String>,
+    pub active_job: Option<MultiwfnJobHandle>,
 }
 
 impl Default for QcVolumeStudio {
@@ -132,6 +293,7 @@ impl Default for QcVolumeStudio {
             multiwfn_bin: detect_multiwfn_from_env(),
             wfn_path: None,
             status_msg: None,
+            active_job: None,
         }
     }
 }
@@ -159,8 +321,11 @@ pub fn detect_multiwfn_from_env() -> Option<PathBuf> {
 
 /// 从 Gaussian Cube 文件解析体数据与内置原子结构（自动将 Bohr 转为 Å 并几何推断共价键）
 pub fn load_cube_from_file(path: &Path) -> Result<(CubeData, Option<Molecule>), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取 Cube 文件失败 {}: {e}", path.display()))?;
+    let text = molnova_io::guard::read_text_file_bounded(
+        path,
+        molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+    )
+    .map_err(|e| format!("读取 Cube 文件失败 {}: {e}", path.display()))?;
     let cube = parse_cube(&text).map_err(|e| format!("解析 Cube 失败: {e}"))?;
 
     let mol_opt = if !cube.atoms.is_empty() {
@@ -278,11 +443,98 @@ impl QcVolumeStudio {
         }
     }
 
-    /// 调用本机 Multiwfn 在独立临时工作目录中一键生成对应 Cube 文件并返回 `(surface_cub, color_cub)`
+    /// Reset per-molecule volumetric grids while preserving user Multiwfn binary config.
+    pub fn reset_per_molecule_grids(&mut self) {
+        self.surface_cube_path = None;
+        self.color_cube_path = None;
+        self.surface_grid = None;
+        self.color_grid = None;
+        self.last_triangle_count = 0;
+        self.cancel_multiwfn_job();
+    }
+
+    pub fn cancel_multiwfn_job(&mut self) {
+        if let Some(job) = self.active_job.take() {
+            job.cancel();
+            self.status_msg = Some("已取消 Multiwfn 后台任务并清理临时目录".to_string());
+        }
+    }
+
+    pub fn is_multiwfn_running(&self) -> bool {
+        self.active_job.is_some()
+    }
+
+    /// Start an isolated, non-blocking background Multiwfn job with RAII cleanup.
+    pub fn start_multiwfn_job(&mut self, task: MultiwfnPresetTask) -> Result<(), String> {
+        if self.active_job.is_some() {
+            return Err("已有 Multiwfn 任务正在运行，请等待完成或先点击取消".to_string());
+        }
+        let exe = self
+            .multiwfn_bin
+            .clone()
+            .ok_or_else(|| "请先指定本机 Multiwfn 可执行文件（Multiwfn_noGUI.exe 或 Multiwfn.exe）".to_string())?;
+        let wfn = self
+            .wfn_path
+            .clone()
+            .ok_or_else(|| "请先选择波函数文件（.fch / .fchk / .wfn / .molden）".to_string())?;
+        validate_multiwfn_executable(&exe)?;
+        if !wfn.is_file() {
+            return Err(format!("找不到波函数文件: {}", wfn.display()));
+        }
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let stage = Arc::new(std::sync::Mutex::new("初始化隔离沙箱...".to_string()));
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let cancel_bg = Arc::clone(&cancel_flag);
+        let stage_bg = Arc::clone(&stage);
+        std::thread::Builder::new()
+            .name("molnova-multiwfn".to_string())
+            .spawn(move || {
+                let res = run_multiwfn_sandboxed(&exe, &wfn, task, &cancel_bg, &stage_bg);
+                let _ = tx.send(res);
+            })
+            .map_err(|e| format!("无法启动 Multiwfn 工作线程: {e}"))?;
+
+        self.active_job = Some(MultiwfnJobHandle {
+            task,
+            started_at: Instant::now(),
+            cancel_flag,
+            stage,
+            rx,
+        });
+        self.status_msg = Some("正在后台运行 Multiwfn...".to_string());
+        Ok(())
+    }
+
+    /// Non-blocking poll for active Multiwfn background job.
+    pub fn poll_multiwfn_job(&mut self) -> Option<Result<MultiwfnJobOutput, String>> {
+        let poll = self.active_job.as_ref()?.poll();
+        match poll {
+            MultiwfnJobPoll::Running {
+                stage,
+                elapsed_secs,
+            } => {
+                self.status_msg = Some(format!("{stage} ({elapsed_secs:.1}s)"));
+                None
+            }
+            MultiwfnJobPoll::Cancelled => {
+                self.active_job = None;
+                self.status_msg = Some("Multiwfn 任务已取消，临时目录已清理".to_string());
+                None
+            }
+            MultiwfnJobPoll::Done(res) => {
+                self.active_job = None;
+                Some(*res)
+            }
+        }
+    }
+
+    /// Synchronous wrapper (kept for compatibility/tests); uses the isolated RAII sandbox.
     pub fn execute_multiwfn_task(
         &self,
         task: MultiwfnPresetTask,
-    ) -> Result<(PathBuf, Option<PathBuf>), String> {
+    ) -> Result<MultiwfnJobOutput, String> {
         let exe = self
             .multiwfn_bin
             .as_ref()
@@ -291,79 +543,13 @@ impl QcVolumeStudio {
             .wfn_path
             .as_ref()
             .ok_or_else(|| "请先选择波函数文件（.fch / .fchk / .wfn / .molden）".to_string())?;
-        if !exe.is_file() {
-            return Err(format!("找不到 Multiwfn 程序: {}", exe.display()));
-        }
+        validate_multiwfn_executable(exe)?;
         if !wfn.is_file() {
             return Err(format!("找不到波函数文件: {}", wfn.display()));
         }
-
-        let work_dir = std::env::temp_dir().join("molnova_multiwfn_work");
-        let _ = std::fs::create_dir_all(&work_dir);
-        for old in ["MOvalue.cub", "density.cub", "totesp.cub", "RDG.cub", "func1.cub"] {
-            let _ = std::fs::remove_file(work_dir.join(old));
-        }
-
-        let script: &str = match task {
-            MultiwfnPresetTask::HomoOrbital => "5\n4\nh\n2\n2\n0\nq\n",
-            MultiwfnPresetTask::LumoOrbital => "5\n4\nl\n2\n2\n0\nq\n",
-            MultiwfnPresetTask::EspSurface => "5\n1\n2\n2\n0\n5\n12\n2\n2\n0\nq\n",
-            MultiwfnPresetTask::RdgNci => "20\n1\n2\n2\n0\nq\n",
-        };
-
-        let mut child = Command::new(exe)
-            .arg(wfn)
-            .current_dir(&work_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("启动 Multiwfn 失败: {e}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            let _ = stdin.write_all(script.as_bytes());
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("等待 Multiwfn 执行失败: {e}"))?;
-        if !output.status.success() {
-            let err_tail = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "Multiwfn 执行异常 (exit {:?}): {}",
-                output.status.code(),
-                err_tail.chars().take(180).collect::<String>()
-            ));
-        }
-
-        match task {
-            MultiwfnPresetTask::HomoOrbital | MultiwfnPresetTask::LumoOrbital => {
-                let cub = work_dir.join("MOvalue.cub");
-                if cub.is_file() {
-                    Ok((cub, None))
-                } else {
-                    Err("Multiwfn 未生成 MOvalue.cub（请检查波函数是否含分子轨道信息）".to_string())
-                }
-            }
-            MultiwfnPresetTask::EspSurface => {
-                let d = work_dir.join("density.cub");
-                let e = work_dir.join("totesp.cub");
-                if d.is_file() && e.is_file() {
-                    Ok((d, Some(e)))
-                } else {
-                    Err("Multiwfn 未完整生成 density.cub / totesp.cub".to_string())
-                }
-            }
-            MultiwfnPresetTask::RdgNci => {
-                let r = work_dir.join("RDG.cub");
-                let f = work_dir.join("func1.cub");
-                if r.is_file() && f.is_file() {
-                    Ok((r, Some(f)))
-                } else {
-                    Err("Multiwfn 未完整生成 RDG.cub / func1.cub".to_string())
-                }
-            }
-        }
+        let cancel = AtomicBool::new(false);
+        let stage = std::sync::Mutex::new(String::new());
+        run_multiwfn_sandboxed(exe, wfn, task, &cancel, &stage)
     }
 
     /// 渲染左侧「分析 → 量子/等值面」完整控制界面
@@ -644,7 +830,8 @@ impl QcVolumeStudio {
                         .small()
                         .color(muted),
                 );
-                let ready = self.multiwfn_bin.is_some() && self.wfn_path.is_some();
+                let running = self.active_job.is_some();
+                let ready = self.multiwfn_bin.is_some() && self.wfn_path.is_some() && !running;
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -671,6 +858,9 @@ impl QcVolumeStudio {
                     {
                         act.run_multiwfn_task = Some(MultiwfnPresetTask::RdgNci);
                     }
+                    if running && ui.small_button(if zh { "取消任务" } else { "Cancel" }).clicked() {
+                        self.cancel_multiwfn_job();
+                    }
                 });
                 if let Some(ref st) = self.status_msg {
                     ui.add_space(3.0);
@@ -681,6 +871,136 @@ impl QcVolumeStudio {
 
         act
     }
+}
+
+fn set_stage(stage: &std::sync::Mutex<String>, msg: &str) {
+    if let Ok(mut g) = stage.lock() {
+        *g = msg.to_string();
+    }
+}
+
+fn run_multiwfn_sandboxed(
+    exe: &Path,
+    wfn: &Path,
+    task: MultiwfnPresetTask,
+    cancel: &AtomicBool,
+    stage: &std::sync::Mutex<String>,
+) -> Result<MultiwfnJobOutput, String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let work_dir = std::env::temp_dir().join(format!("molnova_mwfn_{}_{stamp}", std::process::id()));
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("创建隔离临时目录失败: {e}"))?;
+
+    // Copy sibling settings.ini if present to avoid dual-version config drift.
+    let mut cmd = Command::new(exe);
+    if let Some(exe_dir) = exe.parent() {
+        cmd.env("Multiwfnpath", exe_dir);
+        let settings_src = exe_dir.join("settings.ini");
+        if settings_src.is_file() {
+            let _ = std::fs::copy(&settings_src, work_dir.join("settings.ini"));
+        }
+    }
+
+    let script: &str = match task {
+        MultiwfnPresetTask::HomoOrbital => "5\n4\nh\n2\n2\n0\nq\n",
+        MultiwfnPresetTask::LumoOrbital => "5\n4\nl\n2\n2\n0\nq\n",
+        MultiwfnPresetTask::EspSurface => "5\n1\n2\n2\n0\n5\n12\n2\n2\n0\nq\n",
+        MultiwfnPresetTask::RdgNci => "20\n1\n2\n2\n0\nq\n",
+    };
+
+    set_stage(stage, "正在启动 Multiwfn...");
+    let child = cmd
+        .arg(wfn)
+        .current_dir(&work_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            format!("启动 Multiwfn 失败: {e}")
+        })?;
+
+    let mut guard = ActiveProcessGuard::new(child, work_dir.clone());
+    if let Some(child_ref) = guard.child.as_mut()
+        && let Some(mut stdin) = child_ref.stdin.take()
+    {
+        use std::io::Write;
+        let _ = stdin.write_all(script.as_bytes());
+    }
+
+    set_stage(stage, "Multiwfn 计算体数据网格中...");
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            // Dropping `guard` kills child and deletes `work_dir`.
+            return Err("任务已由用户取消".to_string());
+        }
+        let exited = match guard.child.as_mut() {
+            Some(c) => c
+                .try_wait()
+                .map_err(|e| format!("检查 Multiwfn 状态失败: {e}"))?,
+            None => None,
+        };
+        if exited.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+
+    let child = guard
+        .take_child()
+        .ok_or_else(|| "Multiwfn 进程句柄丢失".to_string())?;
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("读取 Multiwfn 输出失败: {e}"))?;
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    let version_warning = detect_multiwfn_version_warning(&stdout_text);
+
+    if !output.status.success() {
+        let err_tail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Multiwfn 执行异常 (exit {:?}): {}",
+            output.status.code(),
+            err_tail.chars().take(200).collect::<String>()
+        ));
+    }
+
+    set_stage(stage, "正在解析生成 Cube 网格...");
+    let (surf_name, col_name_opt) = match task {
+        MultiwfnPresetTask::HomoOrbital | MultiwfnPresetTask::LumoOrbital => ("MOvalue.cub", None),
+        MultiwfnPresetTask::EspSurface => ("density.cub", Some("totesp.cub")),
+        MultiwfnPresetTask::RdgNci => ("RDG.cub", Some("func1.cub")),
+    };
+    let surf_path = work_dir.join(surf_name);
+    if !surf_path.is_file() {
+        return Err(format!("Multiwfn 未生成 {surf_name}（请检查波函数是否含对应数据）"));
+    }
+    let (surface_cube, surface_mol) = load_cube_from_file(&surf_path)?;
+
+    let (color_name, color_cube) = if let Some(cn) = col_name_opt {
+        let cp = work_dir.join(cn);
+        if !cp.is_file() {
+            return Err(format!("Multiwfn 未完整生成 {surf_name} / {cn}"));
+        }
+        let (cc, _) = load_cube_from_file(&cp)?;
+        (Some(cn.to_string()), Some(cc))
+    } else {
+        (None, None)
+    };
+
+    // `guard` drops here, automatically removing `work_dir` and any leftover `fort.*` files.
+    Ok(MultiwfnJobOutput {
+        task,
+        surface_name: surf_name.to_string(),
+        surface_cube,
+        surface_mol,
+        color_name,
+        color_cube,
+        version_warning,
+    })
 }
 
 /// 在 3D 视口内绘制出版级双单位 ESP/RDG Colorbar 与动态比例尺 Scale Bar (Å)
@@ -837,5 +1157,31 @@ pub fn draw_publication_viewport_overlays(
             FontId::monospace(10.5),
             fg,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiwfn_executable_validator_blocks_wrong_name_and_temp_dir() {
+        let tmp = std::env::temp_dir().join(format!("molnova_test_mwfn_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let fake_bad = tmp.join("evil.exe");
+        let fake_mwfn_in_tmp = tmp.join("Multiwfn.exe");
+        std::fs::write(&fake_bad, b"x").expect("write");
+        std::fs::write(&fake_mwfn_in_tmp, b"x").expect("write");
+        assert!(validate_multiwfn_executable(&fake_bad).is_err());
+        assert!(validate_multiwfn_executable(&fake_mwfn_in_tmp).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multiwfn_version_warning_detects_2026_banner_only() {
+        let v38 = "Multiwfn -- A Multifunctional Wavefunction Analyzer\nVersion 3.8(dev)\n";
+        assert!(detect_multiwfn_version_warning(v38).is_none());
+        let v26 = "Multiwfn 2026.12.11 release banner\n";
+        assert!(detect_multiwfn_version_warning(v26).is_some());
     }
 }

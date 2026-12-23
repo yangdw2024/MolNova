@@ -15,6 +15,7 @@ pub mod osc;
 pub mod secondary_structure;
 pub mod trajectory;
 pub mod trajectory_analysis;
+pub mod volumetric_analysis;
 pub mod xtc;
 pub mod xvg;
 

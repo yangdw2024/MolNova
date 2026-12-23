@@ -161,9 +161,15 @@ impl FrameOffsetIndex {
                 "invalid trajectory index magic".to_string(),
             ));
         }
-        let topology_atom_count = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-        let source_size_bytes = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
-        let count = u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+        let topology_atom_count = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]) as usize;
+        let source_size_bytes = u64::from_le_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+        ]);
+        let count = u64::from_le_bytes([
+            bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
+        ]) as usize;
         let expected_len = 32usize
             .checked_add(count.checked_mul(24).ok_or_else(|| {
                 CoreError::Validation("trajectory index count overflow".to_string())
@@ -179,9 +185,36 @@ impl FrameOffsetIndex {
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
             let off = 32 + i * 24;
-            let byte_offset = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-            let byte_len = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
-            let time_ps = f64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap());
+            let byte_offset = u64::from_le_bytes([
+                bytes[off],
+                bytes[off + 1],
+                bytes[off + 2],
+                bytes[off + 3],
+                bytes[off + 4],
+                bytes[off + 5],
+                bytes[off + 6],
+                bytes[off + 7],
+            ]);
+            let byte_len = u64::from_le_bytes([
+                bytes[off + 8],
+                bytes[off + 9],
+                bytes[off + 10],
+                bytes[off + 11],
+                bytes[off + 12],
+                bytes[off + 13],
+                bytes[off + 14],
+                bytes[off + 15],
+            ]);
+            let time_ps = f64::from_le_bytes([
+                bytes[off + 16],
+                bytes[off + 17],
+                bytes[off + 18],
+                bytes[off + 19],
+                bytes[off + 20],
+                bytes[off + 21],
+                bytes[off + 22],
+                bytes[off + 23],
+            ]);
             entries.push(FrameIndexEntry {
                 frame_index: i,
                 byte_offset,

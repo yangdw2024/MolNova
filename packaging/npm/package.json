@@ -1,7 +1,7 @@
 {
   "name": "molnova",
-  "version": "4.2.1",
-  "description": "MolNova v4.2 - High-performance native Rust molecular & volumetric desktop visualizer CLI launcher",
+  "version": "4.3.0",
+  "description": "MolNova v4.3 - High-performance native Rust molecular & volumetric desktop visualizer CLI launcher",
   "main": "index.js",
   "types": "index.d.ts",
   "bin": {

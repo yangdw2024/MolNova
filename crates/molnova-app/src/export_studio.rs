@@ -663,6 +663,19 @@ pub fn ui_export_studio_window(
                                     });
                                 }
                                 if ui
+                                    .add_enabled(enabled, egui::Button::new("导出离线交互 3D HTML (.html)..."))
+                                    .clicked()
+                                    && let Some(m) = mol
+                                {
+                                    action = Some(ExportAction::SaveTextFile {
+                                        title: "导出离线交互式 3D HTML".to_string(),
+                                        default_name: format!("{}_interactive_3d.html", sanitize_stem(mol_name)),
+                                        filter_label: "Interactive 3D HTML".to_string(),
+                                        extension: "html".to_string(),
+                                        content: format_offline_3d_html(m, &indices, mol_name),
+                                    });
+                                }
+                                if ui
                                     .add_enabled(enabled, egui::Button::new("导出 Markdown (.md)..."))
                                     .clicked()
                                     && let Some(m) = mol
@@ -1404,6 +1417,125 @@ pub fn format_summary_markdown(mol: &Molecule, indices: &[usize], title: &str) -
     out
 }
 
+/// Export a self-contained, zero-external-URL, XSS-safe interactive 3D HTML viewer.
+///
+/// Security contract (Playbook §3.2.7):
+/// - 0 external `http(s)://` links;
+/// - Strict CSP: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'`;
+/// - Molecule titles / labels are written strictly via `textContent` (never `innerHTML`).
+pub fn format_offline_3d_html(mol: &Molecule, indices: &[usize], title: &str) -> String {
+    let cap = indices.len().min(12_000);
+    let mut atoms_json = Vec::with_capacity(cap);
+    let mut idx_map = std::collections::HashMap::with_capacity(cap);
+    let (mut cx, mut cy, mut cz) = (0.0f64, 0.0f64, 0.0f64);
+    for (k, &i) in indices.iter().take(cap).enumerate() {
+        idx_map.insert(i, k);
+        cx += mol.atoms.positions[i * 3];
+        cy += mol.atoms.positions[i * 3 + 1];
+        cz += mol.atoms.positions[i * 3 + 2];
+    }
+    if cap > 0 {
+        cx /= cap as f64;
+        cy /= cap as f64;
+        cz /= cap as f64;
+    }
+    let mut max_r = 1.0f64;
+    for &i in indices.iter().take(cap) {
+        let x = mol.atoms.positions[i * 3] - cx;
+        let y = mol.atoms.positions[i * 3 + 1] - cy;
+        let z = mol.atoms.positions[i * 3 + 2] - cz;
+        max_r = max_r.max((x * x + y * y + z * z).sqrt());
+        let (rgb, vdw) = element_color_and_vdw_radius(mol.atoms.elements[i].0);
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8
+        );
+        atoms_json.push(serde_json::json!([
+            (x * 1000.0).round() / 1000.0,
+            (y * 1000.0).round() / 1000.0,
+            (z * 1000.0).round() / 1000.0,
+            (vdw as f64 * 0.30).max(0.22),
+            hex,
+            mol.atoms.elements[i].element().symbol
+        ]));
+    }
+    let mut bonds_json = Vec::new();
+    for bi in 0..mol.bonds.len() {
+        let a = mol.bonds.atom_a[bi].0 as usize;
+        let b = mol.bonds.atom_b[bi].0 as usize;
+        if let (Some(&ka), Some(&kb)) = (idx_map.get(&a), idx_map.get(&b)) {
+            bonds_json.push([ka, kb]);
+        }
+    }
+    let payload = serde_json::json!({
+        "title": title,
+        "radius": max_r,
+        "atoms": atoms_json,
+        "bonds": bonds_json,
+    });
+    // Escape '<' so malicious titles can never break out of <script> tags.
+    let payload_safe = serde_json::to_string(&payload)
+        .unwrap_or_else(|_| "{}".to_string())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"/>
+<title>MolNova Offline 3D Viewer</title>
+<style>
+html,body{{margin:0;height:100%;background:#0b1120;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden}}
+#hud{{position:fixed;top:12px;left:12px;padding:8px 12px;background:rgba(15,23,42,.82);border:1px solid rgba(148,163,184,.28);border-radius:8px;font-size:12px}}
+#title{{font-weight:700;font-size:13px;margin-bottom:2px}}
+canvas{{display:block;width:100vw;height:100vh;cursor:grab}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div id="title"></div><div id="meta"></div><div>Drag: rotate · Wheel: zoom · R: reset</div></div>
+<script>
+const DATA = {payload_safe};
+document.getElementById("title").textContent = String(DATA.title || "MolNova Scene");
+document.getElementById("meta").textContent = DATA.atoms.length + " atoms · " + DATA.bonds.length + " bonds (offline)";
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let rx = 0.35, ry = -0.55, zoom = 1.0, drag = false, lx = 0, ly = 0;
+function resize(){{cv.width=window.innerWidth*devicePixelRatio;cv.height=window.innerHeight*devicePixelRatio;draw();}}
+function rot(p){{
+  const cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+  const x1=p[0]*cy+p[2]*sy, z1=-p[0]*sy+p[2]*cy;
+  const y2=p[1]*cx-z1*sx, z2=p[1]*sx+z1*cx;
+  return [x1,y2,z2];
+}}
+function draw(){{
+  const W=cv.width,H=cv.height,cx=W/2,cy=H/2;
+  ctx.fillStyle="#0b1120";ctx.fillRect(0,0,W,H);
+  const scale=(Math.min(W,H)*0.40/Math.max(DATA.radius,1))*zoom;
+  const dist=Math.max(DATA.radius,1)*4.0;
+  const proj=DATA.atoms.map(a=>{{const q=rot(a);const s=scale*(dist/(dist-q[2]));return [cx+q[0]*s,cy-q[1]*s,q[2],a[3]*s,a[4]];}});
+  ctx.strokeStyle="rgba(203,213,225,0.68)";ctx.lineWidth=Math.max(1.2,1.6*devicePixelRatio);
+  for(const [i,j] of DATA.bonds){{const a=proj[i],b=proj[j];ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}}
+  const order=proj.map((_,i)=>i).sort((i,j)=>proj[i][2]-proj[j][2]);
+  for(const i of order){{const p=proj[i];ctx.beginPath();ctx.arc(p[0],p[1],Math.max(1.5,p[3]),0,6.2832);ctx.fillStyle=p[4];ctx.fill();}}
+}}
+cv.onpointerdown=e=>{{drag=true;lx=e.clientX;ly=e.clientY;cv.setPointerCapture(e.pointerId);}};
+cv.onpointerup=()=>drag=false;
+cv.onpointermove=e=>{{if(!drag)return;ry+=(e.clientX-lx)*0.008;rx+=(e.clientY-ly)*0.008;lx=e.clientX;ly=e.clientY;draw();}};
+cv.onwheel=e=>{{e.preventDefault();zoom=Math.max(0.2,Math.min(8,zoom*(e.deltaY>0?0.9:1.11)));draw();}};
+window.onkeydown=e=>{{if(e.key==="r"||e.key==="R"){{rx=0.35;ry=-0.55;zoom=1.0;draw();}}}};
+window.onresize=resize;resize();
+</script>
+</body>
+</html>
+"##
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1457,5 +1589,14 @@ mod tests {
         assert!(format_summary_csv(&m, &idx, "water").contains("O,1,"));
         assert!(format_summary_latex(&m, &idx, "water").contains("\\begin{tabular}"));
         assert!(format_summary_markdown(&m, &idx, "water").contains("| H | 2 |"));
+
+        // 6. Offline self-contained 3D HTML (0 external URLs, strict CSP, XSS-safe)
+        let evil_title = "water</script><script>alert(1)</script>";
+        let html = format_offline_3d_html(&m, &idx, evil_title);
+        assert!(html.contains("default-src 'none'"));
+        assert!(!html.contains("http://") && !html.contains("https://"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(html.contains("textContent"));
+        assert!(html.contains("\\u003c/script>"));
     }
 }

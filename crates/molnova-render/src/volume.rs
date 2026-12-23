@@ -900,8 +900,11 @@ struct SliceUniforms {
     _pad: f32,
 }
 
-/// GPU 等值面与透明切片渲染管线（使用 `shaders/volume.wgsl`）
+/// GPU 等值面与透明切片渲染管线（使用 `shaders/volume.wgsl` + 2-Pass 半透明深度预写防穿模）
 pub struct VolumeRenderPipeline {
+    /// Pass 1: 仅写深度锁最近外表面（无颜色输出）
+    pub iso_depth_pipeline: wgpu::RenderPipeline,
+    /// Pass 2: 关闭深度写入并按 LessEqual 绘制着色面（杜绝双层条纹与背面穿透）
     pub iso_pipeline: wgpu::RenderPipeline,
     pub slice_pipeline: wgpu::RenderPipeline,
     pub slice_bind_group_layout: wgpu::BindGroupLayout,
@@ -924,33 +927,74 @@ impl VolumeRenderPipeline {
             immediate_size: 0,
         });
 
+        let iso_vertex_buf_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<VolumeMeshVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 24,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+            ],
+        })];
+
+        // Pass 1: depth-only prepass to lock the closest outer isosurface layer.
+        let iso_depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("MolNova Volume Isosurface Depth Prepass"),
+            layout: Some(&iso_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_iso"),
+                buffers: &iso_vertex_buf_layout,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_iso"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DepthTarget::FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Pass 2: shaded alpha-blended pass against locked outer depth (no double-layer bleed).
         let iso_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("MolNova Volume Isosurface Pipeline"),
             layout: Some(&iso_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_iso"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<VolumeMeshVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            offset: 0,
-                            shader_location: 0,
-                            format: wgpu::VertexFormat::Float32x3,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 12,
-                            shader_location: 1,
-                            format: wgpu::VertexFormat::Float32x3,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 24,
-                            shader_location: 2,
-                            format: wgpu::VertexFormat::Float32x4,
-                        },
-                    ],
-                })],
+                buffers: &iso_vertex_buf_layout,
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -971,7 +1015,7 @@ impl VolumeRenderPipeline {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DepthTarget::FORMAT,
-                depth_write_enabled: Some(true),
+                depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
@@ -1076,6 +1120,7 @@ impl VolumeRenderPipeline {
         });
 
         Self {
+            iso_depth_pipeline,
             iso_pipeline,
             slice_pipeline,
             slice_bind_group_layout,
@@ -1230,10 +1275,12 @@ impl VolumeRenderPipeline {
         });
 
         if let (Some(vb), Some(ib)) = (&iso_vb, &iso_ib) {
-            pass.set_pipeline(&self.iso_pipeline);
             pass.set_bind_group(0, camera_bind_group, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_pipeline(&self.iso_depth_pipeline);
+            pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+            pass.set_pipeline(&self.iso_pipeline);
             pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
         }
 

@@ -50,12 +50,17 @@ impl TileRecord {
             )));
         }
         Ok(Self {
-            tile_id: TileId(u32::from_le_bytes(bytes[0..4].try_into().unwrap())),
-            first_atom_id: u64::from_le_bytes(bytes[4..12].try_into().unwrap()),
-            atom_count: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            byte_offset: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-            byte_len: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-            crc32: u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            tile_id: TileId(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+            first_atom_id: u64::from_le_bytes([
+                bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11],
+            ]),
+            atom_count: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+            byte_offset: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            byte_len: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            crc32: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
         })
     }
 }
@@ -120,7 +125,7 @@ impl PagedTileDirectory {
         if page_idx >= self.page_first_atom_ids.len() {
             return None;
         }
-        let mut guard = self.cache.lock().unwrap();
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cloned) = guard.pages.get(&page_idx).cloned() {
             guard.hits += 1;
             guard.lru.retain(|&p| p != page_idx);
@@ -154,11 +159,11 @@ impl PagedTileDirectory {
     }
 
     pub fn cached_page_count(&self) -> usize {
-        self.cache.lock().unwrap().pages.len()
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).pages.len()
     }
 
     pub fn cache_hits_misses(&self) -> (u64, u64) {
-        let g = self.cache.lock().unwrap();
+        let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         (g.hits, g.misses)
     }
 }

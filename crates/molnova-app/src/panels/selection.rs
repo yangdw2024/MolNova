@@ -47,7 +47,8 @@ impl SelectionPanel {
         if need_new {
             self.store = Some(SelectionStore::new(atom_count));
         }
-        self.store.as_mut().unwrap()
+        self.store
+            .get_or_insert_with(|| SelectionStore::new(atom_count))
     }
 
     /// 按元素符号选择所有匹配原子，返回匹配数量

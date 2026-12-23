@@ -726,16 +726,99 @@ fn format_axis_num(v: f64) -> String {
     }
 }
 
-/// Export multi-series line figure as publication-grade clean vector SVG.
-pub fn export_line_plot_svg(
+/// Publication-grade 2D figure theme (strictly decoupled from dark/light UI theme).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlotExportTheme {
+    /// ACS / JACS bold: pure white bg, Arial bold, boxed 4-side axis frame.
+    #[default]
+    AcsBold,
+    /// Nature minimal: pure white bg, semi-bold sans, clean open frame (no grid).
+    NatureMinimal,
+    /// Transparent background with bold dark ink (ready for PPT / Illustrator).
+    TransparentInk,
+    /// Dark presentation slide style.
+    DarkSlide,
+}
+
+impl PlotExportTheme {
+    pub const ALL: [Self; 4] = [
+        Self::AcsBold,
+        Self::NatureMinimal,
+        Self::TransparentInk,
+        Self::DarkSlide,
+    ];
+
+    pub const fn bg_rect(self) -> &'static str {
+        match self {
+            Self::AcsBold | Self::NatureMinimal => "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n",
+            Self::TransparentInk => "",
+            Self::DarkSlide => "<rect width=\"100%\" height=\"100%\" fill=\"#0b1120\"/>\n",
+        }
+    }
+
+    pub const fn ink_color(self) -> &'static str {
+        match self {
+            Self::DarkSlide => "#f1f5f9",
+            _ => "#0f172a",
+        }
+    }
+
+    pub const fn tick_color(self) -> &'static str {
+        match self {
+            Self::DarkSlide => "#cbd5e1",
+            _ => "#1e293b",
+        }
+    }
+
+    pub const fn show_grid(self) -> bool {
+        matches!(self, Self::AcsBold | Self::DarkSlide)
+    }
+
+    pub const fn font_weight(self) -> &'static str {
+        match self {
+            Self::AcsBold | Self::TransparentInk => "700",
+            Self::NatureMinimal | Self::DarkSlide => "600",
+        }
+    }
+
+    pub const fn grid_color(self) -> &'static str {
+        match self {
+            Self::DarkSlide => "#1e293b",
+            _ => "#e2e8f0",
+        }
+    }
+}
+
+/// Okabe-Ito colorblind-safe publication palette (aligned with ecosystem playbook).
+pub const OKABE_ITO_HEX: [&str; 6] = [
+    "#0072B2", // Nature blue
+    "#D55E00", // Vermilion orange
+    "#009E73", // Bluish green
+    "#CC79A7", // Reddish purple
+    "#E69F00", // Amber
+    "#56B4E9", // Sky blue
+];
+
+/// Export options decoupled from UI appearance, including paired X/Y axis inversion.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlotSvgOptions {
+    pub theme: PlotExportTheme,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    pub allow_negative_y: bool,
+}
+
+/// Export multi-series line figure as publication-grade clean vector SVG with explicit theme & axis options.
+pub fn export_line_plot_svg_themed(
     title: &str,
     x_label: &str,
     y_label: &str,
-    series: &[(&str, &str, &[f64], &[f64])], // (label, hex color, xs, ys)
+    series: &[(&str, &str, &[f64], &[f64])],
+    opts: PlotSvgOptions,
 ) -> String {
     let w = 720.0f64;
     let h = 440.0f64;
-    let (pl, pt, pr, pb) = (80.0, 52.0, 690.0, 382.0);
+    let (pl, pt, pr, pb) = (82.0, 52.0, 688.0, 380.0);
     let mut xmin = f64::INFINITY;
     let mut xmax = f64::NEG_INFINITY;
     let mut ymin = f64::INFINITY;
@@ -756,6 +839,9 @@ pub fn export_line_plot_svg(
         ymin = 0.0;
         ymax = 1.0;
     }
+    if !opts.allow_negative_y && ymin > 0.0 && ymin < ymax * 0.25 {
+        ymin = 0.0;
+    }
     if (xmax - xmin).abs() < 1e-9 {
         xmax = xmin + 1.0;
     }
@@ -763,74 +849,117 @@ pub fn export_line_plot_svg(
         ymax = ymin + 1.0;
     }
 
+    let ink = opts.theme.ink_color();
+    let tick = opts.theme.tick_color();
+    let fw = opts.theme.font_weight();
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n{}",
+        opts.theme.bg_rect()
     );
     svg.push_str(&format!(
-        "<text x=\"{}\" y=\"30\" text-anchor=\"middle\" font-family=\"Arial, sans-serif\" font-size=\"16\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>\n",
+        "<text x=\"{}\" y=\"30\" text-anchor=\"middle\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"17\" font-weight=\"{fw}\" fill=\"{ink}\">{}</text>\n",
         w * 0.5,
         escape_xml(title)
     ));
     svg.push_str(&format!(
-        "<rect x=\"{pl}\" y=\"{pt}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>\n",
+        "<defs><clipPath id=\"plotClip\"><rect x=\"{pl}\" y=\"{pt}\" width=\"{}\" height=\"{}\"/></clipPath></defs>\n",
+        pr - pl,
+        pb - pt
+    ));
+    svg.push_str(&format!(
+        "<rect x=\"{pl}\" y=\"{pt}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"{ink}\" stroke-width=\"1.8\"/>\n",
         pr - pl,
         pb - pt
     ));
     for k in 0..=4 {
         let f = k as f64 / 4.0;
         let py = pb - f * (pb - pt);
-        let yv = ymin + f * (ymax - ymin);
+        let yv = if opts.invert_y {
+            ymax - f * (ymax - ymin)
+        } else {
+            ymin + f * (ymax - ymin)
+        };
+        if opts.theme.show_grid() && k > 0 && k < 4 {
+            svg.push_str(&format!(
+                "<line x1=\"{pl}\" y1=\"{py:.1}\" x2=\"{pr}\" y2=\"{py:.1}\" stroke=\"{}\" stroke-width=\"1\"/>\n",
+                opts.theme.grid_color()
+            ));
+        }
         svg.push_str(&format!(
-            "<line x1=\"{pl}\" y1=\"{py:.1}\" x2=\"{pr}\" y2=\"{py:.1}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n"
-        ));
-        svg.push_str(&format!(
-            "<text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\" dominant-baseline=\"middle\" font-family=\"Arial\" font-size=\"11\" fill=\"#334155\">{}</text>\n",
+            "<text x=\"{}\" y=\"{py:.1}\" text-anchor=\"end\" dominant-baseline=\"middle\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"12\" font-weight=\"{fw}\" fill=\"{tick}\">{}</text>\n",
             pl - 8.0,
-            py,
             format_axis_num(yv)
         ));
         let px = pl + f * (pr - pl);
-        let xv = xmin + f * (xmax - xmin);
+        let xv = if opts.invert_x {
+            xmax - f * (xmax - xmin)
+        } else {
+            xmin + f * (xmax - xmin)
+        };
         svg.push_str(&format!(
-            "<text x=\"{px:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Arial\" font-size=\"11\" fill=\"#334155\">{}</text>\n",
-            pb + 18.0,
+            "<text x=\"{px:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"12\" font-weight=\"{fw}\" fill=\"{tick}\">{}</text>\n",
+            pb + 19.0,
             format_axis_num(xv)
         ));
     }
+    // Note: never apply CSS uppercase to scientific labels (preserves sign(λ₂)ρ, cm⁻¹, etc.)
     svg.push_str(&format!(
-        "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Arial\" font-size=\"13\" fill=\"#0f172a\">{}</text>\n",
+        "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"14\" font-weight=\"{fw}\" fill=\"{ink}\">{}</text>\n",
         (pl + pr) * 0.5,
-        h - 16.0,
+        h - 14.0,
         escape_xml(x_label)
     ));
     svg.push_str(&format!(
-        "<text x=\"22\" y=\"{}\" text-anchor=\"middle\" transform=\"rotate(-90 22 {})\" font-family=\"Arial\" font-size=\"13\" fill=\"#0f172a\">{}</text>\n",
+        "<text x=\"22\" y=\"{}\" text-anchor=\"middle\" transform=\"rotate(-90 22 {})\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"14\" font-weight=\"{fw}\" fill=\"{ink}\">{}</text>\n",
         (pt + pb) * 0.5,
         (pt + pb) * 0.5,
         escape_xml(y_label)
     ));
 
+    svg.push_str("<g clip-path=\"url(#plotClip)\">\n");
     for (idx, (lbl, hex, xs, ys)) in series.iter().enumerate() {
         let mut d = String::new();
         for (k, (&x, &y)) in xs.iter().zip(ys.iter()).enumerate() {
-            let px = pl + ((x - xmin) / (xmax - xmin)) * (pr - pl);
-            let py = pb - ((y - ymin) / (ymax - ymin)) * (pb - pt);
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let fx = (x - xmin) / (xmax - xmin);
+            let fy = (y - ymin) / (ymax - ymin);
+            let fx = if opts.invert_x { 1.0 - fx } else { fx };
+            let fy = if opts.invert_y { 1.0 - fy } else { fy };
+            let px = pl + fx * (pr - pl);
+            let py = pb - fy * (pb - pt);
             d.push_str(&format!("{}{px:.2},{py:.2} ", if k == 0 { "M" } else { "L" }));
         }
         svg.push_str(&format!(
-            "<path d=\"{d}\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"2.2\"/>\n"
+            "<path d=\"{d}\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"2.4\"/>\n"
         ));
         let ly = pt + 18.0 + (idx as f64) * 20.0;
+        let _ = (lbl, ly);
+    }
+    svg.push_str("</g>\n");
+    for (idx, (lbl, hex, _, _)) in series.iter().enumerate() {
+        let ly = pt + 18.0 + (idx as f64) * 20.0;
         svg.push_str(&format!(
-            "<line x1=\"{}\" y1=\"{ly}\" x2=\"{}\" y2=\"{ly}\" stroke=\"{hex}\" stroke-width=\"2.5\"/>\n<text x=\"{}\" y=\"{ly}\" dominant-baseline=\"middle\" font-family=\"Arial\" font-size=\"12\" fill=\"#0f172a\">{}</text>\n",
-            pr - 150.0,
-            pr - 125.0,
-            pr - 118.0,
+            "<line x1=\"{}\" y1=\"{ly}\" x2=\"{}\" y2=\"{ly}\" stroke=\"{hex}\" stroke-width=\"2.8\"/>\n<text x=\"{}\" y=\"{ly}\" dominant-baseline=\"middle\" font-family=\"Arial, Helvetica, sans-serif\" font-size=\"12\" font-weight=\"{fw}\" fill=\"{ink}\">{}</text>\n",
+            pr - 156.0,
+            pr - 130.0,
+            pr - 122.0,
             escape_xml(lbl)
         ));
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// Export multi-series line figure as publication-grade clean vector SVG (ACS bold white default).
+pub fn export_line_plot_svg(
+    title: &str,
+    x_label: &str,
+    y_label: &str,
+    series: &[(&str, &str, &[f64], &[f64])], // (label, hex color, xs, ys)
+) -> String {
+    export_line_plot_svg_themed(title, x_label, y_label, series, PlotSvgOptions::default())
 }
 
 /// Export multi-series histogram as vector SVG.
@@ -926,5 +1055,24 @@ mod tests {
         let hsvg = export_histogram_svg("Tilt", "deg", "%", &[15.0, 45.0, 75.0], &[("DON", "#2563eb", &[40.0, 30.0, 30.0])]);
         assert!(hsvg.contains("<rect x="));
         assert!(hsvg.ends_with("</svg>\n"));
+
+        // Verify decoupled publication themes, negative Y preservation, and paired axis inversion
+        let neg_ys = [-2.0, 0.5, 3.0];
+        let trans_svg = export_line_plot_svg_themed(
+            "ECD",
+            "Wavenumber (cm^-1)",
+            "sign(λ₂)ρ",
+            &[("S1", OKABE_ITO_HEX[0], &xs, &neg_ys)],
+            PlotSvgOptions {
+                theme: PlotExportTheme::TransparentInk,
+                invert_x: true,
+                invert_y: true,
+                allow_negative_y: true,
+            },
+        );
+        assert!(!trans_svg.contains("fill=\"#ffffff\""));
+        assert!(trans_svg.contains("sign(λ₂)ρ"));
+        assert!(trans_svg.contains("clip-path=\"url(#plotClip)\""));
+        assert!(trans_svg.contains("-2"));
     }
 }

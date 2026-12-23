@@ -1,14 +1,15 @@
-# MolNova
+# molnova (npm launcher)
 
-**MolNova v4.2** is a pure native Rust (`wgpu 30` + `egui 0.37` + `winit 0.30`) Windows desktop molecular and volumetric visualizer designed for 10M/100M-atom streaming, trajectories (`XTC`/`TRR`/`DCD`/`LAMMPS`/`XDATCAR`), volumetric grids (`CUBE`/`DX`/`CCP4`/`PHI`/`XSF`), and organic semiconductor (OSC) morphology analysis.
+**MolNova v4.3** is a pure native Rust (`wgpu 30` + `egui 0.37` + `winit 0.30`) desktop molecular, trajectory, and volumetric visualizer for Windows, Linux, and macOS.
 
-## Quick Start (npx / npm)
+## Usage
 
 ```bash
 npx molnova
-# or install globally:
-npm install -g molnova
-molnova
+npx molnova --version
+npx molnova --self-test
 ```
 
-On first launch on Windows x64, `molnova` automatically downloads the official `v4.2.1` portable binary from [GitHub Releases](https://github.com/yangdw2024/MolNova/releases/tag/v4.2.1), verifies its SHA-256 checksum, caches it under `%LOCALAPPDATA%\MolNova\v4.2.1`, and launches `molnova.exe` with all CLI arguments forwarded.
+On first launch, `molnova` downloads the matching prebuilt binary (`windows-x86_64`, `linux-x86_64`, `macos-arm64`, or `macos-x86_64`) from [GitHub Releases](https://github.com/yangdw2024/MolNova/releases), strictly verifies its SHA-256 against `SHA256SUMS.txt`, and caches it locally.
+
+> **macOS note**: Unsigned builds may require `xattr -d com.apple.quarantine <path-to-molnova>` once.

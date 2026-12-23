@@ -277,7 +277,12 @@ impl<R: Read + Seek> XtcReader<R> {
                 .read_exact(&mut header_buf)
                 .map_err(|_| TrajectoryError::UnexpectedEof)?;
 
-            let magic = i32::from_be_bytes(header_buf[0..4].try_into().unwrap());
+            let magic = i32::from_be_bytes([
+                header_buf[0],
+                header_buf[1],
+                header_buf[2],
+                header_buf[3],
+            ]);
             if magic != XTC_MAGIC {
                 if entries.is_empty() {
                     return Err(TrajectoryError::InvalidMagic(magic));
@@ -288,15 +293,30 @@ impl<R: Read + Seek> XtcReader<R> {
                 }
             }
 
-            let natoms_i32 = i32::from_be_bytes(header_buf[4..8].try_into().unwrap());
+            let natoms_i32 = i32::from_be_bytes([
+                header_buf[4],
+                header_buf[5],
+                header_buf[6],
+                header_buf[7],
+            ]);
             if natoms_i32 < 0 {
                 return Err(TrajectoryError::MalformedData(format!(
                     "negative natoms {natoms_i32} at frame {frame_idx}"
                 )));
             }
             let natoms = natoms_i32 as usize;
-            let step = i32::from_be_bytes(header_buf[8..12].try_into().unwrap());
-            let time_ps = f32::from_be_bytes(header_buf[12..16].try_into().unwrap()) as f64;
+            let step = i32::from_be_bytes([
+                header_buf[8],
+                header_buf[9],
+                header_buf[10],
+                header_buf[11],
+            ]);
+            let time_ps = f32::from_be_bytes([
+                header_buf[12],
+                header_buf[13],
+                header_buf[14],
+                header_buf[15],
+            ]) as f64;
 
             if let Some(exp) = expected_natoms {
                 if natoms != exp {
@@ -393,7 +413,12 @@ impl<R: Read + Seek> XtcReader<R> {
                 reader
                     .read_exact(&mut meta_buf)
                     .map_err(|_| TrajectoryError::UnexpectedEof)?;
-                let sizebytes_i32 = i32::from_be_bytes(meta_buf[32..36].try_into().unwrap());
+                let sizebytes_i32 = i32::from_be_bytes([
+                    meta_buf[32],
+                    meta_buf[33],
+                    meta_buf[34],
+                    meta_buf[35],
+                ]);
                 if sizebytes_i32 < 0 || (sizebytes_i32 as usize) > MAX_SAFE_XTC_FRAME_BYTES {
                     return Err(TrajectoryError::MalformedData(format!(
                         "invalid compressed sizebytes {sizebytes_i32} at frame {frame_idx}"
@@ -452,15 +477,30 @@ impl<R: Read + Seek> XtcReader<R> {
         self.reader
             .read_exact(&mut header_buf)
             .map_err(|_| TrajectoryError::UnexpectedEof)?;
-        let natoms_i32 = i32::from_be_bytes(header_buf[4..8].try_into().unwrap());
+        let natoms_i32 = i32::from_be_bytes([
+            header_buf[4],
+            header_buf[5],
+            header_buf[6],
+            header_buf[7],
+        ]);
         if natoms_i32 < 0 {
             return Err(TrajectoryError::MalformedData(format!(
                 "negative natoms {natoms_i32}"
             )));
         }
         let natoms = natoms_i32 as usize;
-        let step = i32::from_be_bytes(header_buf[8..12].try_into().unwrap());
-        let time_ps = f32::from_be_bytes(header_buf[12..16].try_into().unwrap()) as f64;
+        let step = i32::from_be_bytes([
+            header_buf[8],
+            header_buf[9],
+            header_buf[10],
+            header_buf[11],
+        ]);
+        let time_ps = f32::from_be_bytes([
+            header_buf[12],
+            header_buf[13],
+            header_buf[14],
+            header_buf[15],
+        ]) as f64;
 
         // 读 9 个 float 的晶胞盒（nm 转 Å）
         let mut box_buf = [0u8; 36];
@@ -468,8 +508,10 @@ impl<R: Read + Seek> XtcReader<R> {
             .read_exact(&mut box_buf)
             .map_err(|_| TrajectoryError::UnexpectedEof)?;
         let mut box_nm = [0.0f64; 9];
-        for i in 0..9 {
-            box_nm[i] = f32::from_be_bytes(box_buf[i * 4..(i + 1) * 4].try_into().unwrap()) as f64;
+        for (i, slot) in box_nm.iter_mut().enumerate() {
+            let b = i * 4;
+            *slot = f32::from_be_bytes([box_buf[b], box_buf[b + 1], box_buf[b + 2], box_buf[b + 3]])
+                as f64;
         }
         // XTC box 是 3x3 行优先 [v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z]，
         // 转换为 GRO 约定顺序 [v1x, v2y, v3z, v1y, v1z, v2x, v2z, v3x, v3y]
@@ -507,12 +549,25 @@ impl<R: Read + Seek> XtcReader<R> {
                 .read_exact(&mut coord_buf)
                 .map_err(|_| TrajectoryError::UnexpectedEof)?;
             for i in 0..natoms {
-                let x =
-                    f32::from_be_bytes(coord_buf[i * 12..i * 12 + 4].try_into().unwrap()) * 10.0;
-                let y = f32::from_be_bytes(coord_buf[i * 12 + 4..i * 12 + 8].try_into().unwrap())
-                    * 10.0;
-                let z = f32::from_be_bytes(coord_buf[i * 12 + 8..i * 12 + 12].try_into().unwrap())
-                    * 10.0;
+                let b = i * 12;
+                let x = f32::from_be_bytes([
+                    coord_buf[b],
+                    coord_buf[b + 1],
+                    coord_buf[b + 2],
+                    coord_buf[b + 3],
+                ]) * 10.0;
+                let y = f32::from_be_bytes([
+                    coord_buf[b + 4],
+                    coord_buf[b + 5],
+                    coord_buf[b + 6],
+                    coord_buf[b + 7],
+                ]) * 10.0;
+                let z = f32::from_be_bytes([
+                    coord_buf[b + 8],
+                    coord_buf[b + 9],
+                    coord_buf[b + 10],
+                    coord_buf[b + 11],
+                ]) * 10.0;
                 if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                     return Err(TrajectoryError::MalformedData(format!(
                         "non-finite uncompressed coordinate at atom {i}"
@@ -526,7 +581,12 @@ impl<R: Read + Seek> XtcReader<R> {
                 .read_exact(&mut meta_buf)
                 .map_err(|_| TrajectoryError::UnexpectedEof)?;
 
-            let precision = f32::from_be_bytes(meta_buf[0..4].try_into().unwrap());
+            let precision = f32::from_be_bytes([
+                meta_buf[0],
+                meta_buf[1],
+                meta_buf[2],
+                meta_buf[3],
+            ]);
             if precision <= 0.0 || !precision.is_finite() {
                 return Err(TrajectoryError::MalformedData(format!(
                     "invalid precision {precision}"
@@ -535,17 +595,19 @@ impl<R: Read + Seek> XtcReader<R> {
             let inv_precision = 1.0f64 / (precision as f64);
 
             let minint = [
-                i32::from_be_bytes(meta_buf[4..8].try_into().unwrap()),
-                i32::from_be_bytes(meta_buf[8..12].try_into().unwrap()),
-                i32::from_be_bytes(meta_buf[12..16].try_into().unwrap()),
+                i32::from_be_bytes([meta_buf[4], meta_buf[5], meta_buf[6], meta_buf[7]]),
+                i32::from_be_bytes([meta_buf[8], meta_buf[9], meta_buf[10], meta_buf[11]]),
+                i32::from_be_bytes([meta_buf[12], meta_buf[13], meta_buf[14], meta_buf[15]]),
             ];
             let maxint = [
-                i32::from_be_bytes(meta_buf[16..20].try_into().unwrap()),
-                i32::from_be_bytes(meta_buf[20..24].try_into().unwrap()),
-                i32::from_be_bytes(meta_buf[24..28].try_into().unwrap()),
+                i32::from_be_bytes([meta_buf[16], meta_buf[17], meta_buf[18], meta_buf[19]]),
+                i32::from_be_bytes([meta_buf[20], meta_buf[21], meta_buf[22], meta_buf[23]]),
+                i32::from_be_bytes([meta_buf[24], meta_buf[25], meta_buf[26], meta_buf[27]]),
             ];
-            let smallidx_i32 = i32::from_be_bytes(meta_buf[28..32].try_into().unwrap());
-            let sizebytes_i32 = i32::from_be_bytes(meta_buf[32..36].try_into().unwrap());
+            let smallidx_i32 =
+                i32::from_be_bytes([meta_buf[28], meta_buf[29], meta_buf[30], meta_buf[31]]);
+            let sizebytes_i32 =
+                i32::from_be_bytes([meta_buf[32], meta_buf[33], meta_buf[34], meta_buf[35]]);
 
             if smallidx_i32 < 0 || (smallidx_i32 as usize) >= LASTIDX {
                 return Err(TrajectoryError::MalformedData(format!(

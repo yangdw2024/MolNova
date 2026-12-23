@@ -1,6 +1,6 @@
 //! About — 产品名称、版本、关于窗口、第三方许可清单与离线崩溃日志路径（P8-04 契约）
 //!
-//! - 产品名称：`MolNova v4.2`，语义化版本 `4.2.1`
+//! - 产品名称：`MolNova v4.3`，语义化版本 `4.3.0`
 //! - 严格离线启动（零网络请求、默认不联网传输崩溃日志）
 //! - 诚实披露未签名状态（绝不伪造代码签名）
 //! - 第三方依赖与发行资产许可审计，严禁混入旧 Qt/Python 资源许可或未经许可字体
@@ -10,8 +10,8 @@ use molnova_render::context::DeviceReport;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const PRODUCT_NAME: &str = "MolNova v4.2";
-pub const PRODUCT_SEMVER: &str = "4.2.1";
+pub const PRODUCT_NAME: &str = "MolNova v4.3";
+pub const PRODUCT_SEMVER: &str = "4.3.0";
 pub const PRODUCT_LICENSE: &str = "MIT";
 pub const IS_CODE_SIGNED: bool = false;
 pub const NETWORK_TELEMETRY_DEFAULT: bool = false;
@@ -287,8 +287,8 @@ mod tests {
         let info = AboutInfo::collect(Some(&ctx.report));
         assert!(t0.elapsed().as_secs_f64() < 5.0);
         info.validate().expect("default AboutInfo must validate");
-        assert_eq!(info.product_name, "MolNova v4.2");
-        assert_eq!(info.semver, "4.2.1");
+        assert_eq!(info.product_name, "MolNova v4.3");
+        assert_eq!(info.semver, "4.3.0");
         assert!(!info.is_signed);
         assert!(!info.network_telemetry_enabled);
         assert!(info.gpu_device_summary.contains(&ctx.report.adapter_name));
@@ -302,9 +302,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             brand_manifest["product_name"].as_str(),
-            Some("MolNova v4.2")
+            Some("MolNova v4.3")
         );
-        assert_eq!(brand_manifest["semver"].as_str(), Some("4.2.1"));
+        assert_eq!(brand_manifest["semver"].as_str(), Some("4.3.0"));
         assert_eq!(
             brand_manifest["legacy_qt_python_assets"].as_bool(),
             Some(false)

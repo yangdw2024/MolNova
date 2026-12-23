@@ -57,7 +57,7 @@ impl UnitCell {
             return None;
         }
         let v3 = [cx, cy, cz_sq.sqrt()];
-        Some(Self {
+        let cell = Self {
             a,
             b,
             c,
@@ -65,7 +65,11 @@ impl UnitCell {
             beta,
             gamma,
             matrix_angstrom: [v1, v2, v3],
-        })
+        };
+        if !cell.is_non_singular() {
+            return None;
+        }
+        Some(cell)
     }
     /// 从 GRO 盒参数构造晶胞（from_gro_box 契约函数）
     pub fn from_gro_box(values_nm: &[f64]) -> Option<Self> {
@@ -124,7 +128,7 @@ impl UnitCell {
             .clamp(-1.0, 1.0)
             .acos()
             .to_degrees();
-        Some(Self {
+        let cell = Self {
             a,
             b,
             c,
@@ -132,7 +136,25 @@ impl UnitCell {
             beta,
             gamma,
             matrix_angstrom: m,
-        })
+        };
+        if !cell.is_non_singular() {
+            return None;
+        }
+        Some(cell)
+    }
+
+    /// 3×3 晶胞矩阵行列式（单位 Å³；有向体积）
+    pub fn determinant(&self) -> f64 {
+        let m = self.matrix_angstrom;
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[1][0] * (m[0][1] * m[2][2] - m[0][2] * m[2][1])
+            + m[2][0] * (m[0][1] * m[1][2] - m[0][2] * m[1][1])
+    }
+
+    /// 奇异性护栏：`|det(lattice)| > 1e-8` 且有限，避免零体积/共面晶胞导致除零与 NaN
+    pub fn is_non_singular(&self) -> bool {
+        let det = self.determinant();
+        det.is_finite() && det.abs() > 1e-8
     }
 }
 

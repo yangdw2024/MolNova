@@ -37,8 +37,8 @@ pub fn parse_mrc_detailed(bytes: &[u8]) -> Result<MrcData, CompatError> {
     }
 
     // 1. 端序探测：优先 machine stamp (bytes 212..216)，回退校验 mode 字段
-    let raw_mode_le = i32::from_le_bytes(bytes[12..16].try_into().unwrap());
-    let raw_mode_be = i32::from_be_bytes(bytes[12..16].try_into().unwrap());
+    let raw_mode_le = i32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    let raw_mode_be = i32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
     let is_little_endian = if bytes[212] == 0x44 && (bytes[213] == 0x44 || bytes[213] == 0x41) {
         true
     } else if bytes[212] == 0x11 && bytes[213] == 0x11 {
@@ -52,7 +52,12 @@ pub fn parse_mrc_detailed(bytes: &[u8]) -> Result<MrcData, CompatError> {
     };
 
     let read_i32 = |offset: usize| -> i32 {
-        let b: [u8; 4] = bytes[offset..offset + 4].try_into().unwrap();
+        let b = [
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ];
         if is_little_endian {
             i32::from_le_bytes(b)
         } else {
@@ -60,7 +65,12 @@ pub fn parse_mrc_detailed(bytes: &[u8]) -> Result<MrcData, CompatError> {
         }
     };
     let read_f32 = |offset: usize| -> f32 {
-        let b: [u8; 4] = bytes[offset..offset + 4].try_into().unwrap();
+        let b = [
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ];
         if is_little_endian {
             f32::from_le_bytes(b)
         } else {

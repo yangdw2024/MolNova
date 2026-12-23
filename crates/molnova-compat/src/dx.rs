@@ -134,7 +134,9 @@ pub fn parse_dx(content: &str) -> Result<VolumeGrid, CompatError> {
             && tokens.contains(&"items")
             && tokens.contains(&"follows")
         {
-            let items_idx = tokens.iter().position(|&s| s == "items").unwrap();
+            let Some(items_idx) = tokens.iter().position(|&s| s == "items") else {
+                continue;
+            };
             if items_idx + 1 < tokens.len() {
                 expected_items =
                     tokens[items_idx + 1]
@@ -175,7 +177,9 @@ pub fn parse_dx(content: &str) -> Result<VolumeGrid, CompatError> {
             data.reserve(expected_items);
             reading_data = true;
 
-            let follows_idx = tokens.iter().position(|&s| s == "follows").unwrap();
+            let Some(follows_idx) = tokens.iter().position(|&s| s == "follows") else {
+                continue;
+            };
             for &tok in &tokens[follows_idx + 1..] {
                 let val = tok.parse::<f32>().map_err(|e| CompatError::InvalidFormat {
                     format: "OpenDX",
@@ -346,7 +350,9 @@ pub fn parse_dx_streaming_to_disk(
             && tokens.contains(&"items")
             && tokens.contains(&"follows")
         {
-            let items_idx = tokens.iter().position(|&s| s == "items").unwrap();
+            let Some(items_idx) = tokens.iter().position(|&s| s == "items") else {
+                continue;
+            };
             expected_items =
                 tokens[items_idx + 1]
                     .parse()
@@ -371,7 +377,9 @@ pub fn parse_dx_streaming_to_disk(
                 });
             }
             reading_data = true;
-            let follows_idx = tokens.iter().position(|&s| s == "follows").unwrap();
+            let Some(follows_idx) = tokens.iter().position(|&s| s == "follows") else {
+                continue;
+            };
             for &tok in &tokens[follows_idx + 1..] {
                 if stream.written < expected_items {
                     stream.push_scalar(tok, line_no)?;
@@ -495,63 +503,57 @@ impl<W: Write> DxDiskStream<W> {
 /// Export VolumeGrid to OpenDX format string
 pub fn write_dx(grid: &VolumeGrid) -> String {
     let mut out = Vec::new();
-    writeln!(out, "# OpenDX grid exported by MolNova").unwrap();
-    writeln!(out, "# Name: {}", grid.name).unwrap();
-    writeln!(
+    let _ = writeln!(out, "# OpenDX grid exported by MolNova");
+    let _ = writeln!(out, "# Name: {}", grid.name);
+    let _ = writeln!(
         out,
         "object 1 class gridpositions counts {} {} {}",
         grid.dims[0], grid.dims[1], grid.dims[2]
-    )
-    .unwrap();
-    writeln!(
+    );
+    let _ = writeln!(
         out,
         "origin {:12.6E} {:12.6E} {:12.6E}",
         grid.origin[0], grid.origin[1], grid.origin[2]
-    )
-    .unwrap();
+    );
     for axis in &grid.axis_vectors {
-        writeln!(
+        let _ = writeln!(
             out,
             "delta {:12.6E} {:12.6E} {:12.6E}",
             axis[0], axis[1], axis[2]
-        )
-        .unwrap();
+        );
     }
-    writeln!(
+    let _ = writeln!(
         out,
         "object 2 class gridconnections counts {} {} {}",
         grid.dims[0], grid.dims[1], grid.dims[2]
-    )
-    .unwrap();
-    writeln!(
+    );
+    let _ = writeln!(
         out,
         "object 3 class array type float rank 0 items {} data follows",
         grid.data.len()
-    )
-    .unwrap();
+    );
 
     let mut col = 0;
     for &v in &grid.data {
-        write!(out, " {v:12.5E}").unwrap();
+        let _ = write!(out, " {v:12.5E}");
         col += 1;
         if col == 3 {
-            writeln!(out).unwrap();
+            let _ = writeln!(out);
             col = 0;
         }
     }
     if col != 0 {
-        writeln!(out).unwrap();
+        let _ = writeln!(out);
     }
 
-    writeln!(out, "attribute \"dep\" string \"positions\"").unwrap();
-    writeln!(
+    let _ = writeln!(out, "attribute \"dep\" string \"positions\"");
+    let _ = writeln!(
         out,
         "object \"regular positions regular connections\" class field"
-    )
-    .unwrap();
-    writeln!(out, "component \"positions\" value 1").unwrap();
-    writeln!(out, "component \"connections\" value 2").unwrap();
-    writeln!(out, "component \"data\" value 3").unwrap();
+    );
+    let _ = writeln!(out, "component \"positions\" value 1");
+    let _ = writeln!(out, "component \"connections\" value 2");
+    let _ = writeln!(out, "component \"data\" value 3");
 
     String::from_utf8(out).unwrap_or_default()
 }

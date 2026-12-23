@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod events;
 pub mod export;
 pub mod explorer;
+pub mod explorer_hud;
 pub mod export_studio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gamepad;
@@ -118,6 +119,7 @@ pub struct MolNovaWindowApp {
     pub toy_sandbox: molnova_science::imd::ToyRelaxationSandbox,
     pub last_imd_frame_seq: u64,
     pub last_applied_preset_mode: u32,
+    pub last_synced_generation: u64,
 }
 
 impl Default for MolNovaWindowApp {
@@ -155,13 +157,18 @@ impl Default for MolNovaWindowApp {
             toy_sandbox: molnova_science::imd::ToyRelaxationSandbox::default(),
             last_imd_frame_seq: 0,
             last_applied_preset_mode: 0,
+            last_synced_generation: 0,
         }
     }
 }
 
 impl MolNovaWindowApp {
     pub fn new() -> Self {
-        Self::default()
+        let mut s = Self::default();
+        if let Ok(prefs) = crate::preferences::Preferences::load(&crate::preferences::Preferences::default_path()) {
+            prefs.apply_to_app(&mut s.app);
+        }
+        s
     }
 
     /// 处理窗口事件（P0-07 契约方法）
@@ -527,7 +534,10 @@ impl ApplicationHandler for MolNovaWindowApp {
 
         match event {
             WindowEvent::CloseRequested => {
-                tracing::info!("Close requested, exiting...");
+                tracing::info!("Close requested, saving preferences & exiting...");
+                let mut prefs = crate::preferences::Preferences::default();
+                prefs.capture_from_app(&self.app);
+                let _ = prefs.save(&crate::preferences::Preferences::default_path());
                 event_loop.exit();
             }
             WindowEvent::DroppedFile(path) => {
@@ -558,6 +568,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                                     self.app.active_scene = Some(Arc::new(mol));
                                     self.app.load_status = LoadStatus::Ready;
                                     self.app.load_generation = self.app.load_generation.wrapping_add(1);
+                                    self.app.reset_per_molecule_state(true);
                                     if let Some((mn, mx)) = bbox {
                                         self.app.camera.fit_bounds(
                                             [mn[0] as f32, mn[1] as f32, mn[2] as f32],
@@ -812,6 +823,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                                     self.app.active_scene = Some(Arc::new(mol));
                                     self.app.load_status = LoadStatus::Ready;
                                     self.app.load_generation = self.app.load_generation.wrapping_add(1);
+                                    self.app.reset_per_molecule_state(true);
                                     if let Some((mn, mx)) = bbox {
                                         self.app.camera.fit_bounds(
                                             [mn[0] as f32, mn[1] as f32, mn[2] as f32],
@@ -892,70 +904,92 @@ impl ApplicationHandler for MolNovaWindowApp {
                         }
                     }
                 }
-                if let Some(task) = self.app.pending_run_multiwfn.take() {
-                    match self.app.qc_studio.execute_multiwfn_task(task) {
-                        Ok((surf_path, col_path)) => {
-                            match crate::qc_studio::load_cube_from_file(&surf_path) {
-                                Ok((surf_cube, mol_opt)) => {
-                                    self.app.qc_studio.surface_grid = Some(surf_cube.grid);
-                                    self.app.qc_studio.surface_cube_path = Some(surf_path);
-                                    if let Some(mol) = mol_opt {
-                                        let bbox = mol.bounding_box();
-                                        self.app.active_scene = Some(Arc::new(mol));
-                                        self.app.load_status = LoadStatus::Ready;
-                                        self.app.load_generation =
-                                            self.app.load_generation.wrapping_add(1);
-                                        if let Some((mn, mx)) = bbox {
-                                            self.app.camera.fit_bounds(
-                                                [mn[0] as f32, mn[1] as f32, mn[2] as f32],
-                                                [mx[0] as f32, mx[1] as f32, mx[2] as f32],
-                                            );
-                                        }
-                                        self.app.pending_upload = true;
+                if let Some(task) = self.app.pending_run_multiwfn.take()
+                    && let Err(e) = self.app.qc_studio.start_multiwfn_job(task)
+                {
+                    self.app.qc_studio.status_msg = Some(e.clone());
+                    self.app.status_toast = Some(e);
+                }
+                if self.app.qc_studio.is_multiwfn_running() {
+                    if let Some(res) = self.app.qc_studio.poll_multiwfn_job() {
+                        match res {
+                            Ok(out) => {
+                                self.app.qc_studio.surface_grid = Some(out.surface_cube.grid);
+                                self.app.qc_studio.surface_cube_path =
+                                    Some(PathBuf::from(&out.surface_name));
+                                if let Some(mol) = out.surface_mol {
+                                    let bbox = mol.bounding_box();
+                                    self.app.active_scene = Some(Arc::new(mol));
+                                    self.app.load_status = LoadStatus::Ready;
+                                    self.app.load_generation =
+                                        self.app.load_generation.wrapping_add(1);
+                                    self.app.reset_per_molecule_state(true);
+                                    if let Some((mn, mx)) = bbox {
+                                        self.app.camera.fit_bounds(
+                                            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                                            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                                        );
                                     }
-                                    if let Some(cp) = col_path {
-                                        if let Ok((col_cube, _)) =
-                                            crate::qc_studio::load_cube_from_file(&cp)
-                                        {
-                                            self.app.qc_studio.color_grid = Some(col_cube.grid);
-                                            self.app.qc_studio.color_cube_path = Some(cp);
-                                        }
-                                    } else {
-                                        self.app.qc_studio.color_grid = None;
-                                        self.app.qc_studio.color_cube_path = None;
-                                    }
-                                    match task {
-                                        crate::qc_studio::MultiwfnPresetTask::HomoOrbital
-                                        | crate::qc_studio::MultiwfnPresetTask::LumoOrbital => {
-                                            self.app.qc_studio.switch_mode(
-                                                crate::qc_studio::QcSurfaceMode::DualLobeOrbital,
-                                            );
-                                        }
-                                        crate::qc_studio::MultiwfnPresetTask::EspSurface => {
-                                            self.app.qc_studio.switch_mode(
-                                                crate::qc_studio::QcSurfaceMode::EspMappedSurface,
-                                            );
-                                        }
-                                        crate::qc_studio::MultiwfnPresetTask::RdgNci => {
-                                            self.app.qc_studio.switch_mode(
-                                                crate::qc_studio::QcSurfaceMode::RdgWeakInteraction,
-                                            );
-                                        }
-                                    }
-                                    self.app.pending_volume_rebuild = true;
-                                    self.app.qc_studio.status_msg =
-                                        Some("Multiwfn 计算完成并已自动加载 3D 等值面！".to_string());
+                                    self.app.pending_upload = true;
                                 }
-                                Err(e) => {
-                                    self.app.qc_studio.status_msg = Some(e);
+                                if let (Some(cn), Some(col_cube)) = (out.color_name, out.color_cube)
+                                {
+                                    self.app.qc_studio.color_grid = Some(col_cube.grid);
+                                    self.app.qc_studio.color_cube_path = Some(PathBuf::from(cn));
+                                } else {
+                                    self.app.qc_studio.color_grid = None;
+                                    self.app.qc_studio.color_cube_path = None;
                                 }
+                                match out.task {
+                                    crate::qc_studio::MultiwfnPresetTask::HomoOrbital
+                                    | crate::qc_studio::MultiwfnPresetTask::LumoOrbital => {
+                                        self.app.qc_studio.switch_mode(
+                                            crate::qc_studio::QcSurfaceMode::DualLobeOrbital,
+                                        );
+                                    }
+                                    crate::qc_studio::MultiwfnPresetTask::EspSurface => {
+                                        self.app.qc_studio.switch_mode(
+                                            crate::qc_studio::QcSurfaceMode::EspMappedSurface,
+                                        );
+                                    }
+                                    crate::qc_studio::MultiwfnPresetTask::RdgNci => {
+                                        self.app.qc_studio.switch_mode(
+                                            crate::qc_studio::QcSurfaceMode::RdgWeakInteraction,
+                                        );
+                                    }
+                                }
+                                self.app.pending_volume_rebuild = true;
+                                let msg = if let Some(warn) = out.version_warning {
+                                    format!("Multiwfn 计算完成并已加载 3D 等值面。提示：{warn}")
+                                } else {
+                                    "Multiwfn 计算完成并已自动加载 3D 等值面！".to_string()
+                                };
+                                self.app.qc_studio.status_msg = Some(msg.clone());
+                                self.app.status_toast = Some(msg);
+                            }
+                            Err(e) => {
+                                self.app.qc_studio.status_msg = Some(e.clone());
+                                self.app.status_toast = Some(e);
                             }
                         }
-                        Err(e) => {
-                            self.app.qc_studio.status_msg = Some(e.clone());
-                            self.app.status_toast = Some(e);
-                        }
+                    } else if let Some(window) = &self.window {
+                        window.request_redraw();
                     }
+                }
+
+                // Invalidate GPU/explorer/IMD/sandbox caches whenever the active molecule generation changes.
+                if self.app.load_generation != self.last_synced_generation {
+                    self.last_synced_generation = self.app.load_generation;
+                    self.explorer_octree_cache = None;
+                    self.explorer_fast_path = None;
+                    self.prev_traj_positions = None;
+                    self.last_osc_mask_is_real = false;
+                    self.last_imd_frame_seq = 0;
+                    self.toy_sandbox = molnova_science::imd::ToyRelaxationSandbox::default();
+                    if self.imd_client.is_active() {
+                        self.imd_client.disconnect();
+                    }
+                    self.app.explorer.imd_connected = false;
                 }
 
                 let Some(window) = &self.window else { return };
@@ -1320,7 +1354,15 @@ impl ApplicationHandler for MolNovaWindowApp {
                     let scale = window.scale_factor();
                     let px = (lx * scale).round().max(0.0) as u32;
                     let py = (ly * scale).round().max(0.0) as u32;
-                    // PR 4 Closeout: Live VMD-IMD v2 TCP client & Local Toy Relaxation Sandbox
+                    renderer.camera = self.app.camera.clone();
+                    if let Some(atom_id) = renderer.pick(ctx, scene, (px, py)) {
+                        self.app.select_atom(atom_id.as_usize());
+                        self.app.show_right_inspector = true;
+                        self.app.pending_upload = true;
+                    }
+                }
+
+                // PR 4 Closeout: Live VMD-IMD v2 TCP client & Local Toy Relaxation Sandbox
                 if self.app.explorer.imd_connect_requested {
                     self.app.explorer.imd_connect_requested = false;
                     let addr = format!("{}:{}", self.app.explorer.imd_host.trim(), self.app.explorer.imd_port);
@@ -1426,14 +1468,6 @@ impl ApplicationHandler for MolNovaWindowApp {
                     fp.stage_positions(&self.toy_sandbox.positions, mol.cell.as_ref(), 4.5);
                     fp.upload_in_place(&ctx.queue, scene_gpu, self.gpu_bonds.as_ref());
                     window.request_redraw();
-                }
-
-                renderer.camera = self.app.camera.clone();
-                    if let Some(atom_id) = renderer.pick(ctx, scene, (px, py)) {
-                        self.app.select_atom(atom_id.as_usize());
-                        self.app.show_right_inspector = true;
-                        self.app.pending_upload = true;
-                    }
                 }
 
                 // 处理统一「导出中心」触发的全格式导出动作（PNG / 无损 300-600 DPI TIFF / 文本结构与脚本）

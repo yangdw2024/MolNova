@@ -715,17 +715,17 @@ pub fn draw_cartoon<'a>(
     mesh: &'a CartoonMesh,
     camera_bind_group: &'a wgpu::BindGroup,
 ) {
-    if mesh.is_empty() || mesh.vertex_buffer.is_none() || mesh.index_buffer.is_none() {
+    let (Some(vb), Some(ib)) = (mesh.vertex_buffer.as_ref(), mesh.index_buffer.as_ref()) else {
+        return;
+    };
+    if mesh.is_empty() {
         return;
     }
 
     render_pass.set_pipeline(&pipeline.pipeline);
     render_pass.set_bind_group(0, camera_bind_group, &[]);
-    render_pass.set_vertex_buffer(0, mesh.vertex_buffer.as_ref().unwrap().slice(..));
-    render_pass.set_index_buffer(
-        mesh.index_buffer.as_ref().unwrap().slice(..),
-        wgpu::IndexFormat::Uint32,
-    );
+    render_pass.set_vertex_buffer(0, vb.slice(..));
+    render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
     render_pass.draw_indexed(0..mesh.index_count, 0, 0..1);
 }
 

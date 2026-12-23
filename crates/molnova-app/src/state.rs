@@ -835,11 +835,61 @@ impl AppState {
         self.pending_upload = true;
     }
 
+    /// 切换或关闭分子时统一清零一切单分子衍生状态，防止跨分子残影（保留全局主题/字体/Multiwfn路径偏好）
+    pub fn reset_per_molecule_state(&mut self, keep_qc_volume: bool) {
+        self.selected_atom = None;
+        self.selection.clear();
+        self.selection_panel.hidden_atoms.clear();
+        self.soft_deleted_atoms.clear();
+        self.pending_delete_confirmation = None;
+        self.measurement_panel.pending_atoms.clear();
+        self.measurement_panel.records.clear();
+        self.measurement_panel.last_error = None;
+        self.trajectory = None;
+        self.cached_bbox = None;
+        // Clear per-molecule analysis workbench reports
+        self.analysis.trajectory_path = None;
+        self.analysis.rmsd_report = None;
+        self.analysis.rmsf_report = None;
+        self.analysis.md_error = None;
+        self.analysis.dimer_results.clear();
+        self.analysis.active_dimer_index = None;
+        self.analysis.dimer_status = None;
+        self.analysis.rdf_report = None;
+        self.analysis.rdf_error = None;
+        // Clear per-molecule Analysis Studio overlays & results
+        self.analysis_studio.osc_report = None;
+        self.analysis_studio.active_osc_dimer_idx = None;
+        self.analysis_studio.osc_error = None;
+        self.analysis_studio.rg_report = None;
+        self.analysis_studio.msd_report = None;
+        self.analysis_studio.geom_report = None;
+        self.analysis_studio.noncovalent_report = None;
+        self.analysis_studio.density_report = None;
+        self.analysis_studio.rdf_cn_report = None;
+        self.analysis_studio.esp_stats = None;
+        self.analysis_studio.rdg_scatter.clear();
+        self.analysis_studio.rdg_brush = None;
+        self.analysis_studio.rdg_drag_anchor = None;
+        self.analysis_studio.slice_2d = None;
+        self.analysis_studio.qc_analysis_error = None;
+        // Clear explorer transient state
+        self.explorer.micro_env = None;
+        self.explorer.sonar_active = false;
+        self.explorer.toy_sandbox_enabled = false;
+        self.explorer.pbc_ghost_count = 0;
+        if !keep_qc_volume {
+            self.qc_studio.reset_per_molecule_grids();
+            self.pending_volume_rebuild = true;
+        }
+    }
+
     /// 加载内置咖啡因 3D 示例分子（一键体验球棍/范德华/拾取/测量）
     pub fn load_sample_caffeine(&mut self) {
         if let Some(job) = self.active_job.take() {
             job.cancel();
         }
+        self.load_generation = self.load_generation.wrapping_add(1);
         let mol = crate::native_dialog::build_sample_caffeine();
         if let Some((min_b, max_b)) = mol.bounding_box() {
             self.camera.fit_bounds(
@@ -847,14 +897,10 @@ impl AppState {
                 [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32],
             );
         }
+        self.secondary_structure = Some(molnova_science::secondary_structure::assign_secondary_structure(&mol));
         self.active_scene = Some(Arc::new(mol));
         self.load_status = LoadStatus::Ready;
-        self.selected_atom = None;
-        self.selection.clear();
-        self.selection_panel.hidden_atoms.clear();
-        self.soft_deleted_atoms.clear();
-        self.measurement_panel.pending_atoms.clear();
-        self.measurement_panel.records.clear();
+        self.reset_per_molecule_state(false);
         self.error_dialog = None;
         self.status_toast = Some(if self.i18n.locale == Locale::ZhCn {
             "已加载内置示例分子：咖啡因 (C8H10N4O2, 24 原子, 25 化学键)".to_string()
@@ -963,15 +1009,7 @@ impl AppState {
         }
         self.load_generation = self.load_generation.wrapping_add(1);
         self.active_scene = None;
-        self.selected_atom = None;
-        self.selection.clear();
-        self.selection_panel.hidden_atoms.clear();
-        self.soft_deleted_atoms.clear();
-        self.pending_delete_confirmation = None;
-        self.measurement_panel.pending_atoms.clear();
-        self.measurement_panel.records.clear();
-        self.measurement_panel.last_error = None;
-        self.trajectory = None;
+        self.reset_per_molecule_state(false);
         self.secondary_structure = None;
         self.error_dialog = None;
         self.status_toast = None;
@@ -1550,11 +1588,8 @@ impl AppState {
                     let ss = molnova_science::secondary_structure::assign_secondary_structure(&mol);
                     self.secondary_structure = Some(ss);
                     self.active_scene = Some(Arc::new(mol));
-                    // 切换新分子时清除旧分子的选择与进行中的测量采样点
-                    self.selected_atom = None;
-                    self.selection.clear();
-                    self.measurement_panel.pending_atoms.clear();
-                    self.measurement_panel.last_error = None;
+                    // 切换新分子时彻底清零上一分子的所有衍生状态与叠加层
+                    self.reset_per_molecule_state(false);
                     self.load_status = LoadStatus::Ready;
                     self.pending_upload = true;
                     self.error_dialog = None;
@@ -1770,7 +1805,9 @@ impl AppState {
         let path = path.as_ref();
         let mol = molnova_io::load::load_file(path)?;
         let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.active_scene = Some(Arc::new(mol));
+        self.reset_per_molecule_state(false);
         self.load_status = LoadStatus::Ready;
         self.pending_upload = true;
         let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];
@@ -1784,7 +1821,9 @@ impl AppState {
         let path = path.as_ref();
         let mol = molnova_io::load::load_file(path)?;
         let (min_b, max_b) = mol.bounding_box().unwrap_or(([0.0; 3], [0.0; 3]));
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.active_scene = Some(Arc::new(mol));
+        self.reset_per_molecule_state(false);
         self.load_status = LoadStatus::Ready;
         self.pending_upload = true;
         let min_f32 = [min_b[0] as f32, min_b[1] as f32, min_b[2] as f32];

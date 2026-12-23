@@ -155,7 +155,7 @@ impl OscLabelMapping {
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, OscError> {
-        let text = std::fs::read_to_string(path)
+        let text = molnova_io::guard::read_text_file_bounded(path, 16 * 1024 * 1024)
             .map_err(|e| OscError::PersistenceError(format!("read '{}': {e}", path.display())))?;
         Self::from_json(&text)
     }

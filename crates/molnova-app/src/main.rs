@@ -36,7 +36,7 @@ struct IpcRequest {
 
 fn print_help() {
     println!(
-        "molnova - MolNova v4.2 Native GPU Molecular Visualizer & Headless CLI\n\n\
+        "molnova - MolNova v{} Native GPU Molecular Visualizer & Headless CLI\n\n\
          USAGE:\n\
            molnova [OPTIONS]\n\n\
          OPTIONS:\n\
@@ -52,13 +52,15 @@ fn print_help() {
            --scene-json <PATH|->      Output scene metadata, trajectory & cube JSON\n\
            --width <U32>              Viewport render width (default: 1024)\n\
            --height <U32>             Viewport render height (default: 768)\n\
-           -h, --help                 Display this help message\n"
+           -h, --help                 Display this help message\n",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
 fn main() -> ExitCode {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
+        .with_ansi(!cfg!(windows))
         .try_init();
 
     match dispatch() {
@@ -466,7 +468,7 @@ fn dispatch() -> Result<()> {
         return Ok(());
     }
 
-    tracing::info!("MolNova v4.2 starting desktop window...");
+    tracing::info!("MolNova v{} starting desktop window...", env!("CARGO_PKG_VERSION"));
     molnova_app::run_with_initial_file(open_path.map(std::path::PathBuf::from))?;
     Ok(())
 }

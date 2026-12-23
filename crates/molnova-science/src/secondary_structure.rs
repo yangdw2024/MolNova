@@ -131,7 +131,10 @@ pub fn parse_pdb_ss_annotations(pdb_text: &str) -> Vec<PdbSecondaryStructureAnno
 pub fn parse_pdb_ss_annotations_from_file(
     path: &Path,
 ) -> std::io::Result<Vec<PdbSecondaryStructureAnnotation>> {
-    let text = std::fs::read_to_string(path)?;
+    let text = molnova_io::guard::read_text_file_bounded(
+        path,
+        molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+    )?;
     Ok(parse_pdb_ss_annotations(&text))
 }
 
@@ -297,8 +300,11 @@ pub fn assign_secondary_structure_with_pdb_text(
 pub fn assign_secondary_structure_from_pdb(
     path: &Path,
 ) -> Result<SecondaryStructureReport, String> {
-    let pdb_text = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read PDB '{}': {}", path.display(), e))?;
+    let pdb_text = molnova_io::guard::read_text_file_bounded(
+        path,
+        molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+    )
+    .map_err(|e| format!("Failed to read PDB '{}': {}", path.display(), e))?;
     let mol = molnova_io::pdb::parse_pdb_model(path, 0)
         .map_err(|e| format!("Failed to parse PDB '{}': {}", path.display(), e))?;
     Ok(assign_secondary_structure_with_pdb_text(&mol, &pdb_text))
@@ -480,22 +486,36 @@ pub fn assign_secondary_structure_with_annotations(
 
                 for local_i in 0..seg_len {
                     let global_i = seg_start + local_i;
-                    let ca_i = residues[global_i].ca_pos.unwrap();
+                    let Some(ca_i) = residues[global_i].ca_pos else {
+                        continue;
+                    };
 
                     // 计算主链 phi / psi 二面角（当相邻残基完整时）
                     let phi = if local_i >= 1 {
-                        let prev_c = residues[global_i - 1].c_pos.unwrap();
-                        let n_i = residues[global_i].n_pos.unwrap();
-                        let c_i = residues[global_i].c_pos.unwrap();
-                        Some(dihedral_deg(prev_c, n_i, ca_i, c_i))
+                        match (
+                            residues[global_i - 1].c_pos,
+                            residues[global_i].n_pos,
+                            residues[global_i].c_pos,
+                        ) {
+                            (Some(prev_c), Some(n_i), Some(c_i)) => {
+                                Some(dihedral_deg(prev_c, n_i, ca_i, c_i))
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     };
                     let psi = if local_i + 1 < seg_len {
-                        let n_i = residues[global_i].n_pos.unwrap();
-                        let c_i = residues[global_i].c_pos.unwrap();
-                        let next_n = residues[global_i + 1].n_pos.unwrap();
-                        Some(dihedral_deg(n_i, ca_i, c_i, next_n))
+                        match (
+                            residues[global_i].n_pos,
+                            residues[global_i].c_pos,
+                            residues[global_i + 1].n_pos,
+                        ) {
+                            (Some(n_i), Some(c_i), Some(next_n)) => {
+                                Some(dihedral_deg(n_i, ca_i, c_i, next_n))
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     };
@@ -517,27 +537,34 @@ pub fn assign_secondary_structure_with_annotations(
 
                     // 1. 螺旋特征评估
                     let has_fwd_d3 = local_i + 3 < seg_len
-                        && (4.7..=5.8)
-                            .contains(&distance(ca_i, residues[global_i + 3].ca_pos.unwrap()));
+                        && residues[global_i + 3]
+                            .ca_pos
+                            .is_some_and(|p| (4.7..=5.8).contains(&distance(ca_i, p)));
                     let has_bwd_d3 = local_i >= 3
-                        && (4.7..=5.8)
-                            .contains(&distance(ca_i, residues[global_i - 3].ca_pos.unwrap()));
+                        && residues[global_i - 3]
+                            .ca_pos
+                            .is_some_and(|p| (4.7..=5.8).contains(&distance(ca_i, p)));
                     let has_fwd_d4 = local_i + 4 < seg_len
-                        && (5.2..=6.8)
-                            .contains(&distance(ca_i, residues[global_i + 4].ca_pos.unwrap()));
+                        && residues[global_i + 4]
+                            .ca_pos
+                            .is_some_and(|p| (5.2..=6.8).contains(&distance(ca_i, p)));
                     let has_bwd_d4 = local_i >= 4
-                        && (5.2..=6.8)
-                            .contains(&distance(ca_i, residues[global_i - 4].ca_pos.unwrap()));
+                        && residues[global_i - 4]
+                            .ca_pos
+                            .is_some_and(|p| (5.2..=6.8).contains(&distance(ca_i, p)));
 
                     let has_helix_dist = (has_fwd_d3 || has_bwd_d3)
                         && (has_fwd_d4 || has_bwd_d4 || local_i < 3 || local_i + 3 >= seg_len);
 
                     let tau = if local_i >= 1 && local_i + 2 < seg_len {
-                        let p1 = residues[global_i - 1].ca_pos.unwrap();
-                        let p2 = ca_i;
-                        let p3 = residues[global_i + 1].ca_pos.unwrap();
-                        let p4 = residues[global_i + 2].ca_pos.unwrap();
-                        Some(dihedral_deg(p1, p2, p3, p4))
+                        match (
+                            residues[global_i - 1].ca_pos,
+                            residues[global_i + 1].ca_pos,
+                            residues[global_i + 2].ca_pos,
+                        ) {
+                            (Some(p1), Some(p3), Some(p4)) => Some(dihedral_deg(p1, ca_i, p3, p4)),
+                            _ => None,
+                        }
                     } else {
                         None
                     };
@@ -564,18 +591,25 @@ pub fn assign_secondary_structure_with_annotations(
                     // 2. Beta 股伸展构象评估
                     if !is_helix_candidate[local_i] {
                         let has_ext_13 = if local_i >= 1 && local_i + 1 < seg_len {
-                            distance(
-                                residues[global_i - 1].ca_pos.unwrap(),
-                                residues[global_i + 1].ca_pos.unwrap(),
-                            ) >= 5.9
+                            match (
+                                residues[global_i - 1].ca_pos,
+                                residues[global_i + 1].ca_pos,
+                            ) {
+                                (Some(p_prev), Some(p_next)) => distance(p_prev, p_next) >= 5.9,
+                                _ => false,
+                            }
                         } else {
                             true
                         };
 
                         let has_ext_2 = (local_i + 2 < seg_len
-                            && distance(ca_i, residues[global_i + 2].ca_pos.unwrap()) >= 6.2)
+                            && residues[global_i + 2]
+                                .ca_pos
+                                .is_some_and(|p| distance(ca_i, p) >= 6.2))
                             || (local_i >= 2
-                                && distance(ca_i, residues[global_i - 2].ca_pos.unwrap()) >= 6.2);
+                                && residues[global_i - 2]
+                                    .ca_pos
+                                    .is_some_and(|p| distance(ca_i, p) >= 6.2));
 
                         let has_sheet_tau = match tau {
                             Some(t) => t > 115.0 || t < -115.0,

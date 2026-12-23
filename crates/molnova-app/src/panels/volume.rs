@@ -240,8 +240,8 @@ impl VolumePanel {
             "png_height": slice.height,
         });
 
-        std::fs::write(&sidecar_path, serde_json::to_string_pretty(&meta).unwrap())
-            .map_err(|e| e.to_string())?;
+        let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
+        std::fs::write(&sidecar_path, meta_json).map_err(|e| e.to_string())?;
 
         Ok(data_sha256)
     }

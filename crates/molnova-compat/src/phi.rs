@@ -41,8 +41,8 @@ pub fn parse_phi(bytes: &[u8]) -> Result<PhiData, CompatError> {
     }
 
     // Record 1 must be 20 bytes in either LE or BE
-    let rec1_le = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-    let rec1_be = u32::from_be_bytes(bytes[0..4].try_into().unwrap());
+    let rec1_le = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let rec1_be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let is_little_endian = if rec1_le == 20 {
         true
     } else if rec1_be == 20 {
@@ -62,7 +62,7 @@ pub fn parse_phi(bytes: &[u8]) -> Result<PhiData, CompatError> {
                 found: "EOF".to_string(),
             });
         }
-        let b: [u8; 4] = bytes[off..off + 4].try_into().unwrap();
+        let b = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
         Ok(if is_little_endian {
             u32::from_le_bytes(b)
         } else {
@@ -77,7 +77,7 @@ pub fn parse_phi(bytes: &[u8]) -> Result<PhiData, CompatError> {
                 found: "EOF".to_string(),
             });
         }
-        let b: [u8; 4] = bytes[off..off + 4].try_into().unwrap();
+        let b = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
         Ok(if is_little_endian {
             f32::from_le_bytes(b)
         } else {
@@ -180,7 +180,12 @@ pub fn parse_phi(bytes: &[u8]) -> Result<PhiData, CompatError> {
     for iz in 0..n {
         for iy in 0..n {
             for ix in 0..n {
-                let b: [u8; 4] = phi_payload[p..p + 4].try_into().unwrap();
+                let b = [
+                    phi_payload[p],
+                    phi_payload[p + 1],
+                    phi_payload[p + 2],
+                    phi_payload[p + 3],
+                ];
                 p += 4;
                 let mut val = if is_little_endian {
                     f32::from_le_bytes(b)

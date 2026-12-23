@@ -111,22 +111,30 @@ impl MnovHeader {
         if magic != MNOV_MAGIC {
             return Err(MnovError::InvalidMagic);
         }
-        let major_version = u16::from_le_bytes(buf[8..10].try_into().unwrap());
+        let major_version = u16::from_le_bytes([buf[8], buf[9]]);
         if major_version != MNOV_MAJOR_VERSION {
             return Err(MnovError::UnsupportedVersion(major_version));
         }
-        let minor_version = u16::from_le_bytes(buf[10..12].try_into().unwrap());
-        let tile_size = u32::from_le_bytes(buf[12..16].try_into().unwrap());
-        let atom_count = u64::from_le_bytes(buf[16..24].try_into().unwrap());
-        let tile_count = u64::from_le_bytes(buf[24..32].try_into().unwrap());
-        let payload_crc32 = u32::from_le_bytes(buf[32..36].try_into().unwrap());
+        let minor_version = u16::from_le_bytes([buf[10], buf[11]]);
+        let tile_size = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+        let atom_count = u64::from_le_bytes([
+            buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23],
+        ]);
+        let tile_count = u64::from_le_bytes([
+            buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
+        ]);
+        let payload_crc32 = u32::from_le_bytes([buf[32], buf[33], buf[34], buf[35]]);
         let endian_tag = buf[36];
         // 兼容早期未置位（0）与显式小端（1）；拒绝任何大端或未知字节序
         if endian_tag != 0 && endian_tag != MNOV_ENDIAN_LITTLE {
             return Err(MnovError::UnsupportedEndian(endian_tag));
         }
-        let hot_offset = u64::from_le_bytes(buf[40..48].try_into().unwrap());
-        let cold_offset = u64::from_le_bytes(buf[48..56].try_into().unwrap());
+        let hot_offset = u64::from_le_bytes([
+            buf[40], buf[41], buf[42], buf[43], buf[44], buf[45], buf[46], buf[47],
+        ]);
+        let cold_offset = u64::from_le_bytes([
+            buf[48], buf[49], buf[50], buf[51], buf[52], buf[53], buf[54], buf[55],
+        ]);
         let mut source_sha256 = [0u8; 64];
         source_sha256.copy_from_slice(&buf[64..128]);
 
@@ -180,14 +188,22 @@ impl TileDirectoryEntry {
             });
         }
         Ok(Self {
-            tile_id: u32::from_le_bytes(b[0..4].try_into().unwrap()),
-            atom_count: u32::from_le_bytes(b[4..8].try_into().unwrap()),
-            first_atom_id: u64::from_le_bytes(b[8..16].try_into().unwrap()),
-            hot_offset: u64::from_le_bytes(b[16..24].try_into().unwrap()),
-            hot_size: u64::from_le_bytes(b[24..32].try_into().unwrap()),
-            cold_offset: u64::from_le_bytes(b[32..40].try_into().unwrap()),
-            cold_size: u32::from_le_bytes(b[40..44].try_into().unwrap()) as u64,
-            crc32: u32::from_le_bytes(b[44..48].try_into().unwrap()),
+            tile_id: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            atom_count: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+            first_atom_id: u64::from_le_bytes([
+                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+            ]),
+            hot_offset: u64::from_le_bytes([
+                b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23],
+            ]),
+            hot_size: u64::from_le_bytes([
+                b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31],
+            ]),
+            cold_offset: u64::from_le_bytes([
+                b[32], b[33], b[34], b[35], b[36], b[37], b[38], b[39],
+            ]),
+            cold_size: u32::from_le_bytes([b[40], b[41], b[42], b[43]]) as u64,
+            crc32: u32::from_le_bytes([b[44], b[45], b[46], b[47]]),
         })
     }
 }
@@ -242,10 +258,10 @@ impl AttributeSidecarDescriptor {
                 actual: b.len(),
             });
         }
-        let kind = SidecarKind::from_u32(u32::from_le_bytes(b[0..4].try_into().unwrap()))?;
-        let crc32 = u32::from_le_bytes(b[4..8].try_into().unwrap());
-        let offset = u64::from_le_bytes(b[8..16].try_into().unwrap());
-        let size = u64::from_le_bytes(b[16..24].try_into().unwrap());
+        let kind = SidecarKind::from_u32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
+        let crc32 = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+        let offset = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+        let size = u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]);
         Ok(Self {
             kind,
             crc32,

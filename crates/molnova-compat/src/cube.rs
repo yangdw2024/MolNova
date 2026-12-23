@@ -525,32 +525,30 @@ pub fn write_cube(data: &CubeData) -> String {
     let natoms = data.atoms.len() as i32;
     let inv_scale = 1.0 / BOHR_TO_ANGSTROM;
 
-    writeln!(out, "{}", data.title).unwrap();
-    writeln!(out, "{}", data.comment).unwrap();
-    writeln!(
+    let _ = writeln!(out, "{}", data.title);
+    let _ = writeln!(out, "{}", data.comment);
+    let _ = writeln!(
         out,
         "{:5} {:12.6} {:12.6} {:12.6}",
         natoms,
         data.grid.origin[0] * inv_scale,
         data.grid.origin[1] * inv_scale,
         data.grid.origin[2] * inv_scale
-    )
-    .unwrap();
+    );
 
     for i in 0..3 {
-        writeln!(
+        let _ = writeln!(
             out,
             "{:5} {:12.6} {:12.6} {:12.6}",
             data.grid.dims[i],
             data.grid.axis_vectors[i][0] * inv_scale,
             data.grid.axis_vectors[i][1] * inv_scale,
             data.grid.axis_vectors[i][2] * inv_scale
-        )
-        .unwrap();
+        );
     }
 
     for atom in &data.atoms {
-        writeln!(
+        let _ = writeln!(
             out,
             "{:5} {:12.6} {:12.6} {:12.6} {:12.6}",
             atom.atomic_number,
@@ -558,21 +556,20 @@ pub fn write_cube(data: &CubeData) -> String {
             atom.position[0] * inv_scale,
             atom.position[1] * inv_scale,
             atom.position[2] * inv_scale
-        )
-        .unwrap();
+        );
     }
 
     let mut col = 0;
     for &v in &data.grid.data {
-        write!(out, " {v:13.5E}").unwrap();
+        let _ = write!(out, " {v:13.5E}");
         col += 1;
         if col == 6 {
-            writeln!(out).unwrap();
+            let _ = writeln!(out);
             col = 0;
         }
     }
     if col != 0 {
-        writeln!(out).unwrap();
+        let _ = writeln!(out);
     }
 
     String::from_utf8(out).unwrap_or_default()
