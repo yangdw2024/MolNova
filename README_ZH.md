@@ -8,6 +8,10 @@
 
 ![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
 
+| 科学分析面板（OSC 形貌 / 渗流 / MD / 量化） | 全 118 号元素周期表 & 专业色彩定制工作室 |
+| :---: | :---: |
+| ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
+
 **MolNova v4.3.1** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux / macOS** 三大桌面平台。
 
 ## 真实体系渲染与性能实测

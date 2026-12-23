@@ -9,6 +9,10 @@
 
 ![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
 
+| OSC Morphology / Percolation Analysis Tab (`1600×960`) | 118-Element Periodic Table & Color Studio (`1600×960`) |
+| :---: | :---: |
+| ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
+
 **MolNova** is a pure native Rust (`wgpu` + `egui` + `winit`) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer with zero Python, Conda, or Electron runtime dependencies.
 
 It serves as the high-performance native rendering and large-trajectory visualization core alongside complementary computational chemistry tools (`MolForge` for AI-assisted structure prep, `CalChem` for QC calculation, `WaveCraft` for Multiwfn wavefunction workflows, and `GROMACS-GUI` for MD execution).
@@ -36,7 +40,7 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 | **PM6:FClFCl OPV Blend (PDB, 33.3 MB)** | **321,554** | **1,913.2 ms** | 3,246.9 ms | **1.70×** | **255.3 MB** | 484.6 MB (**-47.3%**) |
 | **FClFCl MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
 
-### Verified Real GPU Renders (`1280×720`)
+### Verified Real GPU Renders (`1920×1080`)
 
 | PM6:FClFCl OPV Blend (`321,554` atoms) | FClFCl MD Snapshot (`69,110` atoms) | Protein α-Helix / β-Sheet (`128` atoms) |
 | :---: | :---: | :---: |

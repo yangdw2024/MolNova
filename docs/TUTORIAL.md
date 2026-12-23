@@ -6,6 +6,10 @@
 
 ![MolNova v4.3.1 Desktop GUI](assets/gui_main_window.png)
 
+| 科学分析面板（OSC 形貌 / 渗流 / MD / 量化） | 全 118 号元素周期表 & 专业色彩定制工作室 |
+| :---: | :---: |
+| ![MolNova Analysis Tab](assets/gui_analysis_tab.png) | ![MolNova Periodic Table](assets/gui_periodic_table.png) |
+
 ---
 
 ## 目录
