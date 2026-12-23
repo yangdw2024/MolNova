@@ -7,7 +7,7 @@ const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 
-const VERSION = "4.3.0";
+const VERSION = "4.3.1";
 const RELEASE_BASE = `https://github.com/yangdw2024/MolNova/releases/download/v${VERSION}`;
 
 function platformAsset() {

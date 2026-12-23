@@ -1,0 +1,57 @@
+{
+  "minimal.gro": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "gro_minimal"
+  },
+  "minimal.pdb": {
+    "expected_atoms": 2,
+    "expected_bonds": 1,
+    "category": "pdb_minimal"
+  },
+  "gro/box_3.gro": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "gro_orthorhombic_box"
+  },
+  "gro/box_9.gro": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "gro_triclinic_box"
+  },
+  "gro/nanometer.gro": {
+    "expected_atoms": 3,
+    "expected_bonds": 0,
+    "category": "gro_unit_nm_to_angstrom"
+  },
+  "pdb/altloc.pdb": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "pdb_altloc"
+  },
+  "pdb/conect.pdb": {
+    "expected_atoms": 3,
+    "expected_bonds": 2,
+    "category": "pdb_conect"
+  },
+  "pdb/hybrid36.pdb": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "pdb_hybrid36_serial"
+  },
+  "pdb/wrap.pdb": {
+    "expected_atoms": 2,
+    "expected_bonds": 0,
+    "category": "pdb_serial_wrap"
+  },
+  "protein/golden_alpha_helix_beta_sheet.pdb": {
+    "expected_atoms": 128,
+    "expected_bonds": 0,
+    "category": "protein_secondary_structure"
+  },
+  "trajectory/golden_mda_20atoms.gro": {
+    "expected_atoms": 20,
+    "expected_bonds": 0,
+    "category": "mdanalysis_libxdrfile_oracle"
+  }
+}

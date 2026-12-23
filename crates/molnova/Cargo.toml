@@ -13,9 +13,9 @@ keywords = ["molnova", "chemistry", "molecular-viz", "wgpu", "vmd"]
 categories = ["science", "visualization"]
 
 [dependencies]
-molnova-core = { path = "../molnova-core", version = "4.3.0" }
-molnova-io = { path = "../molnova-io", version = "4.3.0" }
-molnova-render = { path = "../molnova-render", version = "4.3.0" }
-molnova-science = { path = "../molnova-science", version = "4.3.0" }
-molnova-compat = { path = "../molnova-compat", version = "4.3.0" }
-molnova-app = { path = "../molnova-app", version = "4.3.0" }
+molnova-core = { path = "../molnova-core", version = "4.3.1" }
+molnova-io = { path = "../molnova-io", version = "4.3.1" }
+molnova-render = { path = "../molnova-render", version = "4.3.1" }
+molnova-science = { path = "../molnova-science", version = "4.3.1" }
+molnova-compat = { path = "../molnova-compat", version = "4.3.1" }
+molnova-app = { path = "../molnova-app", version = "4.3.1" }

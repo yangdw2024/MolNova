@@ -11,7 +11,7 @@ keywords = ["chemistry", "pdb", "gromacs", "parser"]
 categories = ["science", "parsing"]
 
 [dependencies]
-molnova-core = { path = "../molnova-core", version = "4.3.0" }
+molnova-core = { path = "../molnova-core", version = "4.3.1" }
 thiserror.workspace = true
 serde.workspace = true
 rayon.workspace = true

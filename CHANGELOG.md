@@ -2,6 +2,11 @@
 
 All notable changes to **MolNova** are documented in this file.
 
+## [v4.3.1]
+
+- **CLI Fail-Closed Hotfix**: Unified headless `parse_cube_summary` with `molnova_io::guard::read_text_file_bounded` + `molnova_compat::cube::parse_cube`, rejecting non-finite (`NaN` / `Inf`) Gaussian Cube voxels with non-zero exit code instead of silently skipping them.
+- **Verifiable Scientific Validation Suite (`tests/scientific_validation/`)**: Added stdlib-only CI-integrated scientific validation matrix covering golden PDB/GRO/Hybrid-36/protein fixtures, 4-frame XTC trajectory seeking, CJK+spaces paths, 11 negative red-team/security guards, full 11-point SemVer sync check, and optional live GROMACS built-in solvent box cross-checks (`spc216.gro`, `tip4p.gro`, `tip5p.gro`).
+
 ## [v4.3.0]
 
 - **Stability & Safety (P0/P1)**:

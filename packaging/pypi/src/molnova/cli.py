@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "4.3.0"
+VERSION = "4.3.1"
 RELEASE_BASE = f"https://github.com/yangdw2024/MolNova/releases/download/v{VERSION}"
 
 
