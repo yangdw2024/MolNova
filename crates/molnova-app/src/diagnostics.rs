@@ -290,6 +290,8 @@ mod p4_05_tests {
             .unwrap();
         assert_eq!(cache.precise_roi.pinned_bytes, 1024 * 1024);
 
+        // 锁定进程级 GPU 初始化互斥锁，防止并发单测线程在采样窗口内创建 wgpu::Device 造成 ~190 MiB 驱动内存跃迁假阳性
+        let _gpu_mem_guard = molnova_render::context::lock_gpu_init();
         let (priv_before, ws_before) = sample_process_memory_bytes();
 
         // 模拟 1M (16 tiles) -> 10M (160 tiles) 流式滑窗访问（不将冷数据复制到常驻 Vec）

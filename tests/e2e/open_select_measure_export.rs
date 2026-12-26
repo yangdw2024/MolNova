@@ -141,10 +141,11 @@ pub fn e2e_open_select_measure_export() {
             .camera
             .fit_bounds(gpu_pdb.bounds.0, gpu_pdb.bounds.1);
         renderer.camera.orbit(0.15, 0.05);
-        renderer.camera.zoom(-2.0);
+        renderer.camera.zoom(0.15);
 
-        // GPU 拾取（背景返回 None）
+        // GPU 拾取（边角背景返回 None，中心命中分子原子）
         assert!(renderer.pick(&ctx, &gpu_pdb, (4, 4)).is_none());
+        assert!(renderer.pick(&ctx, &gpu_pdb, (512, 384)).is_some());
 
         // 最小化 (0x0) 与恢复 resize 边界不崩溃
         renderer.resize(&mut ctx, 0, 0);

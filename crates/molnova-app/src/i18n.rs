@@ -310,12 +310,12 @@ pub fn install_font_preset(ctx: &egui::Context, preset: UiFontPreset) -> CjkFont
     #[cfg(not(target_os = "windows"))]
     let (latin_cands, cjk_cands, mono_cands): (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) = (
         vec![
-            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            dir.join("truetype/dejavu/DejaVuSans.ttf"),
             PathBuf::from("/System/Library/Fonts/SFNS.ttf"),
         ],
         candidate_system_cjk_font_paths(),
         vec![
-            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            dir.join("truetype/dejavu/DejaVuSansMono.ttf"),
             PathBuf::from("/System/Library/Fonts/Menlo.ttc"),
         ],
     );

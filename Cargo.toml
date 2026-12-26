@@ -17,7 +17,7 @@ edition = "2024"
 license = "MIT"
 authors = ["MolNova Team"]
 repository = "https://github.com/yangdw2024/MolNova"
-homepage = "https://github.com/yangdw2024/MolNova"
+homepage = "https://yangdw2024.github.io/MolNova/"
 documentation = "https://docs.rs/molnova"
 
 [workspace.dependencies]

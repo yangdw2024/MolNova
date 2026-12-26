@@ -2,10 +2,19 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use thiserror::Error;
 use winit::window::Window;
+
+/// 进程级 GPU 实例/设备初始化互斥锁，防止多线程并发探测在 Linux Mesa Lavapipe / Vulkan ICD 中触发竞态崩溃，
+/// 并供进程级内存预算测试在采样窗口内阻塞并发 GPU 驱动分配抖动。
+static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// 获取进程级 GPU 初始化互斥锁守卫
+pub fn lock_gpu_init() -> std::sync::MutexGuard<'static, ()> {
+    GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// 渲染错误
 #[derive(Error, Debug)]
@@ -208,7 +217,8 @@ pub struct RenderContext {
 impl RenderContext {
     /// 真实窗口表面初始化（wgpu::Instance -> Surface -> Adapter -> Device/Queue -> SurfaceConfiguration）
     pub fn new(window: Arc<Window>) -> Result<Self, RenderError> {
-        let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::METAL;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -285,7 +295,8 @@ impl RenderContext {
 
     /// 无窗口探测真实 GPU Adapter 与 Device（用于 CLI `--diagnose-json` 与无头渲染）
     pub fn probe_headless() -> Result<Self, RenderError> {
-        let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::METAL;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()

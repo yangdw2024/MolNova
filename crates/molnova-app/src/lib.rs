@@ -1751,6 +1751,17 @@ impl ApplicationHandler for MolNovaWindowApp {
                             self.app.explorer.start_fly_to(&self.app.camera, p, 9.0, res, 0.9);
                         }
                     }
+                    if let Some(idx) = self.app.explorer.fly_to_discovery_requested.take()
+                        && let Some(entry) = self.app.explorer.discovery_log.get(idx).cloned()
+                    {
+                        self.app.explorer.start_fly_to(
+                            &self.app.camera,
+                            entry.pos,
+                            9.0,
+                            entry.residue_name,
+                            0.9,
+                        );
+                    }
                     if move_axes != (0.0, 0.0, 0.0) || look_delta != (0.0, 0.0) {
                         self.app.explorer.fly_to = None;
                     }
@@ -1869,7 +1880,17 @@ impl ApplicationHandler for MolNovaWindowApp {
                             )
                         });
                         if let Some(ref c) = card_opt {
-                            self.app.explorer.record_discovery(c);
+                            let ai = c.atom_id as usize;
+                            let pos = if ai * 3 + 2 < mol.atoms.positions.len() {
+                                [
+                                    mol.atoms.positions[ai * 3] as f32,
+                                    mol.atoms.positions[ai * 3 + 1] as f32,
+                                    mol.atoms.positions[ai * 3 + 2] as f32,
+                                ]
+                            } else {
+                                [0.0, 0.0, 0.0]
+                            };
+                            self.app.explorer.record_discovery(c, pos);
                         }
                         self.app.explorer.micro_env = card_opt;
                     }

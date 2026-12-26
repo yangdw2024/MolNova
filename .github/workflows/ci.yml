@@ -23,15 +23,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libudev-dev pkg-config
-      - name: Clippy core/io/science/compat/render
-        run: cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render --lib -- -D warnings
-      - name: Test core/io/science/compat
-        run: cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib
-      - name: Test molnova-render shaders & offscreen (Lavapipe)
+      - name: Clippy workspace libraries & binaries
+        run: |
+          cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render -p molnova-app -p molnova --lib -- -D warnings
+          cargo clippy -p molnova-app --bin molnova -- -D warnings
+          cargo clippy -p molnova-bench --lib --bins -- -D warnings
+      - name: Test pure-CPU core/io/compat/umbrella crates
+        run: cargo test -p molnova-core -p molnova-io -p molnova-compat -p molnova --lib
+      - name: Test science & render shaders/offscreen on Lavapipe (serialized Vulkan)
         env:
           WGPU_BACKEND: vulkan
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: cargo test -p molnova-render --lib -- --test-threads=1
+          LP_NUM_THREADS: "2"
+        run: |
+          cargo test -p molnova-science --lib -- --test-threads=1
+          cargo test -p molnova-render --lib -- --test-threads=1
+      - name: Build CLI binary & run scientific validation matrix (Lavapipe)
+        env:
+          WGPU_BACKEND: vulkan
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LP_NUM_THREADS: "2"
+        run: |
+          cargo build -p molnova-app --bin molnova
+          python3 -m unittest discover -s tests/scientific_validation -p "test_*.py" -v
 
   windows-workspace-check:
     name: Windows Full Workspace (build + clippy + WARP render tests)
@@ -55,6 +69,6 @@ jobs:
           cargo test -p molnova-io --lib
           cargo test -p molnova-science --lib
           cargo test -p molnova-render --lib
-          cargo test -p molnova-app --lib -- --test-threads=2
+          cargo test -p molnova-app --lib -- --test-threads=1
           cargo test -p molnova-app --test verify_p2_02
           python -m unittest discover -s tests/scientific_validation -p "test_*.py" -v

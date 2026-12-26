@@ -75,9 +75,88 @@ pub fn draw_explorer_hud(
                                 explorer.fly_to_hotspot_requested = true;
                             }
                         }
+                        let log_lbl = match (zh, explorer.show_discovery_log) {
+                            (true, true) => "图鉴 ▾",
+                            (true, false) => "图鉴 ▸",
+                            (false, true) => "Log ▾",
+                            (false, false) => "Log ▸",
+                        };
+                        if ui.small_button(log_lbl).clicked() {
+                            explorer.show_discovery_log = !explorer.show_discovery_log;
+                        }
                     });
                 });
         });
+
+    // 2b. Collapsible Field Scanner discovery log (closed by default, zero clutter)
+    if explorer.show_discovery_log {
+        egui::Area::new(egui::Id::unique("explorer_discovery_log"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 220))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 116, 139, 135)))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(360.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(if zh { "微观发现图鉴" } else { "Discovery Log" })
+                                    .strong()
+                                    .color(egui::Color32::WHITE)
+                                    .size(11.5),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if !explorer.discovery_log.is_empty()
+                                    && ui.small_button(if zh { "清空" } else { "Clear" }).clicked()
+                                {
+                                    explorer.clear_discoveries();
+                                }
+                            });
+                        });
+                        if explorer.discovery_log.is_empty() {
+                            ui.label(
+                                egui::RichText::new(if zh {
+                                    "准星对准分子即可自动收录至图鉴。"
+                                } else {
+                                    "Aim the crosshair at a molecule to record entries."
+                                })
+                                .color(egui::Color32::LIGHT_GRAY)
+                                .size(11.0),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for (idx, entry) in explorer.discovery_log.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            let dimer_txt = entry
+                                                .nearest_dimer_dist
+                                                .map(|d| format!(" · π-π {d:.1}Å"))
+                                                .unwrap_or_default();
+                                            let row_txt = format!(
+                                                "{} (#{} · {}{dimer_txt})",
+                                                entry.residue_name, entry.atom_id, entry.role_label
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(row_txt)
+                                                    .color(egui::Color32::from_rgb(226, 232, 240))
+                                                    .size(11.0),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button(if zh { "飞往" } else { "Go" }).clicked() {
+                                                    explorer.fly_to_discovery_requested = Some(idx);
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+                        }
+                    });
+            });
+    }
 
     // 3. Lightweight 3D unit cell minimap (top-right, offset below gizmo)
     if let Some(uc) = cell

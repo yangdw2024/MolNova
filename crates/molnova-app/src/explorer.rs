@@ -165,6 +165,9 @@ pub struct ExplorerState {
     pub discovered_acceptors: usize,
     pub discovered_cores: usize,
     pub discovered_dimers: usize,
+    pub discovery_log: std::collections::VecDeque<DiscoveryEntry>,
+    pub show_discovery_log: bool,
+    pub fly_to_discovery_requested: Option<usize>,
     pub velocity: [f32; 3],
     pub base_speed_ang_per_s: f32,
     pub sprint: bool,
@@ -231,6 +234,9 @@ impl Default for ExplorerState {
             discovered_acceptors: 0,
             discovered_cores: 0,
             discovered_dimers: 0,
+            discovery_log: std::collections::VecDeque::new(),
+            show_discovery_log: false,
+            fly_to_discovery_requested: None,
             velocity: [0.0, 0.0, 0.0],
             base_speed_ang_per_s: 5.0,
             sprint: false,
@@ -334,8 +340,8 @@ impl ExplorerState {
         }
     }
 
-    /// Record a scanned atom into the compact Field Scanner discovery counter.
-    pub fn record_discovery(&mut self, card: &MicroEnvCard) {
+    /// Record a scanned atom into the compact Field Scanner discovery counter & log.
+    pub fn record_discovery(&mut self, card: &MicroEnvCard, pos: [f32; 3]) {
         if !self.discovered_atoms.insert(card.atom_id) {
             return;
         }
@@ -351,6 +357,28 @@ impl ExplorerState {
         if card.nearest_dimer_dist.is_some() {
             self.discovered_dimers += 1;
         }
+        if self.discovery_log.len() >= DISCOVERY_LOG_CAP {
+            self.discovery_log.pop_back();
+        }
+        self.discovery_log.push_front(DiscoveryEntry {
+            atom_id: card.atom_id,
+            residue_name: card.residue_name.clone(),
+            role_label: card.role_label,
+            pos,
+            nearest_dimer_dist: card.nearest_dimer_dist,
+            orientation_label: card.orientation_label,
+        });
+    }
+
+    /// Clear Field Scanner discoveries and log.
+    pub fn clear_discoveries(&mut self) {
+        self.discovered_atoms.clear();
+        self.discovered_donors = 0;
+        self.discovered_acceptors = 0;
+        self.discovered_cores = 0;
+        self.discovered_dimers = 0;
+        self.discovery_log.clear();
+        self.fly_to_discovery_requested = None;
     }
 
     /// Start a smooth critically-damped glide to a molecular hotspot (no teleport).
@@ -889,6 +917,20 @@ pub fn build_feature_bitmask(mol: &Molecule, core_mask: &[bool]) -> Vec<u32> {
 }
 
 
+/// Maximum number of recent unique entries retained in the Field Scanner discovery log.
+pub const DISCOVERY_LOG_CAP: usize = 24;
+
+/// A discovered hotspot entry saved in the collapsible Field Scanner log.
+#[derive(Debug, Clone)]
+pub struct DiscoveryEntry {
+    pub atom_id: u32,
+    pub residue_name: String,
+    pub role_label: &'static str,
+    pub pos: [f32; 3],
+    pub nearest_dimer_dist: Option<f32>,
+    pub orientation_label: &'static str,
+}
+
 /// Maximum number of motion trail samples retained by Molecule Rider Cam.
 pub const RIDER_TRAIL_LEN: usize = 30;
 
@@ -1411,6 +1453,35 @@ mod tests {
         assert!(used_real_r);
         assert_ne!(r_masks[0] & feature_bits::DONOR, 0);
         assert_ne!(r_masks[0] & feature_bits::CONJUGATED_CORE, 0);
+    }
+
+    #[test]
+    fn discovery_log_records_unique_entries_and_caps() {
+        let mut st = ExplorerState::default();
+        for id in 0..(DISCOVERY_LOG_CAP as u32 + 5) {
+            let card = MicroEnvCard {
+                atom_id: id,
+                residue_name: format!("R{id}"),
+                role_label: if id % 2 == 0 { "Donor Core" } else { "Acceptor" },
+                tilt_deg: None,
+                orientation_label: "Face-on",
+                planarity_rms: None,
+                nearest_dimer_dist: if id % 3 == 0 { Some(3.5) } else { None },
+                nearest_dimer_slip: None,
+                speed_ang_per_frame: None,
+            };
+            st.record_discovery(&card, [id as f32, 0.0, 0.0]);
+            // Duplicate should be ignored
+            st.record_discovery(&card, [id as f32, 1.0, 0.0]);
+        }
+        assert_eq!(st.discovered_atoms.len(), DISCOVERY_LOG_CAP + 5);
+        assert_eq!(st.discovery_log.len(), DISCOVERY_LOG_CAP);
+        assert_eq!(st.discovery_log.front().unwrap().atom_id, DISCOVERY_LOG_CAP as u32 + 4);
+        assert!(st.discovered_donors > 0 && st.discovered_acceptors > 0 && st.discovered_dimers > 0);
+        st.clear_discoveries();
+        assert!(st.discovered_atoms.is_empty());
+        assert!(st.discovery_log.is_empty());
+        assert_eq!(st.discovered_donors, 0);
     }
 
     #[test]
