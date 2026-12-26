@@ -381,12 +381,11 @@ fn unix_file_dialog(is_save: bool, title: &str, default_ext: Option<&str>) -> Op
         if let Ok(out) = Command::new("kdialog")
             .args([mode, ".", "--title", &safe_title])
             .output()
+            && out.status.success()
         {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(PathBuf::from(s));
-                }
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(PathBuf::from(s));
             }
         }
         let _ = default_ext;

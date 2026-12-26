@@ -693,8 +693,7 @@ fn detect_rings_heuristic(mol: &Molecule, labels: &[OscComponentType]) -> Vec<Ar
 
     let mut residue_groups: std::collections::HashMap<i32, Vec<usize>> =
         std::collections::HashMap::new();
-    for i in 0..n {
-        let res_idx = mol.atoms.residue_indices[i];
+    for (i, &res_idx) in mol.atoms.residue_indices.iter().enumerate().take(n) {
         residue_groups.entry(res_idx).or_default().push(i);
     }
 

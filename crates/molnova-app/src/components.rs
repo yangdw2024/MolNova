@@ -373,8 +373,8 @@ impl ComponentManager {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             if ui.small_button(if zh { "重原子" } else { "Heavy" }).clicked() {
                 selection.clear();
-                for i in 0..m.atoms.len() {
-                    if m.atoms.elements[i].0 != 1 {
+                for (i, elem) in m.atoms.elements.iter().enumerate() {
+                    if elem.0 != 1 {
                         selection.set(AtomId(i as u32), true);
                     }
                 }
@@ -382,8 +382,8 @@ impl ComponentManager {
             }
             if ui.small_button(if zh { "氢 H" } else { "H" }).clicked() {
                 selection.clear();
-                for i in 0..m.atoms.len() {
-                    if m.atoms.elements[i].0 == 1 {
+                for (i, elem) in m.atoms.elements.iter().enumerate() {
+                    if elem.0 == 1 {
                         selection.set(AtomId(i as u32), true);
                     }
                 }
@@ -391,8 +391,8 @@ impl ComponentManager {
             }
             if ui.small_button(if zh { "卤素 F/Cl/Br/I" } else { "Halogens" }).clicked() {
                 selection.clear();
-                for i in 0..m.atoms.len() {
-                    if matches!(m.atoms.elements[i].0, 9 | 17 | 35 | 53) {
+                for (i, elem) in m.atoms.elements.iter().enumerate() {
+                    if matches!(elem.0, 9 | 17 | 35 | 53) {
                         selection.set(AtomId(i as u32), true);
                     }
                 }
@@ -400,8 +400,8 @@ impl ComponentManager {
             }
             if ui.small_button(if zh { "杂原子 N/O/S" } else { "N/O/S" }).clicked() {
                 selection.clear();
-                for i in 0..m.atoms.len() {
-                    if matches!(m.atoms.elements[i].0, 7 | 8 | 15 | 16) {
+                for (i, elem) in m.atoms.elements.iter().enumerate() {
+                    if matches!(elem.0, 7 | 8 | 15 | 16) {
                         selection.set(AtomId(i as u32), true);
                     }
                 }

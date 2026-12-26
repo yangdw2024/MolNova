@@ -987,8 +987,8 @@ impl AnalysisStudioState {
                         1 => 3,
                         _ => 4,
                     };
-                    for k in 0..count {
-                        ui.add(egui::DragValue::new(&mut self.geom_atoms[k]).speed(1).prefix("#"));
+                    for atom_id in self.geom_atoms.iter_mut().take(count) {
+                        ui.add(egui::DragValue::new(atom_id).speed(1).prefix("#"));
                     }
                     if let Some(sa) = sel_atom
                         && ui.small_button(if zh { "填入选中" } else { "Use Sel" }).clicked()

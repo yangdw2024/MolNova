@@ -291,8 +291,7 @@ pub fn scan_dimers(
 
     // 1. 按残基索引归组所有原子（O(N)）
     let mut res_atoms: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    for i in 0..n {
-        let r = mol.atoms.residue_indices[i];
+    for (i, &r) in mol.atoms.residue_indices.iter().enumerate().take(n) {
         if r >= 0 {
             res_atoms.entry(r as u32).or_default().push(i);
         }
