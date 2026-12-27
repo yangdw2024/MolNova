@@ -262,7 +262,8 @@ pub fn validate_sandbox_path(sandbox_root: &Path, raw_path: &str) -> Result<Path
         });
     }
 
-    let rel = Path::new(trimmed);
+    let slash_norm = trimmed.replace('\\', "/");
+    let rel = Path::new(&slash_norm);
     let mut normalized = PathBuf::new();
     for comp in rel.components() {
         match comp {

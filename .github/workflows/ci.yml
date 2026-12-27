@@ -51,7 +51,7 @@ jobs:
 
   macos-metal-check:
     name: macOS Apple Silicon Metal GPU & Scientific Matrix
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

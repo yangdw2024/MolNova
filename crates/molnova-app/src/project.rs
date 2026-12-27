@@ -278,7 +278,8 @@ pub fn validate_project_path(
 
     let has_parent_dir = candidate
         .components()
-        .any(|c| matches!(c, Component::ParentDir));
+        .any(|c| matches!(c, Component::ParentDir))
+        || raw.split(['/', '\\']).any(|seg| seg == "..");
     if has_parent_dir && (candidate.is_relative() || !policy.allow_external_source_approved) {
         return Err(ProjectError::PathTraversal {
             path: raw.into_owned(),

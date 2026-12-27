@@ -19,7 +19,7 @@ use molnova_render::volume::{SurfaceColorMap, verify_dual_cube_overlap};
 use molnova_science::{DmtjReader, GroTrajectory, Trajectory, TrajectoryCache, XtcReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const SCENE_SCHEMA_V1: &str = "molnova.scene.v1";
 pub const MIN_SCENE_RESOLUTION_PX: u32 = 64;
@@ -439,15 +439,17 @@ pub fn resolve_contract_path(
         bail!("UNC/network share paths are prohibited in '{field_name}': {trimmed}");
     }
 
-    let p = Path::new(trimmed);
-    let mut parent_hops = 0usize;
-    for comp in p.components() {
-        if matches!(comp, Component::ParentDir) {
-            parent_hops += 1;
-        }
-    }
+    let has_win_drive = trimmed.as_bytes().get(1) == Some(&b':')
+        && trimmed.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    let slash_norm = if cfg!(windows) {
+        trimmed.to_string()
+    } else {
+        trimmed.replace('\\', "/")
+    };
+    let p = Path::new(&slash_norm);
+    let parent_hops = trimmed.split(['/', '\\']).filter(|seg| *seg == "..").count();
 
-    if p.is_absolute() {
+    if p.is_absolute() || has_win_drive {
         if !allow_external {
             bail!(
                 "external absolute path '{trimmed}' in '{field_name}' rejected (pass --allow-external-paths to permit trusted local paths)"
