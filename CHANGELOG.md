@@ -2,7 +2,7 @@
 
 All notable changes to **MolNova** are documented in this file.
 
-## [v4.4.0]
+## [v4.3.2]
 
 - **Native `molnova.scene.v1` Ecosystem Contract (`scene_contract.rs` & CLI)**:
   - Full zero-friction interop across **`WaveCraft`** (dual-Cube ESP / IGMH / dual-lobe orbital handoffs, including cube-only scenes that automatically extract molecular coordinates and infer bonds), **`DynaMol v1.17.0`** (`outputs/molnova_scene.json` with Okabe-Ito Donor/Acceptor layers), **`MolForge`**, and **`GROMACS-Studio`**.

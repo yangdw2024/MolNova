@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "4.4.0"
+version = "4.3.2"
 edition = "2024"
 license = "MIT"
 authors = ["MolNova Team"]
@@ -54,8 +54,8 @@ opt-level = 0
 debug = true
 
 [workspace.metadata.molnova]
-product_name = "MolNova v4.4"
-semver = "4.4.0"
+product_name = "MolNova v4.3"
+semver = "4.3.2"
 target_triple = "x86_64-pc-windows-msvc"
 app_icon = "assets/app_icon.ico"
 dpi_manifest = "packaging/molnova.exe.manifest"
