@@ -1,8 +1,7 @@
 //! LoadJob — 后台线程流式加载分子，支持取消与进度轮询
 
 use molnova_core::molecule::Molecule;
-use molnova_io::load::load_file_cancellable;
-use molnova_io::streaming::ParseOptions;
+use molnova_compat::import_molecule_cancellable;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -44,13 +43,9 @@ impl LoadJob {
                 let mut update_progress = |count: u64| {
                     job_progress.store(count, Ordering::Relaxed);
                 };
-                let res = load_file_cancellable(
-                    &job_path,
-                    &ParseOptions::default(),
-                    &job_cancel,
-                    &mut update_progress,
-                )
-                .map_err(|e| e.to_string());
+                let res = import_molecule_cancellable(&job_path, &job_cancel, &mut update_progress)
+                    .map(|(_fmt, mol)| mol)
+                    .map_err(|e| e.to_string());
                 let _ = tx.send(res);
             })
             .ok();

@@ -7,7 +7,7 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.2 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.3.3 Desktop GUI](docs/assets/gui_main_window.png)
 
 | OSC Morphology / Percolation Analysis Tab (`1600×960`) | 118-Element Periodic Table & Color Studio (`1600×960`) |
 | :---: | :---: |
@@ -52,7 +52,7 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 
 ```bash
 # Prebuilt binaries (Windows x64 / Linux x86_64 / macOS arm64 & x86_64)
-# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.2
+# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.3
 
 # Rust / crates.io
 cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)

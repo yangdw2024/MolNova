@@ -212,6 +212,7 @@ pub struct SceneRenderer {
     pub cartoon_pipeline: crate::cartoon::CartoonPipeline,
     pub cartoon_mesh: Option<crate::cartoon::CartoonMesh>,
     pub volume_pipeline: crate::volume::VolumeRenderPipeline,
+    pub wboit_targets: Option<crate::volume::WboitTargets>,
     pub ssao_pass: crate::post::SsaoPass,
     pub ssao_targets: Option<crate::post::SsaoIntermediateTargets>,
     pub ssao_enabled: bool,
@@ -324,6 +325,7 @@ impl SceneRenderer {
             cartoon_pipeline,
             cartoon_mesh: None,
             volume_pipeline,
+            wboit_targets: None,
             ssao_pass,
             ssao_targets: None,
             ssao_enabled: false,
@@ -778,6 +780,18 @@ impl SceneRenderer {
                     }
                 }
             }
+            if let Some(m) = &self.cartoon_mesh
+                && !m.is_empty()
+            {
+                crate::cartoon::draw_cartoon(
+                    &self.cartoon_pipeline,
+                    pass,
+                    m,
+                    &self.camera_bind_group,
+                );
+                draw_calls += 1;
+                vertices_drawn += m.index_count as u64;
+            }
             return DrawStats {
                 mode: self.config.representation,
                 atom_count: scene.atom_count,
@@ -909,8 +923,21 @@ impl SceneRenderer {
             (x, y, w, h)
         });
 
+        if volume_mesh.is_some_and(|vm| vm.index_count > 0) {
+            let need_wboit = match &self.wboit_targets {
+                Some(wt) => wt.width != surf_w || wt.height != surf_h,
+                None => true,
+            };
+            if need_wboit {
+                self.wboit_targets = Some(
+                    self.volume_pipeline
+                        .create_wboit_targets(&ctx.device, surf_w, surf_h),
+                );
+            }
+        }
+
         if self.ssao_enabled && scene.is_some() {
-            // 1. 先将不透明分子骨架渲染到 SSAO 中间颜色+真实深度缓冲
+            // 1. 先将不透明分子骨架（含球棍 + Cartoon 图层）渲染到 SSAO 中间颜色+真实深度缓冲
             let need_new = match &self.ssao_targets {
                 Some(t) => t.width != surf_w || t.height != surf_h,
                 None => true,
@@ -961,7 +988,7 @@ impl SceneRenderer {
                     }
                 }
 
-                // 2. 执行 16 采样屏幕空间环境光遮蔽后处理并输出到 Swapchain
+                // 2. 执行 16 采样屏幕空间环境光遮蔽后处理（仅针对不透明分子深度）并输出到 Swapchain
                 crate::post::apply_ssao(
                     &self.ssao_pass,
                     &ctx.device,
@@ -976,13 +1003,16 @@ impl SceneRenderer {
                     true,
                 );
 
-                // 3. 在保留 SSAO 结果与真实深度的基础上叠加晶胞线框与半透明体数据等值面（ESP / 轨道 / RDG）
-                if unit_cell_box.is_some() || volume_mesh.is_some() {
+                // 3. Post-SSAO: 叠加晶胞线框
+                if let Some(cell) = unit_cell_box
+                    && let Some(ref line_buf) = cell.line_buffer
+                    && cell.bond_count > 0
+                {
                     let mut overlay =
                         frame
                             .encoder
                             .begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("MolNova Post-SSAO Volume & Cell Pass"),
+                                label: Some("MolNova Post-SSAO Cell Pass"),
                                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                     view: &frame.view,
                                     depth_slice: None,
@@ -1010,82 +1040,85 @@ impl SceneRenderer {
                         overlay.set_viewport(x, y, w, h, 0.0, 1.0);
                         overlay.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
                     }
-                    if let Some(cell) = unit_cell_box
-                        && let Some(ref line_buf) = cell.line_buffer
-                        && cell.bond_count > 0
-                    {
-                        overlay.set_pipeline(&self.line_pipeline.pipeline);
-                        overlay.set_bind_group(0, &self.camera_bind_group, &[]);
-                        overlay.set_vertex_buffer(0, line_buf.slice(..));
-                        overlay.draw(0..(cell.bond_count * 2), 0..1);
-                    }
-                    if let Some(vm) = volume_mesh
-                        && vm.index_count > 0
-                    {
-                        overlay.set_bind_group(0, &self.camera_bind_group, &[]);
-                        overlay.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
-                        overlay.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        overlay.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
-                        overlay.draw_indexed(0..vm.index_count, 0, 0..1);
-                        overlay.set_pipeline(&self.volume_pipeline.iso_pipeline);
-                        overlay.draw_indexed(0..vm.index_count, 0, 0..1);
-                    }
+                    overlay.set_pipeline(&self.line_pipeline.pipeline);
+                    overlay.set_bind_group(0, &self.camera_bind_group, &[]);
+                    overlay.set_vertex_buffer(0, line_buf.slice(..));
+                    overlay.draw(0..(cell.bond_count * 2), 0..1);
+                }
+
+                // 4. Post-SSAO WBOIT: 无序半透明叠加双瓣轨道 / 多层 ESP & RDG 等值面
+                if let (Some(vm), Some(wt)) = (volume_mesh, &self.wboit_targets)
+                    && vm.index_count > 0
+                {
+                    self.volume_pipeline.render_mesh_wboit(
+                        &mut frame.encoder,
+                        wt,
+                        &frame.view,
+                        &t.depth.view,
+                        &self.camera_bind_group,
+                        vm,
+                        vp_opt,
+                    );
                 }
             }
         } else {
-            let mut pass = frame
-                .encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("MolNova Scene Frame Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &frame.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(self.config.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth.view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-
-            if let Some((x, y, w, h)) = vp_opt {
-                pass.set_viewport(x, y, w, h, 0.0, 1.0);
-                pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
-            }
-
-            if let Some(sc) = scene {
-                draw_stats = self.draw_scene(&mut pass, sc, bonds);
-            }
-            if let Some(cell) = unit_cell_box
-                && let Some(ref line_buf) = cell.line_buffer
-                && cell.bond_count > 0
             {
-                pass.set_pipeline(&self.line_pipeline.pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, line_buf.slice(..));
-                pass.draw(0..(cell.bond_count * 2), 0..1);
+                let mut pass = frame
+                    .encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("MolNova Scene Frame Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &frame.view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(self.config.clear_color),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.depth.view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+
+                if let Some((x, y, w, h)) = vp_opt {
+                    pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                    pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
+                }
+
+                if let Some(sc) = scene {
+                    draw_stats = self.draw_scene(&mut pass, sc, bonds);
+                }
+                if let Some(cell) = unit_cell_box
+                    && let Some(ref line_buf) = cell.line_buffer
+                    && cell.bond_count > 0
+                {
+                    pass.set_pipeline(&self.line_pipeline.pipeline);
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_vertex_buffer(0, line_buf.slice(..));
+                    pass.draw(0..(cell.bond_count * 2), 0..1);
+                }
             }
-            if let Some(vm) = volume_mesh
+            if let (Some(vm), Some(wt)) = (volume_mesh, &self.wboit_targets)
                 && vm.index_count > 0
             {
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
-                pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
-                pass.draw_indexed(0..vm.index_count, 0, 0..1);
-                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
-                pass.draw_indexed(0..vm.index_count, 0, 0..1);
+                self.volume_pipeline.render_mesh_wboit(
+                    &mut frame.encoder,
+                    wt,
+                    &frame.view,
+                    &self.depth.view,
+                    &self.camera_bind_group,
+                    vm,
+                    vp_opt,
+                );
             }
         }
         self.last_draw_stats = draw_stats;
@@ -1118,7 +1151,197 @@ impl SceneRenderer {
         )
     }
 
-    /// 离屏高清出版级渲染（支持透明底 SSAO Alpha 透传与 PNG `pHYs` DPI 物理元数据）
+    /// 离屏高清出版级渲染并返回 2×2 SSAA 线性预乘抗锯齿后的直通 sRGB RGBA8 缓冲区
+    /// （严格顺序：不透明几何 -> SSAO 深度环境光遮蔽 -> Post-SSAO 晶胞线框 -> Post-SSAO WBOIT 多层半透明等值面）
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_offscreen_rgba8_with_dpi(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        bonds: Option<&GpuBondBuffer>,
+        unit_cell_box: Option<&GpuBondBuffer>,
+        volume_mesh: Option<&crate::volume::GpuVolumeMesh>,
+        size: (u32, u32),
+        transparent_bg: bool,
+        dpi: Option<u32>,
+        save_png: Option<&Path>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let w = size.0.max(1);
+        let h = size.1.max(1);
+        let max_dim = ctx.device.limits().max_texture_dimension_2d;
+        let ssaa = if w.saturating_mul(2) <= max_dim && h.saturating_mul(2) <= max_dim {
+            2u32
+        } else {
+            1u32
+        };
+        let rw = w * ssaa;
+        let rh = h * ssaa;
+
+        let off_depth = DepthTarget::new(&ctx.device, rw, rh);
+        self.camera.aspect = w as f32 / h as f32;
+        self.sync_camera_uniforms(&ctx.queue);
+
+        let create_color_target = |label: &'static str| -> wgpu::Texture {
+            ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.ssao_color_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+
+        let opaque_tex = create_color_target("SceneRenderer Offscreen Opaque 2x");
+        let opaque_view = opaque_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let clear = if transparent_bg {
+            wgpu::Color::TRANSPARENT
+        } else {
+            self.config.clear_color
+        };
+
+        // Pass 1: Opaque geometry ONLY (atoms + bonds + cartoon backbone) into opaque_tex & off_depth
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("SceneRenderer Offscreen Complete Encoder"),
+            });
+        let stats = {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("SceneRenderer Offscreen Opaque Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &opaque_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &off_depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.draw_scene(&mut pass, scene, bonds)
+        };
+        self.last_draw_stats = stats;
+
+        // Pass 2: Optional SSAO strictly on opaque geometry depth (never polluted by outer ESP/orbital shells)
+        let active_tex = if self.ssao_enabled && (scene.atom_count > 0 || self.cartoon_mesh.as_ref().is_some_and(|m| !m.is_empty())) {
+            let ssao_tex = create_color_target("SceneRenderer Offscreen SSAO 2x");
+            let ssao_view = ssao_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            crate::post::apply_ssao(
+                &self.ssao_pass,
+                &ctx.device,
+                &ctx.queue,
+                &mut encoder,
+                &opaque_view,
+                &off_depth.view,
+                &ssao_view,
+                &self.camera,
+                rw,
+                rh,
+                true,
+            );
+            ssao_tex
+        } else {
+            opaque_tex
+        };
+        let active_view = active_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Pass 3: Post-SSAO Unit Cell wireframe lines
+        if let Some(cell) = unit_cell_box
+            && let Some(ref line_buf) = cell.line_buffer
+            && cell.bond_count > 0
+        {
+            let mut cell_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("SceneRenderer Offscreen Post-SSAO Cell Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &active_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &off_depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            cell_pass.set_pipeline(&self.line_pipeline.pipeline);
+            cell_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            cell_pass.set_vertex_buffer(0, line_buf.slice(..));
+            cell_pass.draw(0..(cell.bond_count * 2), 0..1);
+        }
+
+        // Pass 4: Post-SSAO WBOIT translucent volumetric surfaces (ESP / Dual-Lobe Orbitals / RDG)
+        let _wboit_keepalive = if let Some(vm) = volume_mesh
+            && vm.index_count > 0
+        {
+            let wt = self
+                .volume_pipeline
+                .create_wboit_targets(&ctx.device, rw, rh);
+            self.volume_pipeline.render_mesh_wboit(
+                &mut encoder,
+                &wt,
+                &active_view,
+                &off_depth.view,
+                &self.camera_bind_group,
+                vm,
+                None,
+            );
+            Some(wt)
+        } else {
+            None
+        };
+
+        ctx.queue.submit(Some(encoder.finish()));
+
+        let raw_hi =
+            crate::screenshot::read_texture_rgba8(&ctx.device, &ctx.queue, &active_tex, rw, rh)?;
+        let final_rgba = if ssaa == 2 {
+            crate::screenshot::downsample_2x_rgba8_to_straight_srgb(&raw_hi, w, h, transparent_bg)
+        } else {
+            let mut buf = raw_hi;
+            if transparent_bg {
+                crate::screenshot::unpremultiply_straight_srgb_rgba8_in_place(&mut buf);
+            }
+            buf
+        };
+
+        if let Some(path) = save_png {
+            crate::screenshot::encode_rgba8_png_with_dpi(&final_rgba, w, h, dpi, path)?;
+        }
+        Ok(final_rgba)
+    }
+
+    /// 离屏高清出版级渲染（支持透明底 Post-SSAO Alpha 透传、2×2 SSAA、WBOIT 与 PNG `pHYs` DPI 物理元数据）
     #[allow(clippy::too_many_arguments)]
     pub fn render_scene_offscreen_complete_with_dpi(
         &mut self,
@@ -1137,147 +1360,51 @@ impl SceneRenderer {
         if self.depth.width != w || self.depth.height != h {
             self.depth = DepthTarget::new(&ctx.device, w, h);
         }
-        self.camera.aspect = w as f32 / h as f32;
-        self.sync_camera_uniforms(&ctx.queue);
-
-        let color_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("SceneRenderer Offscreen Complete Color"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
+        let final_rgba = self.render_scene_offscreen_rgba8_with_dpi(
+            ctx,
+            scene,
+            bonds,
+            unit_cell_box,
+            volume_mesh,
+            (w, h),
+            transparent_bg,
+            dpi,
+            save_png,
+        )?;
+        let out_extent = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let out_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SceneRenderer Offscreen Resolved 1x"),
+            size: out_extent,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.ssao_color_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let clear = if transparent_bg {
-            wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
-        } else {
-            self.config.clear_color
-        };
-
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("SceneRenderer Offscreen Complete Encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("SceneRenderer Offscreen Complete Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let _ = self.draw_scene(&mut pass, scene, bonds);
-            if let Some(cell) = unit_cell_box
-                && let Some(ref line_buf) = cell.line_buffer
-                && cell.bond_count > 0
-            {
-                pass.set_pipeline(&self.line_pipeline.pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, line_buf.slice(..));
-                pass.draw(0..(cell.bond_count * 2), 0..1);
-            }
-            if let Some(vm) = volume_mesh
-                && vm.index_count > 0
-            {
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, vm.vertex_buffer.slice(..));
-                pass.set_index_buffer(vm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_pipeline(&self.volume_pipeline.iso_depth_pipeline);
-                pass.draw_indexed(0..vm.index_count, 0, 0..1);
-                pass.set_pipeline(&self.volume_pipeline.iso_pipeline);
-                pass.draw_indexed(0..vm.index_count, 0, 0..1);
-            }
-        }
-        ctx.queue.submit(Some(encoder.finish()));
-
-        if self.ssao_enabled {
-            let ssao_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("SceneRenderer Offscreen Complete SSAO"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.ssao_color_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let ssao_view = ssao_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut ssao_enc = ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Offscreen Complete SSAO Encoder"),
-                });
-            crate::post::apply_ssao(
-                &self.ssao_pass,
-                &ctx.device,
-                &ctx.queue,
-                &mut ssao_enc,
-                &color_view,
-                &self.depth.view,
-                &ssao_view,
-                &self.camera,
-                w,
-                h,
-                true,
-            );
-            ctx.queue.submit(Some(ssao_enc.finish()));
-            if let Some(path) = save_png {
-                crate::screenshot::save_texture_rgba8_png_with_dpi(
-                    &ctx.device,
-                    &ctx.queue,
-                    &ssao_tex,
-                    w,
-                    h,
-                    dpi,
-                    path,
-                )?;
-            }
-            return Ok(ssao_tex);
-        }
-
-        if let Some(path) = save_png {
-            crate::screenshot::save_texture_rgba8_png_with_dpi(
-                &ctx.device,
-                &ctx.queue,
-                &color_tex,
-                w,
-                h,
-                dpi,
-                path,
-            )?;
-        }
-        Ok(color_tex)
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &out_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &final_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            out_extent,
+        );
+        Ok(out_tex)
     }
 
     /// 离屏渲染 GpuScene，支持可选输出 PNG 截图

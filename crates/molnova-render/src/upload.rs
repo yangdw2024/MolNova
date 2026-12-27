@@ -1133,17 +1133,18 @@ mod tests {
             .join("04_测试数据")
             .join("ydw-PM6-FClFCl.pdb");
 
-        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("v5_blueprint")
-            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
-            .join("state")
-            .join("evidence")
-            .join("F2-04")
-            .join("scene.png");
+        let write_repo_evidence =
+            std::env::var("MOLNOVA_WRITE_EVIDENCE").as_deref() == Ok("1");
+        let evidence_png = if write_repo_evidence {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("evidence")
+                .join("F2-04")
+                .join("scene.png")
+        } else {
+            std::env::temp_dir().join(format!("molnova_f2_04_scene_{}.png", std::process::id()))
+        };
 
         if real_pdb.is_file() {
             let mut sink = molnova_io::streaming::MoleculeSink::new();
@@ -1193,6 +1194,10 @@ mod tests {
                 .render_scene_offscreen(&ctx, &scene_large, (1024, 768), Some(&evidence_png))
                 .expect("fallback render failed");
             assert!(evidence_png.is_file());
+        }
+
+        if !write_repo_evidence {
+            let _ = std::fs::remove_file(&evidence_png);
         }
 
         // -------------------------------------------------------------

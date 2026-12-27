@@ -1,5 +1,5 @@
-// Volumetric Isosurface & Transparent Slice Plane Shader (P6-09)
-// 支持双面半透明 Marching Cubes 等值面渲染与透明传递函数 2D 切片平面渲染
+// Volumetric Isosurface & Transparent Slice Plane Shader (P6-09 / v4.3.3 WBOIT)
+// 支持双面半透明 Marching Cubes 等值面（含 McGuire & Bavoil Weighted Blended OIT）与透明传递函数 2D 切片平面渲染
 
 struct CameraUniforms {
     view_proj: mat4x4<f32>,
@@ -33,6 +33,11 @@ struct IsoVertexOutput {
     @location(2) color: vec4<f32>,
 };
 
+struct WboitFragmentOutput {
+    @location(0) accum: vec4<f32>,
+    @location(1) reveal: vec4<f32>,
+};
+
 @vertex
 fn vs_iso(in: IsoVertexInput) -> IsoVertexOutput {
     var out: IsoVertexOutput;
@@ -43,8 +48,7 @@ fn vs_iso(in: IsoVertexInput) -> IsoVertexOutput {
     return out;
 }
 
-@fragment
-fn fs_iso(in: IsoVertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+fn shade_iso_surface(in: IsoVertexOutput, front_facing: bool) -> vec4<f32> {
     let raw_n = normalize(in.normal);
     let n = select(-raw_n, raw_n, front_facing);
 
@@ -76,6 +80,25 @@ fn fs_iso(in: IsoVertexOutput, @builtin(front_facing) front_facing: bool) -> @lo
     let base_a = clamp(in.color.a, 0.05, 1.0);
     let alpha = select(clamp(base_a * (0.72 + 0.55 * fresnel), 0.08, 0.96), base_a, base_a > 0.95);
     return vec4<f32>(shaded, alpha);
+}
+
+@fragment
+fn fs_iso(in: IsoVertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return shade_iso_surface(in, front_facing);
+}
+
+@fragment
+fn fs_iso_wboit(in: IsoVertexOutput, @builtin(front_facing) front_facing: bool) -> WboitFragmentOutput {
+    let rgba = shade_iso_surface(in, front_facing);
+    let a = clamp(rgba.a, 0.01, 0.99);
+    // McGuire & Bavoil (2013) depth-weighted order-independent transparency weight
+    let z = clamp(in.clip_pos.z, 0.0, 1.0);
+    let dz = clamp(1.0 - z * 0.90, 0.08, 1.0);
+    let w = clamp(a * max(1e-2, 2.5e3 * dz * dz * dz), 1e-2, 3e3);
+    var out: WboitFragmentOutput;
+    out.accum = vec4<f32>(rgba.rgb * a * w, a * w);
+    out.reveal = vec4<f32>(a, a, a, a);
+    return out;
 }
 
 // -------------------- Transparent Slice Plane Pass --------------------

@@ -30,6 +30,7 @@ pub mod periodic_table;
 pub mod plotting;
 pub mod preferences;
 pub mod project;
+pub mod publication_overlay;
 pub mod qc_studio;
 pub mod recent;
 pub mod scene_contract;
@@ -114,6 +115,7 @@ pub struct MolNovaWindowApp {
     pub gpu_bonds: Option<GpuBondBuffer>,
     pub gpu_unit_cell: Option<GpuBondBuffer>,
     pub gpu_volume: Option<molnova_render::volume::GpuVolumeMesh>,
+    pub pending_cartoon_mesh: Option<molnova_render::cartoon::CartoonMesh>,
     pub initial_open_path: Option<PathBuf>,
     pub initial_prepared_scene: Option<crate::scene_contract::PreparedSceneBundle>,
     pub last_dark_mode: Option<bool>,
@@ -154,6 +156,7 @@ impl Default for MolNovaWindowApp {
             gpu_bonds: None,
             gpu_unit_cell: None,
             gpu_volume: None,
+            pending_cartoon_mesh: None,
             initial_open_path: None,
             initial_prepared_scene: None,
             last_dark_mode: None,
@@ -192,7 +195,6 @@ impl MolNovaWindowApp {
     /// 将预加载的 `molnova.scene.v1` 场景包同步至 AppState、QcVolumeStudio 与 GPU 缓冲区
     pub fn apply_prepared_scene(&mut self, bundle: crate::scene_contract::PreparedSceneBundle) {
         use crate::scene_contract::ResolvedBackground;
-        use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh};
 
         let has_mol = !bundle.molecule.atoms.is_empty();
         if has_mol {
@@ -240,31 +242,34 @@ impl MolNovaWindowApp {
         self.app.export_studio.transparent_bg =
             matches!(bundle.background, ResolvedBackground::Transparent);
 
-        // 同步首个体数据网格至右侧 QcVolumeStudio 面板，使其滑块与色标立即可调
-        if let Some(first_v) = bundle.loaded_volumes.first() {
-            self.app.qc_studio.enabled = true;
-            self.app.qc_studio.mode = first_v.qc_mode;
-            self.app.qc_studio.surface_cube_path = Some(first_v.resolved_surface_path.clone());
-            self.app.qc_studio.color_cube_path = first_v.resolved_color_path.clone();
-            self.app.qc_studio.surface_grid = Some(first_v.surface_grid.clone());
-            self.app.qc_studio.color_grid = first_v.color_grid.clone();
-            self.app.qc_studio.isovalue = first_v.spec.isovalue;
-            self.app.qc_studio.opacity = first_v.opacity;
-            self.app.qc_studio.colormap = first_v.colormap;
-            self.app.qc_studio.color_min_au = first_v.range_au[0];
-            self.app.qc_studio.color_max_au = first_v.range_au[1];
-            self.app.qc_studio.pos_lobe_rgb = first_v.pos_lobe_rgb;
-            self.app.qc_studio.neg_lobe_rgb = first_v.neg_lobe_rgb;
-            self.app.qc_studio.solid_rgb = first_v.solid_rgb;
+        // 同步全部体数据网格槽位至右侧 QcVolumeStudio 面板（支持多槽位独立滑块调节与合并 WBOIT 渲染）
+        if !bundle.loaded_volumes.is_empty() {
+            self.app
+                .qc_studio
+                .load_slots_from_entries(&bundle.loaded_volumes);
             self.app.qc_studio.show_colorbar_hud = bundle.spec.overlays.show_colorbar
-                || first_v.color_grid.is_some();
+                || bundle.loaded_volumes.iter().any(|v| v.color_grid.is_some());
             self.app.qc_studio.show_scale_bar = bundle.spec.overlays.show_scale_bar;
         }
 
-        // 若 GPU 已就绪，直接在首帧显窗前完成多图层与多等值面网格上传
+        // 若 GPU 已就绪，直接在首帧显窗前完成多图层（含 Cartoon 飘带）与多等值面网格上传
         if let Some(ctx) = &self.render_ctx {
             if let Some(mol) = &self.app.active_scene {
                 let empty_set = std::collections::BTreeSet::new();
+                let cm = crate::layers::compile_cartoon_layers_to_gpu(
+                    &ctx.device,
+                    mol,
+                    &self.app.layers,
+                    &self.app.custom_colors,
+                    None,
+                    &empty_set,
+                    &empty_set,
+                );
+                if let Some(r) = &mut self.renderer {
+                    r.set_cartoon_mesh(cm);
+                } else {
+                    self.pending_cartoon_mesh = cm;
+                }
                 if let Ok((sc, bd)) = crate::layers::compile_layers_to_gpu(
                     &ctx.device,
                     &ctx.queue,
@@ -276,7 +281,16 @@ impl MolNovaWindowApp {
                     &empty_set,
                     self.app.hide_hydrogens,
                 ) {
-                    let b = sc.bounds;
+                    let b = if sc.atom_count > 0 {
+                        sc.bounds
+                    } else if let Some((mn, mx)) = mol.bounding_box() {
+                        (
+                            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                        )
+                    } else {
+                        sc.bounds
+                    };
                     self.app.camera.fit_bounds(b.0, b.1);
                     self.gpu_scene = Some(sc);
                     self.gpu_bonds = Some(bd);
@@ -293,53 +307,7 @@ impl MolNovaWindowApp {
                     .map(|c| GpuBondBuffer::from_unit_cell(&ctx.device, c, cell_col));
             }
             if !bundle.loaded_volumes.is_empty() {
-                let mut cpu_meshes = Vec::with_capacity(bundle.loaded_volumes.len());
-                for entry in &bundle.loaded_volumes {
-                    let m_opt = match entry.qc_mode {
-                        crate::qc_studio::QcSurfaceMode::DualLobeOrbital => {
-                            CpuVolumeMesh::from_dual_lobe_orbitals(
-                                &entry.surface_grid,
-                                entry.spec.isovalue,
-                                entry.pos_lobe_rgb,
-                                entry.neg_lobe_rgb,
-                                entry.opacity,
-                            )
-                        }
-                        crate::qc_studio::QcSurfaceMode::EspMappedSurface
-                        | crate::qc_studio::QcSurfaceMode::RdgWeakInteraction => {
-                            CpuVolumeMesh::from_mapped_surface(
-                                &entry.surface_grid,
-                                entry.color_grid.as_ref(),
-                                entry.spec.isovalue,
-                                entry.range_au[0],
-                                entry.range_au[1],
-                                entry.colormap,
-                                entry.solid_rgb,
-                                entry.opacity,
-                            )
-                        }
-                        crate::qc_studio::QcSurfaceMode::SingleIsosurface => {
-                            CpuVolumeMesh::from_mapped_surface(
-                                &entry.surface_grid,
-                                None,
-                                entry.spec.isovalue,
-                                entry.range_au[0],
-                                entry.range_au[1],
-                                entry.colormap,
-                                entry.solid_rgb,
-                                entry.opacity,
-                            )
-                        }
-                    };
-                    if let Some(cm) = m_opt {
-                        cpu_meshes.push(cm);
-                    }
-                }
-                if let Some(merged) = CpuVolumeMesh::merge(&cpu_meshes) {
-                    self.gpu_volume = GpuVolumeMesh::from_cpu_mesh(&ctx.device, &merged);
-                    self.app.qc_studio.last_triangle_count =
-                        self.gpu_volume.as_ref().map(|m| m.triangle_count).unwrap_or(0);
-                }
+                self.gpu_volume = self.app.qc_studio.build_gpu_mesh(&ctx.device);
                 self.app.pending_volume_rebuild = false;
             }
         }
@@ -1283,7 +1251,12 @@ impl ApplicationHandler for MolNovaWindowApp {
                 renderer.config.licorice_mode = self.app.licorice_mode;
                 let use_layer_compiler = self.app.multi_layer_enabled
                     || self.app.hide_hydrogens
-                    || !self.app.selection_panel.hidden_atoms.is_empty();
+                    || !self.app.selection_panel.hidden_atoms.is_empty()
+                    || self.app.render_panel.representation
+                        == molnova_render::renderer::RepresentationMode::Cartoon;
+                if let Some(cm) = self.pending_cartoon_mesh.take() {
+                    renderer.set_cartoon_mesh(Some(cm));
+                }
                 renderer.config.multi_layer_baked = use_layer_compiler;
                 renderer.config.key_light_azimuth_deg = self.app.key_light_azimuth_deg;
                 renderer.config.key_light_elevation_deg = self.app.key_light_elevation_deg;
@@ -1389,7 +1362,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                                             crate::layers::LayerDrawMode::Points
                                         }
                                         molnova_render::renderer::RepresentationMode::Cartoon => {
-                                            crate::layers::LayerDrawMode::BallStick
+                                            crate::layers::LayerDrawMode::Cartoon
                                         }
                                     }
                                 };
@@ -1409,6 +1382,16 @@ impl ApplicationHandler for MolNovaWindowApp {
 
                         let upload_res = if use_layer_compiler
                         {
+                            let cm = crate::layers::compile_cartoon_layers_to_gpu(
+                                &ctx.device,
+                                mol,
+                                &active_layers,
+                                &self.app.custom_colors,
+                                sel_opt,
+                                &self.app.selection_panel.hidden_atoms,
+                                &self.app.soft_deleted_atoms,
+                            );
+                            renderer.set_cartoon_mesh(cm);
                             crate::layers::compile_layers_to_gpu(
                                 &ctx.device,
                                 &ctx.queue,
@@ -1421,6 +1404,7 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 self.app.hide_hydrogens,
                             )
                         } else {
+                            renderer.set_cartoon_mesh(None);
                             let licorice_r = if self.app.licorice_mode {
                                 Some(self.app.bond_radius)
                             } else {
@@ -1513,7 +1497,17 @@ impl ApplicationHandler for MolNovaWindowApp {
                         match upload_res {
                             Ok((scene, bonds)) => {
                                 if load_finished {
-                                    renderer.camera.fit_bounds(scene.bounds.0, scene.bounds.1);
+                                    let fit_b = if scene.atom_count > 0 {
+                                        scene.bounds
+                                    } else if let Some((mn, mx)) = mol.bounding_box() {
+                                        (
+                                            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                                            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+                                        )
+                                    } else {
+                                        scene.bounds
+                                    };
+                                    renderer.camera.fit_bounds(fit_b.0, fit_b.1);
                                     self.app.camera = renderer.camera.clone();
                                 }
                                 let cell_color = molnova_render::colors::srgb_to_linear_rgb(
@@ -1716,7 +1710,16 @@ impl ApplicationHandler for MolNovaWindowApp {
                                     None
                                 };
                                 let png_dpi = self.app.export_studio.img_dpi.clamp(72, 2400);
-                                match renderer.render_scene_offscreen_complete_with_dpi(
+                                let dark_export = !transparent_bg
+                                    && if self.app.use_custom_bg {
+                                        (self.app.custom_bg_rgb[0] as u32
+                                            + self.app.custom_bg_rgb[1] as u32
+                                            + self.app.custom_bg_rgb[2] as u32)
+                                            < 360
+                                    } else {
+                                        self.app.dark_mode
+                                    };
+                                match renderer.render_scene_offscreen_rgba8_with_dpi(
                                     ctx,
                                     scene,
                                     self.gpu_bonds.as_ref(),
@@ -1725,12 +1728,43 @@ impl ApplicationHandler for MolNovaWindowApp {
                                     (width, height),
                                     transparent_bg,
                                     Some(png_dpi),
-                                    Some(&path),
+                                    None,
                                 ) {
-                                    Ok(_) => {
-                                        let msg = format!("已导出 PNG ({width}×{height}): {}", path.display());
-                                        self.app.export_studio.last_status = Some(msg.clone());
-                                        self.app.status_toast = Some(msg);
+                                    Ok(mut rgba) => {
+                                        let ov = crate::publication_overlay::PublicationOverlayConfig::from_qc_studio(
+                                            &self.app.qc_studio,
+                                            dark_export,
+                                        );
+                                        if ov.is_active() {
+                                            crate::publication_overlay::composite_publication_overlays(
+                                                &mut rgba,
+                                                width,
+                                                height,
+                                                &renderer.camera,
+                                                &ov,
+                                            );
+                                        }
+                                        match molnova_render::screenshot::encode_rgba8_png_with_dpi(
+                                            &rgba,
+                                            width,
+                                            height,
+                                            Some(png_dpi),
+                                            &path,
+                                        ) {
+                                            Ok(()) => {
+                                                let msg = format!(
+                                                    "已导出 {png_dpi} DPI PNG ({width}×{height}): {}",
+                                                    path.display()
+                                                );
+                                                self.app.export_studio.last_status = Some(msg.clone());
+                                                self.app.status_toast = Some(msg);
+                                            }
+                                            Err(e) => {
+                                                let msg = format!("PNG 编码失败: {e}");
+                                                self.app.export_studio.last_status = Some(msg.clone());
+                                                self.app.status_toast = Some(msg);
+                                            }
+                                        }
                                     }
                                     Err(e) => {
                                         let msg = format!("PNG 导出失败: {e}");
@@ -1761,7 +1795,16 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 } else {
                                     None
                                 };
-                                match renderer.render_scene_offscreen_complete(
+                                let dark_export = !transparent_bg
+                                    && if self.app.use_custom_bg {
+                                        (self.app.custom_bg_rgb[0] as u32
+                                            + self.app.custom_bg_rgb[1] as u32
+                                            + self.app.custom_bg_rgb[2] as u32)
+                                            < 360
+                                    } else {
+                                        self.app.dark_mode
+                                    };
+                                match renderer.render_scene_offscreen_rgba8_with_dpi(
                                     ctx,
                                     scene,
                                     self.gpu_bonds.as_ref(),
@@ -1769,16 +1812,24 @@ impl ApplicationHandler for MolNovaWindowApp {
                                     self.gpu_volume.as_ref(),
                                     (width, height),
                                     transparent_bg,
+                                    Some(dpi),
                                     None,
                                 ) {
-                                    Ok(tex) => match molnova_render::screenshot::read_texture_rgba8(
-                                        &ctx.device,
-                                        &ctx.queue,
-                                        &tex,
-                                        width,
-                                        height,
-                                    ) {
-                                        Ok(rgba) => match crate::export_studio::encode_rgba8_tiff(
+                                    Ok(mut rgba) => {
+                                        let ov = crate::publication_overlay::PublicationOverlayConfig::from_qc_studio(
+                                            &self.app.qc_studio,
+                                            dark_export,
+                                        );
+                                        if ov.is_active() {
+                                            crate::publication_overlay::composite_publication_overlays(
+                                                &mut rgba,
+                                                width,
+                                                height,
+                                                &renderer.camera,
+                                                &ov,
+                                            );
+                                        }
+                                        match crate::export_studio::encode_rgba8_tiff(
                                             &rgba, width, height, dpi,
                                         ) {
                                             Ok(bytes) => match std::fs::write(&path, bytes) {
@@ -1803,13 +1854,8 @@ impl ApplicationHandler for MolNovaWindowApp {
                                                     Some(e.clone());
                                                 self.app.status_toast = Some(e);
                                             }
-                                        },
-                                        Err(e) => {
-                                            let msg = format!("TIFF 像素回读失败: {e}");
-                                            self.app.export_studio.last_status = Some(msg.clone());
-                                            self.app.status_toast = Some(msg);
                                         }
-                                    },
+                                    }
                                     Err(e) => {
                                         let msg = format!("TIFF 离屏渲染失败: {e}");
                                         self.app.export_studio.last_status = Some(msg.clone());

@@ -135,9 +135,126 @@ pub fn encode_rgba8_png_with_dpi(
     let mut writer = encoder
         .write_header()
         .map_err(|e| RenderError::Pipeline(e.to_string()))?;
-    writer
+        writer
         .write_image_data(rgba)
         .map_err(|e| RenderError::Pipeline(e.to_string()))?;
 
     Ok(())
+}
+
+#[inline]
+fn srgb_u8_to_linear_f32(c: u8) -> f32 {
+    let s = (c as f32) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn linear_f32_to_srgb_u8(l: f32) -> u8 {
+    let c = l.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// 将透明底离屏 sRGB 渲染回读缓冲区从线性预乘 Alpha 还原为 PNG/TIFF 标准直通 (Straight) sRGB，
+/// 彻底消除透明底半透明轨道/抗锯齿边缘在白底论文排版中的二次变暗黑边。
+pub fn unpremultiply_straight_srgb_rgba8_in_place(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a_u8 = px[3];
+        if a_u8 == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else if a_u8 < 255 {
+            let a = (a_u8 as f32) / 255.0;
+            let r_lin = (srgb_u8_to_linear_f32(px[0]) / a).clamp(0.0, 1.0);
+            let g_lin = (srgb_u8_to_linear_f32(px[1]) / a).clamp(0.0, 1.0);
+            let b_lin = (srgb_u8_to_linear_f32(px[2]) / a).clamp(0.0, 1.0);
+            px[0] = linear_f32_to_srgb_u8(r_lin);
+            px[1] = linear_f32_to_srgb_u8(g_lin);
+            px[2] = linear_f32_to_srgb_u8(b_lin);
+        }
+    }
+}
+
+/// 将 `(dst_w * 2, dst_h * 2)` 超采样 (2×2 SSAA) 离屏缓冲区在线性预乘色彩空间中下采样至 `(dst_w, dst_h)` 直通 sRGB。
+/// - 当 `is_premultiplied_transparent_target == true` 时，GPU 混合器在透明清屏靶上已输出线性预乘 RGB；
+/// - 当 `is_premultiplied_transparent_target == false` 时，像素为不透明 (`a = 1.0`) 线性 RGB。
+pub fn downsample_2x_rgba8_to_straight_srgb(
+    src_2x: &[u8],
+    dst_w: u32,
+    dst_h: u32,
+    is_premultiplied_transparent_target: bool,
+) -> Vec<u8> {
+    let w = dst_w.max(1) as usize;
+    let h = dst_h.max(1) as usize;
+    let src_w = w * 2;
+    let mut out = vec![0u8; w * h * 4];
+
+    for y in 0..h {
+        let sy0 = y * 2;
+        let sy1 = sy0 + 1;
+        for x in 0..w {
+            let sx0 = x * 2;
+            let sx1 = sx0 + 1;
+            let coords = [
+                (sy0 * src_w + sx0) * 4,
+                (sy0 * src_w + sx1) * 4,
+                (sy1 * src_w + sx0) * 4,
+                (sy1 * src_w + sx1) * 4,
+            ];
+
+            let mut sum_r = 0.0f32;
+            let mut sum_g = 0.0f32;
+            let mut sum_b = 0.0f32;
+            let mut sum_a = 0.0f32;
+
+            for &idx in &coords {
+                let a = (src_2x[idx + 3] as f32) / 255.0;
+                if a > 0.0 {
+                    let rl = srgb_u8_to_linear_f32(src_2x[idx]);
+                    let gl = srgb_u8_to_linear_f32(src_2x[idx + 1]);
+                    let bl = srgb_u8_to_linear_f32(src_2x[idx + 2]);
+                    if is_premultiplied_transparent_target {
+                        // GPU ALPHA_BLENDING onto transparent Clear(0,0,0,0) already stores premultiplied linear RGB
+                        sum_r += rl;
+                        sum_g += gl;
+                        sum_b += bl;
+                    } else {
+                        sum_r += rl * a;
+                        sum_g += gl * a;
+                        sum_b += bl * a;
+                    }
+                    sum_a += a;
+                }
+            }
+
+            let dst_idx = (y * w + x) * 4;
+            let avg_a = (sum_a * 0.25).clamp(0.0, 1.0);
+            let a_u8 = (avg_a * 255.0).round() as u8;
+            if a_u8 == 0 || avg_a < 1e-4 {
+                out[dst_idx] = 0;
+                out[dst_idx + 1] = 0;
+                out[dst_idx + 2] = 0;
+                out[dst_idx + 3] = 0;
+            } else {
+                let inv_a = 1.0 / avg_a;
+                let r_straight = ((sum_r * 0.25) * inv_a).clamp(0.0, 1.0);
+                let g_straight = ((sum_g * 0.25) * inv_a).clamp(0.0, 1.0);
+                let b_straight = ((sum_b * 0.25) * inv_a).clamp(0.0, 1.0);
+                out[dst_idx] = linear_f32_to_srgb_u8(r_straight);
+                out[dst_idx + 1] = linear_f32_to_srgb_u8(g_straight);
+                out[dst_idx + 2] = linear_f32_to_srgb_u8(b_straight);
+                out[dst_idx + 3] = a_u8;
+            }
+        }
+    }
+    out
 }

@@ -16,7 +16,7 @@ use molnova_app::scene_contract::{
 };
 use molnova_render::bonds::GpuBondBuffer;
 use molnova_render::colors::srgb_to_linear_rgb;
-use molnova_render::screenshot::read_texture_rgba8;
+use molnova_render::screenshot::encode_rgba8_png_with_dpi;
 use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh};
 use molnova_render::{RenderContext, SceneRenderer};
 use serde::Deserialize;
@@ -592,7 +592,7 @@ fn execute_headless_bundle(
     let empty_set = BTreeSet::new();
     let overrides = molnova_render::colors::CustomColorOverrides::default();
 
-    let (gpu_scene, gpu_bonds) = if !bundle.molecule.atoms.is_empty() {
+    let (gpu_scene, gpu_bonds, cartoon_mesh) = if !bundle.molecule.atoms.is_empty() {
         let (sc, bd) = molnova_app::layers::compile_layers_to_gpu(
             &ctx.device,
             &ctx.queue,
@@ -605,11 +605,20 @@ fn execute_headless_bundle(
             false,
         )
         .context("failed to compile multi-layer molecular scene to GPU")?;
-        (sc, Some(bd))
+        let cm = molnova_app::layers::compile_cartoon_layers_to_gpu(
+            &ctx.device,
+            &bundle.molecule,
+            &bundle.resolved_layers,
+            &overrides,
+            None,
+            &empty_set,
+            &empty_set,
+        );
+        (sc, Some(bd), cm)
     } else {
         let sc = molnova_render::GpuScene::upload(&ctx.device, &ctx.queue, &bundle.molecule)
             .context("failed to upload empty GPU scene")?;
-        (sc, None)
+        (sc, None, None)
     };
 
     let unit_cell_box = if bundle.spec.overlays.show_unit_cell
@@ -623,7 +632,16 @@ fn execute_headless_bundle(
 
     let gpu_volume = build_gpu_volume_from_entries(&ctx.device, &bundle.loaded_volumes);
 
-    let bounds = gpu_scene.bounds;
+    let bounds = if gpu_scene.atom_count > 0 {
+        gpu_scene.bounds
+    } else if let Some((mn, mx)) = bundle.molecule.bounding_box() {
+        (
+            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+        )
+    } else {
+        gpu_scene.bounds
+    };
     let center = [
         (bounds.0[0] + bounds.1[0]) * 0.5,
         (bounds.0[1] + bounds.1[1]) * 0.5,
@@ -656,6 +674,7 @@ fn execute_headless_bundle(
         renderer.config.ambient_ao = bundle.ambient_ao;
         renderer.config.specular_strength = bundle.specular_strength;
         renderer.config.multi_layer_baked = true;
+        renderer.set_cartoon_mesh(cartoon_mesh);
         if let Some(az) = bundle.spec.lighting.key_light_azimuth_deg {
             renderer.config.key_light_azimuth_deg = az;
         }
@@ -720,8 +739,8 @@ fn execute_headless_bundle(
             .to_ascii_lowercase();
         let is_tiff = matches!(ext.as_str(), "tif" | "tiff");
 
-        let tex = renderer
-            .render_scene_offscreen_complete_with_dpi(
+        let mut rgba = renderer
+            .render_scene_offscreen_rgba8_with_dpi(
                 &ctx,
                 &gpu_scene,
                 gpu_bonds.as_ref(),
@@ -730,7 +749,7 @@ fn execute_headless_bundle(
                 (width, height),
                 transparent_bg,
                 Some(dpi),
-                if is_tiff { None } else { Some(out_path) },
+                None,
             )
             .with_context(|| {
                 format!(
@@ -739,18 +758,41 @@ fn execute_headless_bundle(
                 )
             })?;
 
+        let dark_canvas = matches!(
+            bundle.background,
+            ResolvedBackground::SolidRgb([r, g, b]) if (r as u32 + g as u32 + b as u32) < 360
+        );
+        let overlay_cfg =
+            molnova_app::publication_overlay::PublicationOverlayConfig::from_headless_bundle(
+                bundle.spec.overlays.show_colorbar,
+                bundle.spec.overlays.show_scale_bar,
+                bundle.spec.overlays.colorbar_unit.as_deref(),
+                &bundle.loaded_volumes,
+                dark_canvas,
+            );
+        if overlay_cfg.is_active() {
+            molnova_app::publication_overlay::composite_publication_overlays(
+                &mut rgba,
+                width,
+                height,
+                &renderer.camera,
+                &overlay_cfg,
+            );
+        }
+
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
         if is_tiff {
-            let rgba = read_texture_rgba8(&ctx.device, &ctx.queue, &tex, width, height)
-                .context("failed to read back offscreen texture for TIFF encoding")?;
             let tiff_bytes =
                 molnova_app::export_studio::encode_rgba8_tiff(&rgba, width, height, dpi)
                     .map_err(|e| anyhow::anyhow!("TIFF encoding failed: {e}"))?;
-            if let Some(parent) = out_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
             std::fs::write(out_path, tiff_bytes)?;
+        } else {
+            encode_rgba8_png_with_dpi(&rgba, width, height, Some(dpi), out_path)
+                .map_err(|e| anyhow::anyhow!("PNG encoding failed: {e}"))?;
         }
 
         if !out_path.is_file() {

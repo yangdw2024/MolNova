@@ -179,9 +179,15 @@ class ScientificCliMatrixTest(unittest.TestCase):
         self.assertEqual(cap["product"], "MolNova")
         self.assertIn("molnova.scene.v1", cap["schemas"])
         self.assertIn("dmtj", cap["trajectory_formats"])
+        self.assertIn("cif", cap["structure_formats"])
+        self.assertIn("mmcif", cap["structure_formats"])
         self.assertTrue(cap["dual_cube_mapping"])
         self.assertTrue(cap["png_phys_dpi"])
         self.assertTrue(cap["transparent_ssao"])
+        self.assertTrue(cap["wboit_translucency"])
+        self.assertTrue(cap["offscreen_ssaa_2x"])
+        self.assertTrue(cap["embedded_publication_overlays"])
+        self.assertTrue(cap["cartoon_layers"])
         self.assertTrue(cap["gui_scene_preload"])
 
     def test_golden_fixture_manifest_atom_counts(self) -> None:
@@ -380,6 +386,165 @@ class ScientificCliMatrixTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             meta = json.loads(proc.stdout)
             self.assertEqual(meta["atom_count"], 2)
+
+    def test_cif_crystallographic_symmetry_and_mmcif_multilayer_cartoon(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="molnova_cif_cartoon_") as td:
+            tdir = Path(td)
+            # 1. Crystallographic CIF with parenthesized uncertainties, oxidation state, and symmetry expansion
+            cif_text = """data_nacl_rocksalt
+_cell_length_a 5.6402(4)
+_cell_length_b 5.6402(4)
+_cell_length_c 5.6402(4)
+_cell_angle_alpha 90.0
+_cell_angle_beta  90.0
+_cell_angle_gamma 90.0
+loop_
+_space_group_symop_operation_xyz
+  'x, y, z'
+  'x, y+1/2, z+1/2'
+  'x+1/2, y, z+1/2'
+  'x+1/2, y+1/2, z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+  Na1 Na1+ 0.0000(1) 0.0000(1) 0.0000(1)
+  Cl1 Cl1- 0.5000(1) 0.5000(1) 0.5000(1)
+"""
+            cif_path = tdir / "nacl.cif"
+            cif_path.write_text(cif_text, encoding="utf-8")
+            cif_png = tdir / "nacl_cell.png"
+            proc_cif = run_cli(
+                self.binary,
+                ["--open", str(cif_path), "--render-out", str(cif_png), "--scene-json", "-"],
+            )
+            self.assertEqual(proc_cif.returncode, 0, proc_cif.stderr)
+            meta_cif = json.loads(proc_cif.stdout)
+            self.assertEqual(meta_cif["atom_count"], 8, "FCC rocksalt CIF must expand 2 asymmetric atoms to 8")
+            self.assertEqual(meta_cif["element_counts"].get("Na"), 4)
+            self.assertEqual(meta_cif["element_counts"].get("Cl"), 4)
+            self.assertTrue(cif_png.is_file() and cif_png.stat().st_size > 400)
+
+            # 2. PDBx/mmCIF peptide + hetero ligand rendered with Cartoon + BallStick layers
+            mmcif_lines = [
+                "data_peptide_ligand",
+                "loop_",
+                "_atom_site.group_PDB",
+                "_atom_site.id",
+                "_atom_site.type_symbol",
+                "_atom_site.label_atom_id",
+                "_atom_site.label_comp_id",
+                "_atom_site.label_asym_id",
+                "_atom_site.label_seq_id",
+                "_atom_site.Cartn_x",
+                "_atom_site.Cartn_y",
+                "_atom_site.Cartn_z",
+                "_atom_site.pdbx_PDB_model_num",
+            ]
+            aid = 1
+            for r_idx in range(1, 9):
+                ang = (r_idx - 1) * 1.745
+                cx = 2.3 * math.cos(ang)
+                cy = 2.3 * math.sin(ang)
+                cz = (r_idx - 1) * 1.50
+                for aname, el, dx, dy, dz in (
+                    ("N", "N", -0.45, -0.25, -0.48),
+                    ("CA", "C", 0.00, 0.00, 0.00),
+                    ("C", "C", 0.42, 0.30, 0.52),
+                    ("O", "O", 0.48, 0.35, 1.72),
+                ):
+                    mmcif_lines.append(
+                        f"ATOM {aid} {el} {aname} ALA A {r_idx} {cx+dx:.3f} {cy+dy:.3f} {cz+dz:.3f} 1"
+                    )
+                    aid += 1
+            # Hetero ligand (2 bonded atoms)
+            mmcif_lines.append(f"HETATM {aid} C C1 LIG B . 6.200 0.000 4.500 1")
+            mmcif_lines.append(f"HETATM {aid+1} O O1 LIG B . 7.420 0.000 4.500 1")
+            mmcif_path = tdir / "complex.mmcif"
+            mmcif_path.write_text("\n".join(mmcif_lines) + "\n", encoding="utf-8")
+
+            scene_mmcif = {
+                "schema": "molnova.scene.v1",
+                "background": "transparent",
+                "projection": "orthographic",
+                "resolution": [480, 360],
+                "dpi": 600,
+                "inputs": {"structure": "complex.mmcif"},
+                "layers": [
+                    {"name": "Protein Cartoon", "selection": "protein", "style": "cartoon", "color_mode": "chain"},
+                    {"name": "Bound Ligand", "selection": "ligand", "style": "cpk_ball_stick", "color_mode": "element"},
+                ],
+                "overlays": {"show_scale_bar": True},
+            }
+            s_path = tdir / "complex_scene.json"
+            s_path.write_text(json.dumps(scene_mmcif), encoding="utf-8")
+            out_complex = tdir / "complex_600dpi.png"
+            proc_mm = run_cli(
+                self.binary,
+                ["render", "--scene", str(s_path), "--render-out", str(out_complex), "--scene-json", "-"],
+            )
+            self.assertEqual(proc_mm.returncode, 0, proc_mm.stderr)
+            meta_mm = json.loads(proc_mm.stdout)
+            self.assertEqual(meta_mm["atom_count"], 34)
+            self.assertEqual(meta_mm["layer_count"], 2)
+            self.assertTrue(out_complex.is_file() and out_complex.stat().st_size > 1200)
+
+    def test_scene_v1_embedded_colorbar_scalebar_and_multisurface_wboit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="molnova_overlays_") as td:
+            tdir = Path(td)
+            write_synthetic_water_dual_cubes(tdir)
+            base_scene = {
+                "schema": "molnova.scene.v1",
+                "background": "transparent",
+                "projection": "orthographic",
+                "resolution": [560, 420],
+                "dpi": 600,
+                "inputs": {
+                    "structure": "",
+                    "volumetric_cubes": [
+                        {
+                            "label": "Outer ESP Shell",
+                            "path": "density.cub",
+                            "color_cube": "totesp.cub",
+                            "isovalue": 0.035,
+                            "colormap": "bwr",
+                            "range": [-0.03, 0.03],
+                            "opacity": 0.55,
+                        },
+                        {
+                            "label": "Inner Core Density",
+                            "path": "density.cub",
+                            "mode": "single_isosurface",
+                            "isovalue": 0.14,
+                            "solid_color": "#22C55E",
+                            "opacity": 0.75,
+                        },
+                    ],
+                },
+                "overlays": {"show_colorbar": False, "show_scale_bar": False},
+            }
+            s_plain = tdir / "plain.json"
+            s_plain.write_text(json.dumps(base_scene), encoding="utf-8")
+            png_plain = tdir / "plain.png"
+            p1 = run_cli(self.binary, ["render", "--scene", str(s_plain), "--render-out", str(png_plain), "--scene-json", "-"])
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            m1 = json.loads(p1.stdout)
+            self.assertEqual(m1["cube"]["surface_count"], 2)
+
+            base_scene["overlays"] = {"show_colorbar": True, "show_scale_bar": True}
+            s_ov = tdir / "with_overlays.json"
+            s_ov.write_text(json.dumps(base_scene), encoding="utf-8")
+            png_ov = tdir / "with_overlays.png"
+            p2 = run_cli(self.binary, ["render", "--scene", str(s_ov), "--render-out", str(png_ov)])
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            self.assertNotEqual(
+                png_plain.read_bytes(),
+                png_ov.read_bytes(),
+                "Embedded 600 DPI colorbar & scale bar must alter exported PNG pixels",
+            )
+            self.assertGreater(png_ov.stat().st_size, png_plain.stat().st_size)
 
     def test_negative_scientific_and_security_guards_fail_closed(self) -> None:
         valid_gro = FIXTURES_DIR / "minimal.gro"

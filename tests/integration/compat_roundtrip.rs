@@ -57,9 +57,13 @@ fn verify_p6_12_full_compat_matrix_roundtrip_malformed_and_ui_policy() {
             );
         }
     }
-    // 不支持格式（如 .cif / .nc / 任意 .py）不得出现在 UI Supported 注册表中
+    // v4.3.3 原生支持 .cif / .mmcif 晶体与生物大分子结构；不支持格式（如 .nc / .prmtop / 任意 .py）不得出现在 UI Supported 注册表中
     assert_eq!(
-        FormatRegistry::detect_with_magic(Some("cif"), b"data_1abc\n_atom_site", None),
+        FormatRegistry::detect_with_magic(Some("cif"), b"data_1abc\n_atom_site_label", None),
+        SupportedFormat::Cif
+    );
+    assert_eq!(
+        FormatRegistry::detect_with_magic(Some("prmtop"), b"%VERSION  VERSION_STAMP", None),
         SupportedFormat::Unknown
     );
     assert_eq!(

@@ -15,11 +15,11 @@ name = "molnova"
 path = "src/main.rs"
 
 [dependencies]
-molnova-core = { path = "../molnova-core", version = "4.3.2" }
-molnova-io = { path = "../molnova-io", version = "4.3.2" }
-molnova-render = { path = "../molnova-render", version = "4.3.2" }
-molnova-science = { path = "../molnova-science", version = "4.3.2" }
-molnova-compat = { path = "../molnova-compat", version = "4.3.2" }
+molnova-core = { path = "../molnova-core", version = "4.3.3" }
+molnova-io = { path = "../molnova-io", version = "4.3.3" }
+molnova-render = { path = "../molnova-render", version = "4.3.3" }
+molnova-science = { path = "../molnova-science", version = "4.3.3" }
+molnova-compat = { path = "../molnova-compat", version = "4.3.3" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -32,6 +32,7 @@ egui-wgpu.workspace = true
 egui-winit.workspace = true
 winit.workspace = true
 nalgebra.workspace = true
+ab_glyph = "0.2.32"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs = "0.11"

@@ -12,6 +12,7 @@
 //! - `lammps`: LAMMPS dump 文本轨迹解析器 (F7-02)
 //! - `xdatcar`: VASP XDATCAR 晶格与直接坐标轨迹解析器 (F7-02)
 
+pub mod cif;
 pub mod cube;
 pub mod dcd;
 pub mod dx;
@@ -32,6 +33,7 @@ pub mod xdatcar;
 pub mod xsf;
 pub mod xyz;
 
+pub use cif::{looks_like_cif, parse_cif};
 pub use cube::{
     BOHR_TO_ANGSTROM, CubeAtom, CubeData, parse_cube, parse_cube_streaming_to_disk, write_cube,
 };
@@ -57,7 +59,7 @@ pub use psf::{
 };
 pub use registry::{
     FormatCapability, FormatDescriptor, FormatId, FormatRegistry, FormatSupportStatus, ImportError,
-    SupportedFormat, feed_molecule_to_sink, import_to_atom_batch_sink,
+    SupportedFormat, feed_molecule_to_sink, import_molecule_cancellable, import_to_atom_batch_sink,
 };
 pub use selection_dsl::{
     Axis, CompOp, SelectionAst, SelectionBitset, SelectionError, evaluate_selection,

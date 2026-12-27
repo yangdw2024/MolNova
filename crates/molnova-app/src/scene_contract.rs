@@ -503,6 +503,7 @@ pub fn convert_layer_spec(idx: usize, spec: &SceneLayerSpec) -> Result<VisualLay
         "spacefill" | "vdw" | "spheres" => LayerDrawMode::Spacefill,
         "wireframe" | "lines" | "line" => LayerDrawMode::Wireframe,
         "points" | "point" => LayerDrawMode::Points,
+        "cartoon" | "newcartoon" | "ribbon" | "ribbons" => LayerDrawMode::Cartoon,
         other => bail!("layer[{idx}] unsupported style '{other}'"),
     };
 
@@ -849,8 +850,17 @@ impl PreparedSceneBundle {
                 }
                 m_opt.unwrap_or_default()
             } else {
-                molnova_io::load::load_file(&sp)
-                    .with_context(|| format!("failed to parse molecular file: {}", sp.display()))?
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let (_fmt, mut imported) =
+                    molnova_compat::import_molecule_cancellable(&sp, &cancel, &mut |_| {})
+                        .map_err(|e| anyhow::anyhow!("{e}"))
+                        .with_context(|| {
+                            format!("failed to parse molecular file: {}", sp.display())
+                        })?;
+                if imported.source_sha256.is_none() {
+                    imported.source_sha256 = Some(sha.clone());
+                }
+                imported
             };
             mol.validate()
                 .with_context(|| "molecule validation failed")?;
@@ -996,7 +1006,7 @@ pub fn capabilities_manifest_json() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "schemas": [SCENE_SCHEMA_V1],
         "style_contracts": ["ecofig.style.v1"],
-        "structure_formats": ["pdb", "gro", "xyz", "mol", "sdf", "mol2", "pqr", "poscar", "cub", "cube"],
+        "structure_formats": ["pdb", "gro", "cif", "mmcif", "xyz", "mol", "sdf", "mol2", "pqr", "poscar", "cub", "cube"],
         "trajectory_formats": ["xtc", "dmtj", "gro"],
         "volume_formats": ["cub", "cube"],
         "dual_cube_mapping": true,
@@ -1004,6 +1014,10 @@ pub fn capabilities_manifest_json() -> Value {
         "export_image_formats": ["png", "tiff"],
         "png_phys_dpi": true,
         "transparent_ssao": true,
+        "wboit_translucency": true,
+        "offscreen_ssaa_2x": true,
+        "embedded_publication_overlays": true,
+        "cartoon_layers": true,
         "gui_scene_preload": true,
         "headless_batch_render": true
     })

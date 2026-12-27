@@ -14,7 +14,7 @@ use molnova_core::bond::{BondOrder, BondOrigin};
 use molnova_core::molecule::Molecule;
 use molnova_core::volume::VolumeGrid;
 use molnova_render::camera::{Camera, ProjectionMode};
-use molnova_render::volume::{GpuVolumeMesh, SurfaceColorMap};
+use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh, SurfaceColorMap};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -236,10 +236,32 @@ pub struct QcStudioAction {
     pub apply_vmd_white_paper: bool,
 }
 
-/// 量子化学 & 体数据等值面工作台状态
+/// 单个可独立调节与开关的体数据等值面槽位（支持多轨道 HOMO+LUMO 或 ESP+RDG 叠加共绘）
+#[derive(Debug, Clone)]
+pub struct QcVolumeSlot {
+    pub label: String,
+    pub enabled: bool,
+    pub mode: QcSurfaceMode,
+    pub surface_cube_path: Option<PathBuf>,
+    pub color_cube_path: Option<PathBuf>,
+    pub surface_grid: Option<VolumeGrid>,
+    pub color_grid: Option<VolumeGrid>,
+    pub isovalue: f32,
+    pub opacity: f32,
+    pub pos_lobe_rgb: [u8; 3],
+    pub neg_lobe_rgb: [u8; 3],
+    pub solid_rgb: [u8; 3],
+    pub colormap: SurfaceColorMap,
+    pub color_min_au: f32,
+    pub color_max_au: f32,
+}
+
+/// 量子化学 & 体数据等值面工作台状态（支持多槽位独立调控与合并 WBOIT 渲染）
 #[derive(Debug)]
 pub struct QcVolumeStudio {
     pub enabled: bool,
+    pub slots: Vec<QcVolumeSlot>,
+    pub active_slot_idx: usize,
     pub mode: QcSurfaceMode,
     pub surface_cube_path: Option<PathBuf>,
     pub color_cube_path: Option<PathBuf>,
@@ -273,6 +295,8 @@ impl Default for QcVolumeStudio {
     fn default() -> Self {
         Self {
             enabled: true,
+            slots: Vec::new(),
+            active_slot_idx: 0,
             mode: QcSurfaceMode::EspMappedSurface,
             surface_cube_path: None,
             color_cube_path: None,
@@ -367,47 +391,277 @@ pub fn load_cube_from_file(path: &Path) -> Result<(CubeData, Option<Molecule>), 
 }
 
 impl QcVolumeStudio {
-    /// 根据当前模式和已加载的 Cube 数据实时重建 GPU 等值面网格
-    pub fn build_gpu_mesh(&mut self, device: &wgpu::Device) -> Option<GpuVolumeMesh> {
+    fn current_fields_as_slot(&self, label: String, enabled: bool) -> QcVolumeSlot {
+        QcVolumeSlot {
+            label,
+            enabled,
+            mode: self.mode,
+            surface_cube_path: self.surface_cube_path.clone(),
+            color_cube_path: self.color_cube_path.clone(),
+            surface_grid: self.surface_grid.clone(),
+            color_grid: self.color_grid.clone(),
+            isovalue: self.isovalue,
+            opacity: self.opacity,
+            pos_lobe_rgb: self.pos_lobe_rgb,
+            neg_lobe_rgb: self.neg_lobe_rgb,
+            solid_rgb: self.solid_rgb,
+            colormap: self.colormap,
+            color_min_au: self.color_min_au,
+            color_max_au: self.color_max_au,
+        }
+    }
+
+    /// 将当前面板实时编辑字段同步回 `slots[active_slot_idx]`（绝不覆盖其他槽位）
+    pub fn sync_active_fields_to_slot(&mut self) {
+        if self.slots.is_empty() {
+            if self.surface_grid.is_some() || self.surface_cube_path.is_some() {
+                let lbl = self
+                    .surface_cube_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Surface 1")
+                    .to_string();
+                self.slots.push(self.current_fields_as_slot(lbl, true));
+                self.active_slot_idx = 0;
+            }
+            return;
+        }
+        if self.active_slot_idx >= self.slots.len() {
+            self.active_slot_idx = self.slots.len() - 1;
+        }
+        let existing_lbl = self.slots[self.active_slot_idx].label.clone();
+        let existing_en = self.slots[self.active_slot_idx].enabled;
+        self.slots[self.active_slot_idx] = self.current_fields_as_slot(existing_lbl, existing_en);
+    }
+
+    fn apply_slot_to_active_fields(&mut self, idx: usize) {
+        if let Some(s) = self.slots.get(idx).cloned() {
+            self.active_slot_idx = idx;
+            self.mode = s.mode;
+            self.surface_cube_path = s.surface_cube_path;
+            self.color_cube_path = s.color_cube_path;
+            self.surface_grid = s.surface_grid;
+            self.color_grid = s.color_grid;
+            self.isovalue = s.isovalue;
+            self.opacity = s.opacity;
+            self.pos_lobe_rgb = s.pos_lobe_rgb;
+            self.neg_lobe_rgb = s.neg_lobe_rgb;
+            self.solid_rgb = s.solid_rgb;
+            self.colormap = s.colormap;
+            self.color_min_au = s.color_min_au;
+            self.color_max_au = s.color_max_au;
+        }
+    }
+
+    /// 切换当前活动体数据槽位（自动保存旧槽位参数并加载新槽位参数）
+    pub fn select_slot(&mut self, idx: usize) {
+        if idx < self.slots.len() {
+            self.sync_active_fields_to_slot();
+            self.apply_slot_to_active_fields(idx);
+        }
+    }
+
+    /// 新增一个空白等值面槽位并切至该槽位（最多 4 个槽位，对齐 `MAX_VOLUMETRIC_SURFACES`）
+    pub fn add_empty_slot(&mut self) {
+        self.sync_active_fields_to_slot();
+        if self.slots.len() >= crate::scene_contract::MAX_VOLUMETRIC_SURFACES {
+            return;
+        }
+        let next_num = self.slots.len() + 1;
+        let new_slot = QcVolumeSlot {
+            label: format!("Surface {next_num}"),
+            enabled: true,
+            mode: QcSurfaceMode::DualLobeOrbital,
+            surface_cube_path: None,
+            color_cube_path: None,
+            surface_grid: None,
+            color_grid: None,
+            isovalue: 0.03,
+            opacity: 0.72,
+            pos_lobe_rgb: [224, 62, 62],
+            neg_lobe_rgb: [42, 118, 232],
+            solid_rgb: [56, 189, 248],
+            colormap: SurfaceColorMap::BwrEsp,
+            color_min_au: -0.03,
+            color_max_au: 0.03,
+        };
+        self.slots.push(new_slot);
+        let new_idx = self.slots.len() - 1;
+        self.apply_slot_to_active_fields(new_idx);
+    }
+
+    /// 删除当前活动槽位（若仅剩 1 个槽位则清空体数据）
+    pub fn remove_active_slot(&mut self) {
+        if self.slots.len() <= 1 {
+            self.slots.clear();
+            self.active_slot_idx = 0;
+            self.surface_cube_path = None;
+            self.color_cube_path = None;
+            self.surface_grid = None;
+            self.color_grid = None;
+            self.last_triangle_count = 0;
+            return;
+        }
+        let idx = self.active_slot_idx.min(self.slots.len() - 1);
+        self.slots.remove(idx);
+        let next_idx = idx.min(self.slots.len() - 1);
+        self.apply_slot_to_active_fields(next_idx);
+    }
+
+    /// 从 `molnova.scene.v1` 已解析的多表面数组完整导入全部槽位（不再丢失第 2+ 表面）
+    pub fn load_slots_from_entries(&mut self, entries: &[crate::scene_contract::LoadedVolumeEntry]) {
+        self.slots.clear();
+        self.active_slot_idx = 0;
+        if entries.is_empty() {
+            return;
+        }
+        self.enabled = true;
+        for (idx, e) in entries.iter().enumerate() {
+            let lbl = e
+                .spec
+                .label
+                .clone()
+                .or_else(|| {
+                    e.resolved_surface_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| format!("Surface {}", idx + 1));
+            self.slots.push(QcVolumeSlot {
+                label: lbl,
+                enabled: true,
+                mode: e.qc_mode,
+                surface_cube_path: Some(e.resolved_surface_path.clone()),
+                color_cube_path: e.resolved_color_path.clone(),
+                surface_grid: Some(e.surface_grid.clone()),
+                color_grid: e.color_grid.clone(),
+                isovalue: e.spec.isovalue,
+                opacity: e.opacity,
+                pos_lobe_rgb: e.pos_lobe_rgb,
+                neg_lobe_rgb: e.neg_lobe_rgb,
+                solid_rgb: e.solid_rgb,
+                colormap: e.colormap,
+                color_min_au: e.range_au[0],
+                color_max_au: e.range_au[1],
+            });
+        }
+        self.apply_slot_to_active_fields(0);
+    }
+
+    /// 返回叠加了最新活动面板参数的所有非空槽位快照
+    pub fn snapshot_slots(&self) -> Vec<QcVolumeSlot> {
+        if self.slots.is_empty() {
+            if self.surface_grid.is_some() || self.surface_cube_path.is_some() {
+                return vec![self.current_fields_as_slot("QC Studio Surface".to_string(), true)];
+            }
+            return Vec::new();
+        }
+        let mut out = self.slots.clone();
+        let idx = self.active_slot_idx.min(out.len() - 1);
+        let lbl = out[idx].label.clone();
+        let en = out[idx].enabled;
+        out[idx] = self.current_fields_as_slot(lbl, en);
+        out
+    }
+
+    /// 提取当前应当绘制在离屏导出图上的出版级色标棒配置（若开启了 `show_colorbar_hud`）
+    pub fn active_publication_colorbar_spec(
+        &self,
+    ) -> Option<crate::publication_overlay::PublicationColorbarSpec> {
+        if !self.enabled || !self.show_colorbar_hud {
+            return None;
+        }
+        let snap = self.snapshot_slots();
+        let chosen = snap
+            .get(self.active_slot_idx)
+            .filter(|s| {
+                s.enabled
+                    && s.color_grid.is_some()
+                    && matches!(
+                        s.mode,
+                        QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction
+                    )
+            })
+            .or_else(|| {
+                snap.iter().find(|s| {
+                    s.enabled
+                        && s.color_grid.is_some()
+                        && matches!(
+                            s.mode,
+                            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction
+                        )
+                })
+            })?;
+        Some(crate::publication_overlay::PublicationColorbarSpec {
+            is_esp_dual_unit: chosen.mode == QcSurfaceMode::EspMappedSurface,
+            colormap: chosen.colormap,
+            min_au: chosen.color_min_au,
+            max_au: chosen.color_max_au,
+            unit_override: None,
+        })
+    }
+
+    /// 提取所有启用槽位的合并 CPU 等值面网格（支持无 GPU 设备下的单元测试与多表面合并上传）
+    pub fn build_merged_cpu_mesh(&mut self) -> Option<CpuVolumeMesh> {
         if !self.enabled {
             self.last_triangle_count = 0;
             return None;
         }
-        let surf = self.surface_grid.as_ref()?;
-        let mesh = match self.mode {
-            QcSurfaceMode::DualLobeOrbital => GpuVolumeMesh::from_dual_lobe_orbitals(
-                device,
-                surf,
-                self.isovalue,
-                self.pos_lobe_rgb,
-                self.neg_lobe_rgb,
-                self.opacity,
-            ),
-            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
-                GpuVolumeMesh::from_mapped_surface(
-                    device,
-                    surf,
-                    self.color_grid.as_ref(),
-                    self.isovalue,
-                    self.color_min_au,
-                    self.color_max_au,
-                    self.colormap,
-                    self.solid_rgb,
-                    self.opacity,
-                )
+        self.sync_active_fields_to_slot();
+        let mut cpu_meshes = Vec::new();
+        for slot in &self.slots {
+            if !slot.enabled {
+                continue;
             }
-            QcSurfaceMode::SingleIsosurface => GpuVolumeMesh::from_mapped_surface(
-                device,
-                surf,
-                None,
-                self.isovalue,
-                self.color_min_au,
-                self.color_max_au,
-                self.colormap,
-                self.solid_rgb,
-                self.opacity,
-            ),
-        };
+            let Some(ref surf) = slot.surface_grid else {
+                continue;
+            };
+            let m_opt = match slot.mode {
+                QcSurfaceMode::DualLobeOrbital => CpuVolumeMesh::from_dual_lobe_orbitals(
+                    surf,
+                    slot.isovalue,
+                    slot.pos_lobe_rgb,
+                    slot.neg_lobe_rgb,
+                    slot.opacity,
+                ),
+                QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                    CpuVolumeMesh::from_mapped_surface(
+                        surf,
+                        slot.color_grid.as_ref(),
+                        slot.isovalue,
+                        slot.color_min_au,
+                        slot.color_max_au,
+                        slot.colormap,
+                        slot.solid_rgb,
+                        slot.opacity,
+                    )
+                }
+                QcSurfaceMode::SingleIsosurface => CpuVolumeMesh::from_mapped_surface(
+                    surf,
+                    None,
+                    slot.isovalue,
+                    slot.color_min_au,
+                    slot.color_max_au,
+                    slot.colormap,
+                    slot.solid_rgb,
+                    slot.opacity,
+                ),
+            };
+            if let Some(cm) = m_opt {
+                cpu_meshes.push(cm);
+            }
+        }
+        let merged = CpuVolumeMesh::merge(&cpu_meshes);
+        self.last_triangle_count = merged.as_ref().map(|m| m.indices.len() / 3).unwrap_or(0);
+        merged
+    }
+
+    /// 根据当前所有启用槽位实时合并重建 GPU 等值面网格（配合 WBOIT 无序透明管线同屏渲染）
+    pub fn build_gpu_mesh(&mut self, device: &wgpu::Device) -> Option<GpuVolumeMesh> {
+        let merged = self.build_merged_cpu_mesh()?;
+        let mesh = GpuVolumeMesh::from_cpu_mesh(device, &merged);
         self.last_triangle_count = mesh.as_ref().map(|m| m.triangle_count).unwrap_or(0);
         mesh
     }
@@ -445,6 +699,8 @@ impl QcVolumeStudio {
 
     /// Reset per-molecule volumetric grids while preserving user Multiwfn binary config.
     pub fn reset_per_molecule_grids(&mut self) {
+        self.slots.clear();
+        self.active_slot_idx = 0;
         self.surface_cube_path = None;
         self.color_cube_path = None;
         self.surface_grid = None;
@@ -571,6 +827,55 @@ impl QcVolumeStudio {
                 "GPU Isosurfaces (Orbitals / ESP / RDG)"
             }),
             |ui| {
+                self.sync_active_fields_to_slot();
+                if !self.slots.is_empty() {
+                    let mut clicked_idx = None;
+                    let mut toggled_rebuild = false;
+                    let mut add_clicked = false;
+                    let mut remove_clicked = false;
+                    let slot_len = self.slots.len();
+                    let cur_idx = self.active_slot_idx;
+                    ui.horizontal_wrapped(|ui| {
+                        for idx in 0..slot_len {
+                            let is_cur = idx == cur_idx;
+                            if ui.checkbox(&mut self.slots[idx].enabled, "").changed() {
+                                toggled_rebuild = true;
+                            }
+                            let tab_lbl = format!("#{} {}", idx + 1, self.slots[idx].label);
+                            if ui.selectable_label(is_cur, tab_lbl).clicked() && !is_cur {
+                                clicked_idx = Some(idx);
+                            }
+                        }
+                        if slot_len < crate::scene_contract::MAX_VOLUMETRIC_SURFACES
+                            && ui
+                                .small_button(if zh { "+ 叠加层" } else { "+ Slot" })
+                                .clicked()
+                        {
+                            add_clicked = true;
+                        }
+                        if slot_len > 1
+                            && ui
+                                .small_button(if zh { "移除当前" } else { "Remove" })
+                                .clicked()
+                        {
+                            remove_clicked = true;
+                        }
+                    });
+                    if let Some(idx) = clicked_idx {
+                        self.select_slot(idx);
+                    }
+                    if add_clicked {
+                        self.add_empty_slot();
+                    }
+                    if remove_clicked {
+                        self.remove_active_slot();
+                        act.rebuild_volume_mesh = true;
+                    }
+                    if toggled_rebuild {
+                        act.rebuild_volume_mesh = true;
+                    }
+                    ui.add_space(4.0);
+                }
                 ui.horizontal_wrapped(|ui| {
                     for m in QcSurfaceMode::ALL {
                         if ui
@@ -1183,5 +1488,58 @@ mod tests {
         assert!(detect_multiwfn_version_warning(v38).is_none());
         let v26 = "Multiwfn 2026.12.11 release banner\n";
         assert!(detect_multiwfn_version_warning(v26).is_some());
+    }
+
+    #[test]
+    fn multi_slot_volume_studio_retains_and_merges_multiple_surfaces() {
+        let make_sphere_grid = |cx: f64, sign: f32| -> VolumeGrid {
+            let n = 12usize;
+            let step = 0.6f64;
+            let origin = [-3.3 + cx, -3.3, -3.3];
+            let mut data = Vec::with_capacity(n * n * n);
+            for ix in 0..n {
+                let x = -3.3 + ix as f64 * step;
+                for iy in 0..n {
+                    let y = -3.3 + iy as f64 * step;
+                    for iz in 0..n {
+                        let z = -3.3 + iz as f64 * step;
+                        let r2 = x * x + y * y + z * z;
+                        data.push(sign * ((-r2 / 2.2).exp() as f32));
+                    }
+                }
+            }
+            VolumeGrid::new(
+                [n, n, n],
+                origin,
+                [[step, 0.0, 0.0], [0.0, step, 0.0], [0.0, 0.0, step]],
+                data,
+                "SlotGrid",
+            )
+            .expect("grid")
+        };
+
+        let mut qc = QcVolumeStudio::default();
+        qc.switch_mode(QcSurfaceMode::SingleIsosurface);
+        qc.surface_cube_path = Some(PathBuf::from("slot1.cub"));
+        qc.surface_grid = Some(make_sphere_grid(-3.0, 1.0));
+        qc.isovalue = 0.25;
+        qc.sync_active_fields_to_slot();
+        let tri_slot1 = qc.build_merged_cpu_mesh().expect("slot 1 mesh").indices.len() / 3;
+        assert!(tri_slot1 > 20);
+
+        qc.add_empty_slot();
+        qc.switch_mode(QcSurfaceMode::SingleIsosurface);
+        qc.surface_cube_path = Some(PathBuf::from("slot2.cub"));
+        qc.surface_grid = Some(make_sphere_grid(3.0, 1.0));
+        qc.isovalue = 0.25;
+        let tri_both = qc.build_merged_cpu_mesh().expect("merged 2-slot mesh").indices.len() / 3;
+        assert_eq!(qc.slots.len(), 2);
+        assert_eq!(tri_both, tri_slot1 * 2, "both volume slots must merge without overwriting Slot 1");
+
+        qc.select_slot(0);
+        qc.isovalue = 0.35;
+        let merged_after = qc.build_merged_cpu_mesh().expect("merged after edit");
+        assert!(merged_after.indices.len() / 3 > tri_slot1);
+        assert!((qc.slots[1].isovalue - 0.25).abs() < 1e-6);
     }
 }

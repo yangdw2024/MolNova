@@ -10,7 +10,7 @@ use std::path::PathBuf;
 pub fn pick_open_molecular_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        let filter = "Molecular Files (*.pdb;*.gro;*.xyz;*.mol;*.sdf;*.mol2;*.pqr;*.poscar;*.cube;*.dx)\0*.pdb;*.gro;*.xyz;*.extxyz;*.mol;*.sdf;*.mol2;*.pqr;*.poscar;*.contcar;*.cube;*.dx;*.mproj\0PDB / GRO (*.pdb;*.gro)\0*.pdb;*.gro\0XYZ / MOL / SDF / MOL2\0*.xyz;*.extxyz;*.mol;*.sdf;*.mol2\0All Files (*.*)\0*.*\0\0";
+        let filter = "Molecular Files (*.pdb;*.cif;*.mmcif;*.gro;*.xyz;*.mol;*.sdf;*.mol2;*.pqr;*.poscar;*.cube;*.dx)\0*.pdb;*.ent;*.cif;*.mmcif;*.mcif;*.gro;*.xyz;*.extxyz;*.mol;*.sdf;*.mol2;*.pqr;*.poscar;*.contcar;*.vasp;*.cube;*.cub;*.dx;*.mproj\0PDB / mmCIF / GRO (*.pdb;*.cif;*.mmcif;*.gro)\0*.pdb;*.ent;*.cif;*.mmcif;*.gro\0XYZ / MOL / SDF / MOL2\0*.xyz;*.extxyz;*.mol;*.sdf;*.mol2\0All Files (*.*)\0*.*\0\0";
         win32_file_dialog(false, "Open Molecular File - MolNova", filter, None)
     }
     #[cfg(not(target_os = "windows"))]
@@ -64,7 +64,7 @@ pub fn pick_save_project_file() -> Option<PathBuf> {
 pub fn pick_open_trajectory_file() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        let filter = "MD Trajectory (*.xtc;*.gro)\0*.xtc;*.gro\0GROMACS XTC (*.xtc)\0*.xtc\0Multi-frame GRO (*.gro)\0*.gro\0All Files (*.*)\0*.*\0\0";
+        let filter = "MD Trajectory (*.xtc;*.dmtj;*.gro;*.trr;*.dcd)\0*.xtc;*.dmtj;*.gro;*.trr;*.dcd\0DynaMol / GROMACS (*.dmtj;*.xtc)\0*.dmtj;*.xtc\0Multi-frame GRO (*.gro)\0*.gro\0All Files (*.*)\0*.*\0\0";
         win32_file_dialog(false, "Open MD Trajectory - MolNova", filter, None)
     }
     #[cfg(not(target_os = "windows"))]

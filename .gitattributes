@@ -1,5 +1,6 @@
 tests/fixtures/** linguist-vendored
 evidence/** linguist-generated
+state/** linguist-generated
 scripts/** linguist-generated
 docs/** linguist-documentation
 packaging/npm/** linguist-vendored

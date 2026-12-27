@@ -352,6 +352,7 @@ impl AppState {
                     crate::layers::LayerDrawMode::Spacefill => "VDW".to_string(),
                     crate::layers::LayerDrawMode::Wireframe => "Lines 1.0".to_string(),
                     crate::layers::LayerDrawMode::Points => "Points".to_string(),
+                    crate::layers::LayerDrawMode::Cartoon => "NewCartoon".to_string(),
                 };
                 out.push_str(&format!(
                     "# Layer {}: {}\nmol representation {rep}\nmol selection {}\nmol material Transparent {:.2}\nmol addrep top\n",
@@ -1518,55 +1519,55 @@ impl AppState {
         };
 
         let mut cubes = Vec::new();
-        if self.qc_studio.enabled
-            && let Some(ref sp) = self.qc_studio.surface_cube_path
-        {
-            let mode = match self.qc_studio.mode {
-                QcSurfaceMode::DualLobeOrbital => VolumetricModeSpec::DualLobeOrbital,
-                QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
-                    VolumetricModeSpec::MappedSurface
+        if self.qc_studio.enabled {
+            for slot in self.qc_studio.snapshot_slots() {
+                if !slot.enabled {
+                    continue;
                 }
-                QcSurfaceMode::SingleIsosurface => VolumetricModeSpec::SingleIsosurface,
-            };
-            let cmap = match self.qc_studio.colormap {
-                SurfaceColorMap::BwrEsp => "bwr",
-                SurfaceColorMap::RwbEsp => "rwb",
-                SurfaceColorMap::BgrRdg => "bgr",
-                SurfaceColorMap::Viridis => "viridis",
-            };
-            cubes.push(VolumetricSurfaceSpec {
-                label: Some("QC Studio Surface".to_string()),
-                path: rel_name(sp),
-                color_cube: self.qc_studio.color_cube_path.as_deref().map(rel_name),
-                mode,
-                isovalue: self.qc_studio.isovalue,
-                colormap: cmap.to_string(),
-                range: Some([self.qc_studio.color_min_au, self.qc_studio.color_max_au]),
-                range_unit: ScalarRangeUnit::Au,
-                lobe_colors: Some([
-                    format!(
+                let Some(ref sp) = slot.surface_cube_path else {
+                    continue;
+                };
+                let mode = match slot.mode {
+                    QcSurfaceMode::DualLobeOrbital => VolumetricModeSpec::DualLobeOrbital,
+                    QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                        VolumetricModeSpec::MappedSurface
+                    }
+                    QcSurfaceMode::SingleIsosurface => VolumetricModeSpec::SingleIsosurface,
+                };
+                let cmap = match slot.colormap {
+                    SurfaceColorMap::BwrEsp => "bwr",
+                    SurfaceColorMap::RwbEsp => "rwb",
+                    SurfaceColorMap::BgrRdg => "bgr",
+                    SurfaceColorMap::Viridis => "viridis",
+                };
+                cubes.push(VolumetricSurfaceSpec {
+                    label: Some(slot.label),
+                    path: rel_name(sp),
+                    color_cube: slot.color_cube_path.as_deref().map(rel_name),
+                    mode,
+                    isovalue: slot.isovalue,
+                    colormap: cmap.to_string(),
+                    range: Some([slot.color_min_au, slot.color_max_au]),
+                    range_unit: ScalarRangeUnit::Au,
+                    lobe_colors: Some([
+                        format!(
+                            "#{:02X}{:02X}{:02X}",
+                            slot.pos_lobe_rgb[0], slot.pos_lobe_rgb[1], slot.pos_lobe_rgb[2]
+                        ),
+                        format!(
+                            "#{:02X}{:02X}{:02X}",
+                            slot.neg_lobe_rgb[0], slot.neg_lobe_rgb[1], slot.neg_lobe_rgb[2]
+                        ),
+                    ]),
+                    solid_color: Some(format!(
                         "#{:02X}{:02X}{:02X}",
-                        self.qc_studio.pos_lobe_rgb[0],
-                        self.qc_studio.pos_lobe_rgb[1],
-                        self.qc_studio.pos_lobe_rgb[2]
-                    ),
-                    format!(
-                        "#{:02X}{:02X}{:02X}",
-                        self.qc_studio.neg_lobe_rgb[0],
-                        self.qc_studio.neg_lobe_rgb[1],
-                        self.qc_studio.neg_lobe_rgb[2]
-                    ),
-                ]),
-                solid_color: Some(format!(
-                    "#{:02X}{:02X}{:02X}",
-                    self.qc_studio.solid_rgb[0],
-                    self.qc_studio.solid_rgb[1],
-                    self.qc_studio.solid_rgb[2]
-                )),
-                material: Some("edgy_glass".to_string()),
-                opacity: self.qc_studio.opacity,
-                import_atoms_if_no_structure: true,
-            });
+                        slot.solid_rgb[0], slot.solid_rgb[1], slot.solid_rgb[2]
+                    )),
+                    material: Some("edgy_glass".to_string()),
+                    opacity: slot.opacity,
+                    import_atoms_if_no_structure: true,
+                });
+            }
         }
 
         let layers: Vec<SceneLayerSpec> = self
@@ -1580,6 +1581,7 @@ impl AppState {
                     LayerDrawMode::Spacefill => "spacefill",
                     LayerDrawMode::Wireframe => "wireframe",
                     LayerDrawMode::Points => "points",
+                    LayerDrawMode::Cartoon => "cartoon",
                 };
                 let cm = if l.use_custom_color { "uniform" } else { "element" };
                 let hex = format!(

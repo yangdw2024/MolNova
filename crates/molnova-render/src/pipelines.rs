@@ -648,18 +648,19 @@ mod tests {
             read_texture_rgba8(&ctx.device, &ctx.queue, &inside_tex, 640, 480).unwrap();
         assert!(!inside_pixels.iter().all(|&p| p == 0));
 
-        // 6. 导出真实证据 PNG 截图
-        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("v5_blueprint")
-            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
-            .join("state")
-            .join("evidence")
-            .join("F2-03")
-            .join("scene.png");
+        // 6. 导出真实证据 PNG 截图（默认写至系统临时目录并在校验后清理，绝不污染工作区或父目录）
+        let write_repo_evidence =
+            std::env::var("MOLNOVA_WRITE_EVIDENCE").as_deref() == Ok("1");
+        let evidence_png = if write_repo_evidence {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("evidence")
+                .join("F2-03")
+                .join("scene.png")
+        } else {
+            std::env::temp_dir().join(format!("molnova_f2_03_scene_{}.png", std::process::id()))
+        };
         sphere_pipe
             .render_offscreen(
                 &ctx,
@@ -671,6 +672,9 @@ mod tests {
             )
             .expect("failed to save evidence scene.png");
         assert!(evidence_png.is_file(), "evidence scene.png must exist");
+        if !write_repo_evidence {
+            let _ = std::fs::remove_file(&evidence_png);
+        }
     }
 
     #[test]
@@ -773,18 +777,19 @@ mod tests {
             read_texture_rgba8(&ctx.device, &ctx.queue, &tex_line, size.0, size.1).unwrap();
         let hash_line = sha256_bytes(&px_line);
 
-        // 4. BallStick 模式渲染（缩小球 + 圆柱体键，生成证据截图）
-        let evidence_png = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("v5_blueprint")
-            .join("MolNova_完整核验_全产品无人值守重建包_20261029")
-            .join("state")
-            .join("evidence")
-            .join("F3-03")
-            .join("scene.png");
+        // 4. BallStick 模式渲染（缩小球 + 圆柱体键，默认写至临时目录防脏树）
+        let write_repo_evidence =
+            std::env::var("MOLNOVA_WRITE_EVIDENCE").as_deref() == Ok("1");
+        let evidence_png = if write_repo_evidence {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("evidence")
+                .join("F3-03")
+                .join("scene.png")
+        } else {
+            std::env::temp_dir().join(format!("molnova_f3_03_scene_{}.png", std::process::id()))
+        };
         renderer.set_representation(RepresentationMode::BallStick);
         let tex_bs = renderer
             .render_scene_offscreen_with_bonds(
@@ -869,5 +874,8 @@ mod tests {
         assert!(evidence_png.is_file(), "Evidence scene.png must exist");
         let meta = std::fs::metadata(&evidence_png).unwrap();
         assert!(meta.len() >= 2000, "Screenshot too small: {}", meta.len());
+        if !write_repo_evidence {
+            let _ = std::fs::remove_file(&evidence_png);
+        }
     }
 }

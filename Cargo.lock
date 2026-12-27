@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "molnova"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "molnova-app",
  "molnova-compat",
@@ -1428,8 +1428,9 @@ dependencies = [
 
 [[package]]
 name = "molnova-app"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "bytemuck",
  "egui",
@@ -1454,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-bench"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "anyhow",
  "molnova-core",
@@ -1470,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-compat"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "egui",
  "molnova-app",
@@ -1488,7 +1489,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-core"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "nalgebra",
  "rayon",
@@ -1499,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-io"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "molnova-core",
  "rayon",
@@ -1510,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-render"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "bytemuck",
  "molnova-core",
@@ -1527,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "molnova-science"
-version = "4.3.2"
+version = "4.3.3"
 dependencies = [
  "egui",
  "egui-wgpu",

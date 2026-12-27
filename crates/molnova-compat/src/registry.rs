@@ -5,6 +5,7 @@
 //! - 未知格式返回 `SupportedFormat::Unknown` 与清晰支持格式清单，绝不崩溃或假识别
 //! - 统一导入进度、协作取消 (`AtomicBool`) 与 `molnova_io::streaming::AtomBatchSink` 适配接口
 
+use crate::cif::{looks_like_cif, parse_cif};
 use crate::error::CompatError;
 use crate::mol_sdf::parse_mol_sdf;
 use crate::mol2::parse_mol2;
@@ -30,6 +31,7 @@ use thiserror::Error;
 pub enum SupportedFormat {
     Pdb,
     Gro,
+    Cif,
     Xyz,
     Mol,
     Sdf,
@@ -57,6 +59,7 @@ impl SupportedFormat {
         match self {
             Self::Pdb => "PDB (Protein Data Bank)",
             Self::Gro => "GRO (GROMACS Coordinate)",
+            Self::Cif => "CIF/mmCIF (Crystallographic & PDBx/mmCIF)",
             Self::Xyz => "XYZ (Cartesian Coordinate)",
             Self::Mol => "MOL (MDL Molfile V2000/V3000)",
             Self::Sdf => "SDF (Structure-Data File)",
@@ -132,6 +135,7 @@ impl FormatRegistry {
         let all = [
             (SupportedFormat::Pdb, &["pdb", "ent"][..]),
             (SupportedFormat::Gro, &["gro"][..]),
+            (SupportedFormat::Cif, &["cif", "mmcif", "mcif"][..]),
             (SupportedFormat::Xyz, &["xyz"][..]),
             (SupportedFormat::Mol, &["mol"][..]),
             (SupportedFormat::Sdf, &["sdf"][..]),
@@ -281,6 +285,11 @@ impl FormatRegistry {
                 return SupportedFormat::Mol;
             }
 
+            // 5b. CIF / PDBx-mmCIF 特征
+            if looks_like_cif(trimmed) {
+                return SupportedFormat::Cif;
+            }
+
             // 6. PSF 特征
             if trimmed.starts_with("PSF") || trimmed.contains("!NATOM") {
                 return SupportedFormat::Psf;
@@ -378,6 +387,7 @@ impl FormatRegistry {
             match ext.to_ascii_lowercase().as_str() {
                 "pdb" | "ent" => SupportedFormat::Pdb,
                 "gro" => SupportedFormat::Gro,
+                "cif" | "mmcif" | "mcif" => SupportedFormat::Cif,
                 "xyz" => SupportedFormat::Xyz,
                 "mol" => SupportedFormat::Mol,
                 "sdf" => SupportedFormat::Sdf,
@@ -410,6 +420,13 @@ impl FormatRegistry {
                 can_read_cell: true,
                 can_read_charges: false,
                 can_read_multiple_frames: true,
+            },
+            SupportedFormat::Cif => FormatCapability {
+                can_read_atoms: true,
+                can_read_bonds: true,
+                can_read_cell: true,
+                can_read_charges: false,
+                can_read_multiple_frames: false,
             },
             SupportedFormat::Gro => FormatCapability {
                 can_read_atoms: true,
@@ -687,24 +704,26 @@ pub fn import_to_atom_batch_sink(
             })?;
             Ok((format, summary))
         }
-        SupportedFormat::Xyz
+        SupportedFormat::Cif
+        | SupportedFormat::Xyz
         | SupportedFormat::Mol
         | SupportedFormat::Sdf
         | SupportedFormat::Mol2
         | SupportedFormat::Pqr
         | SupportedFormat::VaspPoscar => {
-            let bytes = std::fs::read(path).map_err(|e| ImportError::Io {
-                path: path.display().to_string(),
+            let text = molnova_io::guard::read_text_file_bounded(
+                path,
+                molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+            )
+            .map_err(|e| ImportError::Parse {
+                format,
                 message: e.to_string(),
             })?;
             let mut hasher = Sha256::new();
-            hasher.update(&bytes);
+            hasher.update(text.as_bytes());
             let sha = hasher.finalize_hex();
-            let text = String::from_utf8(bytes).map_err(|e| ImportError::Parse {
-                format,
-                message: format!("non-UTF-8 text structure file: {e}"),
-            })?;
             let mol = match format {
+                SupportedFormat::Cif => parse_cif(&text),
                 SupportedFormat::Xyz => parse_xyz(&text),
                 SupportedFormat::Mol | SupportedFormat::Sdf => parse_mol_sdf(&text)
                     .and_then(|mut v| v.drain(..1).next().ok_or(CompatError::EmptyContent)),
@@ -724,6 +743,76 @@ pub fn import_to_atom_batch_sink(
             path: path.display().to_string(),
             supported_list: format!(
                 "{} detected (non-atomic/specialized format; use dedicated trajectory/volume/topology reader). All supported: {}",
+                format.name(),
+                FormatRegistry::supported_formats_summary()
+            ),
+        }),
+    }
+}
+
+/// 统一加载完整 `Molecule`（完整保留 `.mol2`/`.sdf`/`.cif` 显式多重键与晶胞，同时支持 `.pdb`/`.gro` 大文件流式取消）
+pub fn import_molecule_cancellable(
+    path: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(FormatId, Molecule), ImportError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImportError::Cancelled {
+            path: path.display().to_string(),
+        });
+    }
+    let format = FormatRegistry::detect_file(path)?;
+    match format {
+        SupportedFormat::Pdb | SupportedFormat::Gro => {
+            let mut sink = molnova_io::streaming::MoleculeSink::new();
+            let (_fmt, _sum) = import_to_atom_batch_sink(path, &mut sink, cancel, on_progress)?;
+            Ok((format, sink.molecule))
+        }
+        SupportedFormat::Cif
+        | SupportedFormat::Xyz
+        | SupportedFormat::Mol
+        | SupportedFormat::Sdf
+        | SupportedFormat::Mol2
+        | SupportedFormat::Pqr
+        | SupportedFormat::VaspPoscar => {
+            let text = molnova_io::guard::read_text_file_bounded(
+                path,
+                molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
+            )
+            .map_err(|e| ImportError::Parse {
+                format,
+                message: e.to_string(),
+            })?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ImportError::Cancelled {
+                    path: path.display().to_string(),
+                });
+            }
+            let mol = match format {
+                SupportedFormat::Cif => parse_cif(&text),
+                SupportedFormat::Xyz => parse_xyz(&text),
+                SupportedFormat::Mol | SupportedFormat::Sdf => parse_mol_sdf(&text)
+                    .and_then(|mut v| v.drain(..1).next().ok_or(CompatError::EmptyContent)),
+                SupportedFormat::Mol2 => parse_mol2(&text),
+                SupportedFormat::Pqr => parse_pqr(&text).map(|p| p.molecule),
+                SupportedFormat::VaspPoscar => parse_vasp(&text).map(|v| v.molecule),
+                _ => unreachable!(),
+            }
+            .map_err(|e| ImportError::Parse {
+                format,
+                message: e.to_string(),
+            })?;
+            on_progress(mol.atoms.len() as u64);
+            Ok((format, mol))
+        }
+        SupportedFormat::Unknown => Err(ImportError::UnsupportedFormat {
+            path: path.display().to_string(),
+            supported_list: FormatRegistry::supported_formats_summary(),
+        }),
+        _ => Err(ImportError::UnsupportedFormat {
+            path: path.display().to_string(),
+            supported_list: format!(
+                "{} detected (specialized trajectory/volume/topology format). All supported: {}",
                 format.name(),
                 FormatRegistry::supported_formats_summary()
             ),

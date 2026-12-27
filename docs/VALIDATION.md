@@ -1,4 +1,4 @@
-# MolNova Scientific & Engineering Validation Summary (`v4.3.2`)
+# MolNova Scientific & Engineering Validation Summary (`v4.3.3`)
 
 > **Core Principle**: `unit tests pass ≠ scientific correctness`. This document transparently records verified reference comparisons, exact safety bounds, and known limitations.
 
@@ -21,12 +21,12 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 - **Large-Scale Streaming & LOD**: Scenes exceeding `250k` visible instance budget display the explicit `PROXY_VIEW` indicator; proxy LOD is **not** simultaneous full-precision rendering of 100M spheres.
 - **Multiwfn Integration**: Executes inside an isolated per-run temp directory (`molnova_mwfn_<pid>_<stamp>`) with `Multiwfnpath` and sibling `settings.ini` propagation, RAII `ActiveProcessGuard` cleanup, executable filename whitelist, and banner version warning when Multiwfn `2026+` / `2027+` is detected (to prevent silent Menu 5/20 contract drift against 3.8).
 
-## 3. Robustness, Rendering & Security Hardening (`v4.3.2`)
+## 3. Robustness, Rendering & Security Hardening (`v4.3.3`)
 
 - **Zero production `.unwrap()`**: Verified `0` production `.unwrap()` calls across `molnova-core`, `molnova-io`, `molnova-render`, `molnova-science`, `molnova-compat`, and `molnova-app`.
 - **Multi-encoding & Bounded IO**: `molnova_io::encoding::decode_text_bytes` handles `UTF-16LE/BE BOM → UTF-8 BOM → UTF-8 → GBK (native CP936 on Windows)`; `read_text_file_bounded` enforces size caps, 128 KiB head probing, and OS memory headroom reservation (`max(2 GiB, 20% available RAM)`).
 - **Unit Cell Singularity Guard**: Both `UnitCell::from_pdb_cryst1` and `UnitCell::from_gro_box_nm` reject singular/degenerate boxes (`|det(lattice)| <= 1e-8` or non-finite).
-- **Cross-Repo `molnova.scene.v1` & `.dmtj` Validation (`v4.3.2`)**: Verified WaveCraft dual-Cube ESP (`density.cub` + `totesp.cub`, fail-closed AABB overlap `>= 80%`) 600 DPI PNG (`pHYs` `23622 ppm`) & TIFF rendering with transparent-background SSAO, plus DynaMol `v1.17.0` `.dmtj` v2 quantized trajectory & Okabe-Ito multi-layer handoff.
+- **Cross-Repo `molnova.scene.v1` & `.dmtj` Validation (`v4.3.3`)**: Verified WaveCraft dual-Cube ESP (`density.cub` + `totesp.cub`, fail-closed AABB overlap `>= 80%`) 600 DPI PNG (`pHYs` `23622 ppm`) & TIFF rendering with transparent-background SSAO, plus DynaMol `v1.17.0` `.dmtj` v2 quantized trajectory & Okabe-Ito multi-layer handoff.
 - **2-Pass Translucent Isosurfaces**: `VolumeRenderPipeline` performs a depth-only prepass (`ColorWrites::empty()`, `depth_write_enabled: true`) followed by an alpha-blended shaded pass (`depth_write_enabled: false`, `LessEqual`), preventing double-layer striping and back-face bleed.
 - **Decoupled 2D Publication SVG**: `PlotExportTheme` (`AcsBold`, `NatureMinimal`, `TransparentInk`, `DarkSlide`), Okabe-Ito palette, paired X/Y axis inversion, signed negative-Y preservation, and case-preserving math labels (`sign(λ₂)ρ`).
 - **Offline Interactive 3D HTML Export**: Zero external URLs, strict CSP (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'`), `<` JSON escaping, and `textContent`-only DOM writes.

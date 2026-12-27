@@ -29,16 +29,18 @@ pub enum LayerDrawMode {
     Spacefill,
     Wireframe,
     Points,
+    Cartoon,
 }
 
 impl LayerDrawMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::BallStick,
         Self::Licorice,
         Self::Hyperball,
         Self::Spacefill,
         Self::Wireframe,
         Self::Points,
+        Self::Cartoon,
     ];
 
     pub const fn label(self, zh: bool) -> &'static str {
@@ -55,6 +57,8 @@ impl LayerDrawMode {
             (Self::Wireframe, false) => "Wireframe",
             (Self::Points, true) => "点云",
             (Self::Points, false) => "Points",
+            (Self::Cartoon, true) => "蛋白飘带",
+            (Self::Cartoon, false) => "Cartoon",
         }
     }
 }
@@ -141,7 +145,7 @@ pub fn save_user_presets(presets: &[UserStylePreset]) -> Result<(), String> {
     std::fs::write(&p, json).map_err(|e| e.to_string())
 }
 
-/// 快速求值图层选区表达式（支持 `all`, `heavy`, `selected`, `not ...`, `element C N O`, `resname DON DO`, `chain A`）
+/// 快速求值图层选区表达式（支持 `all`, `heavy`, `selected`, `not ...`, `protein`, `backbone`, `water`, `element C N O`, `resname DON DO`, `chain A`）
 pub fn evaluate_layer_mask(
     mol: &Molecule,
     expr: &str,
@@ -164,6 +168,42 @@ pub fn evaluate_layer_mask(
         }
     }
     mask
+}
+
+fn is_standard_protein_resname(rn: &str) -> bool {
+    matches!(
+        rn,
+        "ALA"
+            | "ARG"
+            | "ASN"
+            | "ASP"
+            | "CYS"
+            | "CYX"
+            | "GLN"
+            | "GLU"
+            | "GLY"
+            | "HIS"
+            | "HID"
+            | "HIE"
+            | "HIP"
+            | "HSD"
+            | "HSE"
+            | "HSP"
+            | "ILE"
+            | "LEU"
+            | "LYS"
+            | "MET"
+            | "MSE"
+            | "PHE"
+            | "PRO"
+            | "SER"
+            | "THR"
+            | "TRP"
+            | "TYR"
+            | "VAL"
+            | "ACE"
+            | "NME"
+    )
 }
 
 fn eval_expr_clause(mol: &Molecule, expr: &str, selection: &SelectionSet) -> Vec<bool> {
@@ -197,6 +237,42 @@ fn eval_expr_clause(mol: &Molecule, expr: &str, selection: &SelectionSet) -> Vec
         "all" => vec![true; n],
         "none" => vec![false; n],
         "heavy" => (0..n).map(|i| mol.atoms.elements[i].0 != 1).collect(),
+        "protein" => (0..n)
+            .map(|i| {
+                mol.atoms
+                    .residue_indices
+                    .get(i)
+                    .and_then(|&ri| mol.residues.get(ri))
+                    .is_some_and(|r| is_standard_protein_resname(r.res_name.trim().to_ascii_uppercase().as_str()))
+            })
+            .collect(),
+        "water" | "waters" | "solvent" => (0..n)
+            .map(|i| {
+                mol.atoms
+                    .residue_indices
+                    .get(i)
+                    .and_then(|&ri| mol.residues.get(ri))
+                    .is_some_and(|r| {
+                        matches!(
+                            r.res_name.trim().to_ascii_uppercase().as_str(),
+                            "HOH" | "WAT" | "SOL" | "TIP3" | "TIP4" | "SPC"
+                        )
+                    })
+            })
+            .collect(),
+        "ligand" | "hetero" => (0..n)
+            .map(|i| {
+                mol.atoms
+                    .residue_indices
+                    .get(i)
+                    .and_then(|&ri| mol.residues.get(ri))
+                    .is_some_and(|r| {
+                        let rn = r.res_name.trim().to_ascii_uppercase();
+                        !is_standard_protein_resname(&rn)
+                            && !matches!(rn.as_str(), "HOH" | "WAT" | "SOL" | "TIP3" | "TIP4" | "SPC")
+                    })
+            })
+            .collect(),
         "selected" => (0..n)
             .map(|i| selection.is_selected(AtomId(i as u32)))
             .collect(),
@@ -333,7 +409,10 @@ pub fn compile_layers_to_gpu(
         };
 
         // 1. 发射该图层可见原子（将图层半径直接烘焙进 GpuAtom.radius，实现单 Pass 多表示叠加！）
-        if layer.draw_mode != LayerDrawMode::Wireframe {
+        if !matches!(
+            layer.draw_mode,
+            LayerDrawMode::Wireframe | LayerDrawMode::Cartoon
+        ) {
             for (i, &in_layer) in mask.iter().enumerate() {
                 if !in_layer {
                     continue;
@@ -352,7 +431,7 @@ pub fn compile_layers_to_gpu(
                     LayerDrawMode::Hyperball => vdw * 0.24 * layer.atom_scale.clamp(0.2, 2.5),
                     LayerDrawMode::Spacefill => vdw * 1.0 * layer.atom_scale.clamp(0.2, 2.5),
                     LayerDrawMode::Points => vdw * 0.18 * layer.atom_scale.clamp(0.2, 2.5),
-                    LayerDrawMode::Wireframe => 0.0,
+                    LayerDrawMode::Wireframe | LayerDrawMode::Cartoon => 0.0,
                 };
                 let radius = if style_map.entries[i].selected {
                     base_r * 1.16
@@ -432,4 +511,181 @@ pub fn compile_layers_to_gpu(
     let scene = GpuScene::upload_atoms(device, queue, &gpu_atoms)?;
     let bonds = GpuBondBuffer::from_raw_parts(device, &cyl_instances, &line_vertices);
     Ok((scene, bonds))
+}
+
+/// 将所有启用了 `LayerDrawMode::Cartoon` 的可视化图层编译为蛋白二级结构飘带网格 (`CartoonMesh`)，
+/// 与 `compile_layers_to_gpu` 产出的配体球棍 / 离子范德华球 / 晶胞框共享深度缓冲区同屏共绘！
+#[allow(clippy::too_many_arguments)]
+pub fn compile_cartoon_layers_to_gpu(
+    device: &wgpu::Device,
+    mol: &Molecule,
+    layers: &[VisualLayer],
+    overrides: &CustomColorOverrides,
+    selection: Option<&SelectionSet>,
+    hidden_atoms: &std::collections::BTreeSet<AtomId>,
+    soft_deleted: &std::collections::BTreeSet<AtomId>,
+) -> Option<molnova_render::cartoon::CartoonMesh> {
+    let cartoon_layers: Vec<&VisualLayer> = layers
+        .iter()
+        .filter(|l| l.enabled && l.draw_mode == LayerDrawMode::Cartoon)
+        .collect();
+    if cartoon_layers.is_empty()
+        || mol.atoms.is_empty()
+        || mol.atoms.len() > molnova_render::cartoon::LARGE_SCENE_CARTOON_ROI_ATOM_LIMIT
+    {
+        return None;
+    }
+
+    let ss = molnova_science::secondary_structure::assign_secondary_structure(mol);
+    if !ss.has_protein || ss.chains.is_empty() {
+        return None;
+    }
+
+    let empty_sel = SelectionSet::new();
+    let sel_ref = selection.unwrap_or(&empty_sel);
+    let sel_lin = srgb_to_linear_rgb(
+        overrides.selection_rgb[0],
+        overrides.selection_rgb[1],
+        overrides.selection_rgb[2],
+    );
+
+    let res_total = mol.residues.len();
+    let mut all_segments = Vec::new();
+
+    for layer in cartoon_layers {
+        let alpha = layer.opacity.clamp(0.08, 1.0);
+        let mask = evaluate_layer_mask(mol, &layer.selection_expr, sel_ref, false);
+
+        let mut res_visible = vec![false; res_total];
+        let mut res_selected = vec![false; res_total];
+        for (atom_idx, &in_mask) in mask.iter().enumerate() {
+            if !in_mask {
+                continue;
+            }
+            let aid = AtomId(atom_idx as u32);
+            if hidden_atoms.contains(&aid) || soft_deleted.contains(&aid) {
+                continue;
+            }
+            if let Some(&ri) = mol.atoms.residue_indices.get(atom_idx)
+                && ri >= 0
+                && (ri as usize) < res_total
+            {
+                res_visible[ri as usize] = true;
+                if sel_ref.is_selected(aid) {
+                    res_selected[ri as usize] = true;
+                }
+            }
+        }
+
+        let custom_lin = if layer.use_custom_color {
+            Some(srgb_to_linear_rgb(
+                layer.custom_rgb[0],
+                layer.custom_rgb[1],
+                layer.custom_rgb[2],
+            ))
+        } else {
+            None
+        };
+
+        for chain in &ss.chains {
+            let mut curr_points = Vec::new();
+            let n = chain.residues.len();
+            for i in 0..n {
+                let res = &chain.residues[i];
+                let r_ok = res.residue_index >= 0
+                    && (res.residue_index as usize) < res_total
+                    && res_visible[res.residue_index as usize];
+                if !r_ok {
+                    if curr_points.len() >= 2 {
+                        all_segments.push(molnova_render::cartoon::CartoonSegment {
+                            points: std::mem::take(&mut curr_points),
+                        });
+                    } else {
+                        curr_points.clear();
+                    }
+                    continue;
+                }
+
+                let next_visible = (i + 1 < n)
+                    && chain.residues[i + 1].residue_index >= 0
+                    && (chain.residues[i + 1].residue_index as usize) < res_total
+                    && res_visible[chain.residues[i + 1].residue_index as usize];
+
+                let is_sheet_end = res.sec_type == molnova_science::SecondaryStructureType::Sheet
+                    && (i + 1 == n
+                        || !next_visible
+                        || chain.residues[i + 1].sec_type
+                            != molnova_science::SecondaryStructureType::Sheet
+                        || res.break_to_next);
+
+                let (ss_col, structure) = match res.sec_type {
+                    molnova_science::SecondaryStructureType::Helix => (
+                        [0.92, 0.25, 0.45, alpha],
+                        molnova_render::cartoon::CartoonStructureType::Helix,
+                    ),
+                    molnova_science::SecondaryStructureType::Sheet => (
+                        [0.95, 0.82, 0.15, alpha],
+                        molnova_render::cartoon::CartoonStructureType::Sheet,
+                    ),
+                    _ => (
+                        [0.25, 0.75, 0.65, alpha],
+                        molnova_render::cartoon::CartoonStructureType::Coil,
+                    ),
+                };
+
+                let mut base_col = if let Some(c) = custom_lin {
+                    [c[0], c[1], c[2], alpha]
+                } else if layer.palette == ColorPalette::Chain {
+                    let cc = molnova_render::colors::chain_color(
+                        res.chain_index,
+                        Some(res.chain_id.as_str()),
+                    );
+                    [cc[0], cc[1], cc[2], alpha]
+                } else {
+                    ss_col
+                };
+
+                if res_selected[res.residue_index as usize] {
+                    base_col = [
+                        base_col[0] * 0.3 + sel_lin[0] * 0.7,
+                        base_col[1] * 0.3 + sel_lin[1] * 0.7,
+                        base_col[2] * 0.3 + sel_lin[2] * 0.7,
+                        1.0,
+                    ];
+                }
+
+                curr_points.push(molnova_render::cartoon::CartoonPoint {
+                    pos: [
+                        res.ca_pos[0] as f32,
+                        res.ca_pos[1] as f32,
+                        res.ca_pos[2] as f32,
+                    ],
+                    structure,
+                    is_sheet_end,
+                    color: base_col,
+                });
+
+                if res.break_to_next || i + 1 == n {
+                    if curr_points.len() >= 2 {
+                        all_segments.push(molnova_render::cartoon::CartoonSegment {
+                            points: std::mem::take(&mut curr_points),
+                        });
+                    } else {
+                        curr_points.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    if all_segments.is_empty() {
+        return None;
+    }
+    let mut mesh = molnova_render::cartoon::build_cartoon_mesh(&all_segments);
+    if mesh.is_empty() {
+        None
+    } else {
+        mesh.upload(device);
+        Some(mesh)
+    }
 }

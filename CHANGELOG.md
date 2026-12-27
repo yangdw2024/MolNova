@@ -2,6 +2,23 @@
 
 All notable changes to **MolNova** are documented in this file.
 
+## [v4.3.3]
+
+- **Post-SSAO Pass Ordering, 2×2 Linear Premultiplied SSAA & Weighted Blended OIT (`molnova-render`)**:
+  - Fixed offscreen rendering pass order (`SceneRenderer::render_scene_offscreen_rgba8_with_dpi`) so opaque molecular/cartoon geometry renders first, 16-sample SSAO executes strictly on opaque geometry depth, and unit-cell wireframes + translucent volumetric surfaces composite **after** SSAO without outer ESP/orbital shells occluding internal atom crevices.
+  - Added automatic **2×2 Supersampling Anti-Aliasing (SSAA)** with physically linear premultiplied downsampling (`downsample_2x_rgba8_to_straight_srgb`) and straight-alpha unpremultiplication, eliminating edge stair-stepping and dark fringes on transparent-background 600 DPI PNG and TIFF figures.
+  - Implemented McGuire & Bavoil **Weighted Blended Order-Independent Transparency (WBOIT)** (`Rgba16Float` accumulation + `Rgba8Unorm` multiplicative revealage + `wboit_compose.wgsl`) across both interactive 3D viewports and headless offscreen exports so overlapping dual-lobe orbitals (`HOMO`/`LUMO`) and nested multi-surface shells (`ESP` + `IGMH`/`RDG`) blend seamlessly without depth-culling rear lobes.
+- **Zero-Dependency 600 DPI Embedded Publication Colorbar & Scale Bar (`publication_overlay.rs`)**:
+  - Vector-rasterized dual-unit `ESP (kcal/mol | eV)` / `sign(λ₂)ρ (a.u.)` colorbars and world-space `Scale Bar (Å / nm)` directly onto headless CLI (`molnova render --scene`) and GUI Export Studio (`RenderPng` / `RenderTiff`) outputs using `egui`'s embedded TTF font bytes + `ab_glyph`.
+- **Native `.cif` / `.mmcif` Parser, Multi-Layer `Cartoon` Co-Rendering & Multi-Slot `QcVolumeStudio`**:
+  - Added full crystallographic `.cif` (space-group symmetry expansion, parenthesized uncertainties `5.4309(5)`, oxidation states) and biomolecular `PDBx/mmCIF` (`_atom_site.*`, multi-character chains, first-model NMR isolation, `_struct_conn` bonds) parser (`molnova-compat::cif`) wired across GUI drag-and-drop, File Open, and `molnova.scene.v1`.
+  - Added `LayerDrawMode::Cartoon` (`compile_cartoon_layers_to_gpu` + `protein` / `ligand` / `water` selection keywords) so protein secondary-structure ribbons co-render in the same depth buffer with ligand `BallStick` and volumetric surfaces.
+  - Upgraded `QcVolumeStudio` to multi-slot `QcVolumeSlot` management (`#1`, `#2`, `+ Slot`, `Remove`) so 2–4 `volumetric_cubes` remain independently adjustable and merge cleanly without overwriting secondary slots.
+- **HPC `GLIBC <= 2.28` Linux Releases, macOS Ad-Hoc Codesigning, 3-OS GPU CI & Clean-Tree Hygiene**:
+  - Added `macos-metal-check` (`macos-15` Apple Metal GPU + scientific validation matrix) alongside Linux Lavapipe Vulkan and Windows WARP D3D12 in `.github/workflows/ci.yml`.
+  - Upgraded `.github/workflows/release.yml` to build `linux-x86_64` inside `quay.io/pypa/manylinux_2_28_x86_64` with automated `objdump -T` `GLIBC <= 2.28` verification for Rocky/RHEL 8 & Ubuntu 20.04+ HPC clusters, added `codesign --force --sign -` + launchers on macOS/Windows, and added idempotent `publish-pypi`, `publish-npm`, and `publish-crates` jobs.
+  - Removed stale `state/resume.md` and redirected render unit-test PNG captures to `std::env::temp_dir()` by default so `cargo test` never dirties the working tree.
+
 ## [v4.3.2]
 
 - **Native `molnova.scene.v1` Ecosystem Contract (`scene_contract.rs` & CLI)**:
