@@ -16,8 +16,8 @@ if (-not $DataDir) {
     $DataDir = Join-Path $scriptDir "..\..\..\v5_blueprint\MolNova_完整核验_全产品无人值守重建包_20261029\90_原始进度快照_只读\04_测试数据"
 }
 
-$realPdb = Join-Path $DataDir "ydw-PM6-FClFCl.pdb"
-$realGro = Join-Path $DataDir "FClFCl_md2.gro"
+$realPdb = Join-Path $DataDir "ydw-PM6-NFA-C.pdb"
+$realGro = Join-Path $DataDir "NFA-C_md2.gro"
 
 if (-not (Test-Path $realPdb)) {
     Write-Error "Real PDB file not found: $realPdb"

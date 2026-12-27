@@ -23,8 +23,8 @@ fn verify_f1_08_real_data_inspection() {
         .join("90_原始进度快照_只读")
         .join("04_测试数据");
 
-    let real_pdb = bp_data.join("ydw-PM6-FClFCl.pdb");
-    let real_gro = bp_data.join("FClFCl_md2.gro");
+    let real_pdb = bp_data.join("ydw-PM6-NFA-C.pdb");
+    let real_gro = bp_data.join("NFA-C_md2.gro");
 
     if real_pdb.is_file() {
         let out = Command::new(bin)

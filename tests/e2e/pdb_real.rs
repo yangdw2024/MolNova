@@ -44,7 +44,7 @@ fn get_evidence_dir() -> PathBuf {
 #[test]
 fn verify_f3_01_real_pdb_e2e_and_metadata_closure() {
     let data_dir = get_data_dir();
-    let real_pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
+    let real_pdb_path = data_dir.join("ydw-PM6-NFA-C.pdb");
     assert!(
         real_pdb_path.is_file(),
         "Real PDB file must exist: {:?}",

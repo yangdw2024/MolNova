@@ -599,7 +599,7 @@ mod tests {
             .join("MolNova_完整核验_全产品无人值守重建包_20261029")
             .join("90_原始进度快照_只读")
             .join("04_测试数据")
-            .join("FClFCl_md2.gro");
+            .join("NFA-C_md2.gro");
         if real_gro.is_file() {
             let mut real_sink = MoleculeSink::new();
             let summary = parse_gro(&real_gro, &ParseOptions::default(), &mut real_sink).unwrap();

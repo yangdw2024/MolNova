@@ -11,7 +11,7 @@
 
 | 操作系统版本 | Build / 架构 | 测试形态 | 驱动与图形后端 | 实测状态 | 证据与说明 |
 | :--- | :---: | :---: | :--- | :---: | :--- |
-| **Windows 10 22H2** (Pro) | `10.0.19045` / x86_64 | Portable Clean Extract + Full GUI/GPU E2E | NVIDIA `591.86` (Vulkan) | **VERIFIED (PASS)** | `scripts/smoke.ps1` 实测通过：`ydw-PM6-FClFCl.pdb` (`321,554` 原子) 与 `FClFCl_md2.gro` (`69,110` 原子) 加载渲染 1280×720 无黑屏、无空白、无字体丢失、内嵌 shader 正常 |
+| **Windows 10 22H2** (Pro) | `10.0.19045` / x86_64 | Portable Clean Extract + Full GUI/GPU E2E | NVIDIA `591.86` (Vulkan) | **VERIFIED (PASS)** | `scripts/smoke.ps1` 实测通过：`ydw-PM6-NFA-C.pdb` (`321,554` 原子) 与 `NFA-C_md2.gro` (`69,110` 原子) 加载渲染 1280×720 无黑屏、无空白、无字体丢失、内嵌 shader 正常 |
 | **Windows 10 22H2** (Installer) | `10.0.19045` / x86_64 | Inno Setup `Setup.exe` | N/A | **BLOCKED_TOOL** | 本地缺少 Inno Setup 6 (`ISCC.exe`)，已验证 `packaging/installer.iss` 规范与便携版兜底 |
 | **Windows 11 24H2** | Build 26100+ / x86_64 | Standard User × DX12/Vulkan | 未在本地物理机实测 | **BLOCKED_EXTERNAL** | 本地测试机为物理 Windows 10（Build 19045），无独立 Windows 11 物理机或 VM；绝不伪造 Win11 通过结论，需外部 Windows 11 宿主机执行 `scripts/smoke.ps1` 后签署 |
 
@@ -31,7 +31,7 @@
 ## 3. Windows 10 22H2 完整 Smoke 步骤核验记录
 
 1. **纯净解压与启动**：由 `scripts/smoke.ps1` 将 `dist/MolNova-portable.zip` 解压至独立干净目录，以非管理员权限启动 `MolNova.exe`（零黑框闪屏、零 Python/Conda 依赖）。
-2. **加载真实大分子与 GPU 渲染**：打开 `ydw-PM6-FClFCl.pdb`（321,554 原子，SHA-256 `05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`）与 `FClFCl_md2.gro`（69,110 原子），确认内嵌 WGSL shader 加载成功并输出 1280×720 非黑屏/非空白 PNG（`evidence/P8-06/scene.png`）。
+2. **加载真实大分子与 GPU 渲染**：打开 `ydw-PM6-NFA-C.pdb`（321,554 原子，SHA-256 `05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`）与 `NFA-C_md2.gro`（69,110 原子），确认内嵌 WGSL shader 加载成功并输出 1280×720 非黑屏/非空白 PNG（`evidence/P8-06/scene.png`）。
 3. **交互全链路覆盖**：滚动/缩放/旋转、点选/框选、几何测量（距离/角度/二面角）、工程 `.mproj` 保存恢复、导出 PNG/CSV 与关闭清理已由 `verify_p7_01`（5 条核心旅程）与 `verify_p7_08`（DPI/双语/字体）在同宿主机全绿覆盖。
 
 ---

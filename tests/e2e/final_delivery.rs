@@ -363,8 +363,8 @@ fn verify_p8_07_ux_full_rehearsal_zh_onboarding_corrupt_recovery_and_cancel_clos
         .join("MolNova_完整核验_全产品无人值守重建包_20261029")
         .join("90_原始进度快照_只读")
         .join("04_测试数据");
-    let gro_path = data_dir.join("FClFCl_md2.gro");
-    let pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
+    let gro_path = data_dir.join("NFA-C_md2.gro");
+    let pdb_path = data_dir.join("ydw-PM6-NFA-C.pdb");
     assert!(gro_path.is_file() && pdb_path.is_file());
 
     // 1. First-run：默认简体中文引导与帮助文案可见，无空态崩溃
@@ -985,7 +985,7 @@ fn verify_f8_05_non_bypassable_full_release_gate_and_negative_tamper_guards() {
         .join("MolNova_完整核验_全产品无人值守重建包_20261029")
         .join("90_原始进度快照_只读")
         .join("04_测试数据");
-    let pdb_path = data_dir.join("ydw-PM6-FClFCl.pdb");
+    let pdb_path = data_dir.join("ydw-PM6-NFA-C.pdb");
     let tmp = std::env::temp_dir().join(format!("molnova_f8_05_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();

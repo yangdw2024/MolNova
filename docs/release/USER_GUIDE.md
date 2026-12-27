@@ -84,6 +84,6 @@
 - **工程存档（`.mproj`）**：采用临时文件 + `fsync` + 备份旋转原子提交；断电中断时自动清理 `.mproj.tmp` 或从 `.mproj.bak` 恢复旧工程，并严格拦截路径穿越与未授权外部路径。
 - **导出功能**：支持高分辨率 PNG（含透明/不透明背景与源数据指纹）及带单位/SHA-256 的选区/测量/科学分析 CSV。
 - **标准验证数据参考指纹**：
-  - 321,554 原子真实 OSC PDB（`ydw-PM6-FClFCl.pdb`）：`SHA-256 = 05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`
-  - 69,110 原子真实 GRO（`FClFCl_md2.gro`）：见 `evidence/P8-06/smoke_report.json`
+  - 321,554 原子真实 OSC PDB（`ydw-PM6-NFA-C.pdb`）：`SHA-256 = 05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`
+  - 69,110 原子真实 GRO（`NFA-C_md2.gro`）：见 `evidence/P8-06/smoke_report.json`
 - **本地诊断日志**：默认保存在 `%APPDATA%\MolNova\logs`（可在「关于 MolNova v4.2」查看），完全离线、零网络遥测。

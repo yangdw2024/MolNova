@@ -8,8 +8,8 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 
 | Real Dataset | Atoms | MolNova Load | VMD 1.9.3 (`-dispdev text`) | Speedup | MolNova Peak RSS | VMD Peak RSS |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **PM6:FClFCl OPV Blend (PDB, 33.3 MB)** | 321,554 | 1,913.2 ms | 3,246.9 ms | **1.70×** | 255.3 MB | 484.6 MB (-47.3%) |
-| **FClFCl MD Snapshot (GRO, 4.77 MB)** | 69,110 | 692.2 ms | 2,269.6 ms | **3.28×** | 165.3 MB | 183.5 MB (-9.9%) |
+| **PM6:NFA-C OPV Blend (PDB, 33.3 MB)** | 321,554 | 1,913.2 ms | 3,246.9 ms | **1.70×** | 255.3 MB | 484.6 MB (-47.3%) |
+| **NFA-C MD Snapshot (GRO, 4.77 MB)** | 69,110 | 692.2 ms | 2,269.6 ms | **3.28×** | 165.3 MB | 183.5 MB (-9.9%) |
 
 - **Live VMD-IMD v2 Protocol Check** (GROMACS 2026.3 `-imdport`, 2-water micro-system): verified handshake (`type=4, version=2, endian=<`), real-time coordinate & energy streaming (`T=331.39 K`), bounded force steering (`OW0: 5.001 → 5.105 → 5.170 Å`), and clean disconnect.
 

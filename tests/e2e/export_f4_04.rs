@@ -52,7 +52,7 @@ fn get_evidence_dirs() -> Vec<PathBuf> {
 
 #[test]
 fn verify_f4_04_png_csv_and_scientific_report() {
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(real_pdb.is_file());
     let mol = load_file(&real_pdb).expect("Load 321k PDB");
 

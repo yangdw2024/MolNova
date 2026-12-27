@@ -48,7 +48,7 @@ fn verify_f5_02_octree_frustum_and_lod_contracts() {
     );
 
     // 2. 真实 321,554 PDB 构建 Octree
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(real_pdb.is_file());
     let mol = load_file(&real_pdb).expect("Load 321k PDB");
     let octree = Octree::build(&mol, 1024, 6);

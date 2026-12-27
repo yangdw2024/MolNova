@@ -1,6 +1,6 @@
 //! OSC Endgroup Conformation and Stacking Analysis (F6-03)
 //!
-//! 有机非富勒烯受体分子 (如 Y6, FClFCl) 端基 (Endgroup, 如 IC-2F, INCN) 取向与堆叠分析：
+//! 有机非富勒烯受体分子 (如 Y6, NFA-C) 端基 (Endgroup, 如 IC-2F, INCN) 取向与堆叠分析：
 //! - 端基质心位置、取向矢量与偶极/主轴倾角
 //! - 受体分子间端基-端基堆积间距 (Endgroup Stacking Distance)
 //! - 周期性边界条件 (PBC) 最小镜像距离计算

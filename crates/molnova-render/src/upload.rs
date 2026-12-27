@@ -1131,7 +1131,7 @@ mod tests {
             .join("MolNova_完整核验_全产品无人值守重建包_20261029")
             .join("90_原始进度快照_只读")
             .join("04_测试数据")
-            .join("ydw-PM6-FClFCl.pdb");
+            .join("ydw-PM6-NFA-C.pdb");
 
         let write_repo_evidence =
             std::env::var("MOLNOVA_WRITE_EVIDENCE").as_deref() == Ok("1");

@@ -26,7 +26,7 @@ fn get_data_dir() -> PathBuf {
 
 #[test]
 fn verify_f5_01_mnov_roundtrip_and_corruption_guards() {
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(
         real_pdb.is_file(),
         "Real 321k PDB must exist: {:?}",

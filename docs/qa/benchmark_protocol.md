@@ -5,7 +5,7 @@
 | 场景等级 | 标称原子数 | 渲染/加载路径 | 典型目标 FPS（DiscreteHighEnd Tier） |
 | --- | --- | --- | --- |
 | Small | 1,000 | 全量精确 | 功能校验 |
-| Medium | 320,000（含真实 `ydw-PM6-FClFCl.pdb` 321,554） | 全量 GPU 实例 | ≥ 200 fps |
+| Medium | 320,000（含真实 `ydw-PM6-NFA-C.pdb` 321,554） | 全量 GPU 实例 | ≥ 200 fps |
 | Large | 10,000,000 | 分块流式 + 八叉树 + LOD 代理 | ≥ 60 fps |
 | Extreme | 100,000,000 | `.mnov` 核外流式 + GPU tile 缓存 + LOD 代理 | ≥ 15 fps |
 

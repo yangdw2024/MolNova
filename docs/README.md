@@ -15,4 +15,4 @@
 - **`qa/`** — Detailed historical QA gates, OSC reproducibility, CLI contract, Windows hardware matrix, and raw benchmark CSV/JSON.
 - **`release/`** — Release manifests, installer QA, and delivery notes.
 - **`ui/`** — UI/UX review archives.
-- **`assets/`** — Demo GIF and real GPU feature renders (`render_opv_321k.png`, `render_fclfcl_69k.png`, `render_protein_128.png`).
+- **`assets/`** — Demo GIF and real GPU feature renders (`render_opv_321k.png`, `render_nfa_c_69k.png`, `render_protein_128.png`).

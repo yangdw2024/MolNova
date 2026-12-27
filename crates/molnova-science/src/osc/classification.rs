@@ -38,7 +38,7 @@ pub enum OscError {
 pub enum OscComponentType {
     /// 给体 (Donor，如聚合物给体 PM6, PBDB-T 等)
     Donor,
-    /// 受体 (Acceptor，如非富勒烯受体 Y6, FClFCl, ITIC 等)
+    /// 受体 (Acceptor，如非富勒烯受体 Y6, NFA-C, ITIC 等)
     Acceptor,
     /// 溶剂 / 添加剂 (Solvent / Additive，如氯苯 CB, 二氯苯, DIO 等)
     Solvent,

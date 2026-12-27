@@ -65,7 +65,7 @@ fn verify_f4_02_menus_selection_and_input_routing() {
     );
 
     // 2. 真实 321,554 PDB 元素选择与 CLI 计数吻合
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(
         real_pdb.is_file(),
         "Real 321k PDB must exist: {:?}",

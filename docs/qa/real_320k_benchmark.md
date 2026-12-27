@@ -1,6 +1,6 @@
 # Real 321,554-Atom PDB 1080p Benchmark Report (F3-06)
 
-- **Scene**: `ydw-PM6-FClFCl.pdb` (321,554 atoms)
+- **Scene**: `ydw-PM6-NFA-C.pdb` (321,554 atoms)
 - **Resolution**: 1920x1080
 - **Representation**: BallStick
 - **GPU Adapter**: NVIDIA GeForce RTX 5060 Ti (Vulkan)

@@ -20,8 +20,8 @@
 
 | 真实体系 | 原子 / 键数 | MolNova 加载（对比 VMD 1.9.3） | 实测渲染截图 |
 | :--- | ---: | :--- | :--- |
-| **PM6:FClFCl OPV 共混体系** (`.pdb`, 33.3 MB) | 321,554 / 211,079 | **1.60 s**（CLI 全流程）/ **1.70×** 快于 VMD，内存 **-47.3%** | ![](docs/assets/render_opv_321k.png) |
-| **FClFCl MD 快照** (`.gro`, 4.77 MB) | 69,110 | **1.28 s**（CLI 全流程）/ **3.28×** 快于 VMD，内存 **-9.9%** | ![](docs/assets/render_fclfcl_69k.png) |
+| **PM6:NFA-C OPV 共混体系** (`.pdb`, 33.3 MB) | 321,554 / 211,079 | **1.60 s**（CLI 全流程）/ **1.70×** 快于 VMD，内存 **-47.3%** | ![](docs/assets/render_opv_321k.png) |
+| **NFA-C MD 快照** (`.gro`, 4.77 MB) | 69,110 | **1.28 s**（CLI 全流程）/ **3.28×** 快于 VMD，内存 **-9.9%** | ![](docs/assets/render_nfa_c_69k.png) |
 | **蛋白质 α-螺旋 / β-折叠** (`.pdb`) | 128 | 毫秒级即时加载 | ![](docs/assets/render_protein_128.png) |
 
 ## 快速安装

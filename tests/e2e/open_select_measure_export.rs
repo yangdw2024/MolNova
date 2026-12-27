@@ -62,8 +62,8 @@ impl MvpGate {
 /// 端到端全链路：Open PDB/GRO -> Render -> Orbit/Pan/Zoom -> Pick -> Measure -> Save Project -> Export PNG/CSV -> Reload
 pub fn e2e_open_select_measure_export() {
     let data_dir = get_data_dir();
-    let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
-    let real_gro = data_dir.join("FClFCl_md2.gro");
+    let real_pdb = data_dir.join("ydw-PM6-NFA-C.pdb");
+    let real_gro = data_dir.join("NFA-C_md2.gro");
     assert!(real_pdb.is_file());
     assert!(real_gro.is_file());
 
@@ -249,8 +249,8 @@ fn verify_p7_01_five_core_user_journeys_and_failure_diagnostics() {
     use molnova_science::trajectory::Trajectory;
 
     let data_dir = get_data_dir();
-    let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
-    let real_gro = data_dir.join("FClFCl_md2.gro");
+    let real_pdb = data_dir.join("ydw-PM6-NFA-C.pdb");
+    let real_gro = data_dir.join("NFA-C_md2.gro");
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vasp_fixture = repo_root.join("tests/fixtures/vasp/monoclinic_direct.vasp");
     let trr_fixture = repo_root.join("tests/fixtures/trajectory/golden_mda_3frames.trr");

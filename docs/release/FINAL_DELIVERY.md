@@ -58,7 +58,7 @@
 
 ## 3. 实测性能与关键科学/压力验证汇总 (Verified Metrics)
 
-- **真实 321,554 原子 PDB（`ydw-PM6-FClFCl.pdb`，SHA-256 `05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`）**：
+- **真实 321,554 原子 PDB（`ydw-PM6-NFA-C.pdb`，SHA-256 `05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936`）**：
   - 原生 Release 端到端冷启动+解析+GPU 上传+1280×720 渲染：`2766.2 ms`（`docs/qa/release_metrics_raw.json`）。
   - 1920×1080 320k 全原子实测帧率：p50 `1297.19 fps` / p95 `1143.90 fps`（`docs/qa/final_benchmarks_raw.json`）。
 - **冷启动与体积极限（`P8-05`）**：

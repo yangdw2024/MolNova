@@ -25,7 +25,7 @@ fn get_data_dir() -> PathBuf {
 
 #[test]
 fn verify_f5_05_reproducible_gpu_memory_perf_gate() {
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(
         real_pdb.is_file(),
         "Real 321k PDB must exist: {:?}",
@@ -55,7 +55,7 @@ fn verify_f5_05_reproducible_gpu_memory_perf_gate() {
     }
 
     let report = PerfReport {
-        scene: "ydw-PM6-FClFCl.pdb (321,554 atoms)".to_string(),
+        scene: "ydw-PM6-NFA-C.pdb (321,554 atoms)".to_string(),
         runs: runs.clone(),
         memory: mem.clone(),
         private_bytes_under_2gb: under_2gb,

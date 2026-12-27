@@ -49,7 +49,7 @@
                          "status":  "PASS"
                      },
     "real_321k_pdb_load_and_render":  {
-                                          "file":  "ydw-PM6-FClFCl.pdb",
+                                          "file":  "ydw-PM6-NFA-C.pdb",
                                           "sha256":  "05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936",
                                           "atom_count":  321554,
                                           "elapsed_ms":  2766.2,

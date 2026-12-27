@@ -44,7 +44,7 @@ fn get_evidence_dir() -> PathBuf {
 #[test]
 fn verify_f3_02_real_gro_e2e_and_box_closure() {
     let data_dir = get_data_dir();
-    let real_gro_path = data_dir.join("FClFCl_md2.gro");
+    let real_gro_path = data_dir.join("NFA-C_md2.gro");
     assert!(
         real_gro_path.is_file(),
         "Real GRO file must exist: {:?}",

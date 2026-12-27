@@ -31,8 +31,8 @@ if (-not (Test-Path $exePath)) {
 }
 
 $dataDir = "E:\YDW\Trae_VMD\v5_blueprint\MolNova_完整核验_全产品无人值守重建包_20261029\90_原始进度快照_只读\04_测试数据"
-$pdbPath = Join-Path $dataDir "ydw-PM6-FClFCl.pdb"
-$groPath = Join-Path $dataDir "FClFCl_md2.gro"
+$pdbPath = Join-Path $dataDir "ydw-PM6-NFA-C.pdb"
+$groPath = Join-Path $dataDir "NFA-C_md2.gro"
 
 $pdbDiag = Join-Path $OutDir "pdb_diag.json"
 $pdbScene = Join-Path $OutDir "pdb_scene.json"
@@ -67,11 +67,11 @@ $report = [ordered]@{
     gpu_driver = "$($diagJson.gpu.driver) $($diagJson.gpu.driver_info)"
     portable_smoke = "PASS"
     installer_smoke = $installerStatus
-    pdb_file = "ydw-PM6-FClFCl.pdb"
+    pdb_file = "ydw-PM6-NFA-C.pdb"
     pdb_sha256 = $pdbJson.sha256
     pdb_atoms = [int64]$pdbJson.atom_count
     pdb_png_bytes = [int64](Get-Item $pdbPng).Length
-    gro_file = "FClFCl_md2.gro"
+    gro_file = "NFA-C_md2.gro"
     gro_sha256 = $groJson.sha256
     gro_atoms = [int64]$groJson.atom_count
     gro_png_bytes = [int64](Get-Item $groPng).Length

@@ -91,15 +91,15 @@ All wall-clock and peak RSS measurements below were executed on the same physica
 
 | Real Dataset | Atom Count | File Size | MolNova v4.2 Load Time | VMD 1.9.3 (`-dispdev text`) Load Time | Speedup | MolNova Peak RSS | VMD Peak RSS | Atom / PBC Agreement |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **PM6:FClFCl OPV Blend (PDB)** | **321,554** | 33.3 MB | **1,913.2 ms** | 3,246.9 ms | **1.70× faster** | **255.3 MB** | 484.6 MB (**-47.3%**) | Exact `321,554` atoms; box `404.510 × 404.530 × 404.530 Å` |
-| **FClFCl MD Snapshot (GRO)** | **69,110** | 4.77 MB | **692.2 ms** | 2,269.6 ms | **3.28× faster** | **165.3 MB** | 183.5 MB (**-9.9%**) | Exact `69,110` atoms; box `92.693 × 92.697 × 92.697 Å` |
+| **PM6:NFA-C OPV Blend (PDB)** | **321,554** | 33.3 MB | **1,913.2 ms** | 3,246.9 ms | **1.70× faster** | **255.3 MB** | 484.6 MB (**-47.3%**) | Exact `321,554` atoms; box `404.510 × 404.530 × 404.530 Å` |
+| **NFA-C MD Snapshot (GRO)** | **69,110** | 4.77 MB | **692.2 ms** | 2,269.6 ms | **3.28× faster** | **165.3 MB** | 183.5 MB (**-9.9%**) | Exact `69,110` atoms; box `92.693 × 92.697 × 92.697 Å` |
 
 > **Honest Hardware & LOD Disclosure**:
 > Interactive 3D rendering on 321,554 atoms runs at **60 FPS (vsync-capped)** on RTX 5060 Ti (`DX12` backend) with O(N) 3D spatial-hash bond completion (`< 25 ms` per load) and zero per-frame CPU re-uploads. For ultra-large systems exceeding the GPU instance budget (`> 250,000` visible spheres/cylinders under LOD proxy mode), MolNova explicitly activates and displays the `PROXY_VIEW` status indicator rather than claiming 100M full-precision spheres simultaneously on screen.
 
 ### 7.2 Real 321,554-Atom OSC & Non-Covalent Analysis Latency
 
-Measured in release mode (`env_bench_real_large_pdb_osc_and_noncovalent`) on the 321,554-atom PM6:FClFCl blend (50 `DON` chains, 190 `ACC` molecules):
+Measured in release mode (`env_bench_real_large_pdb_osc_and_noncovalent`) on the 321,554-atom PM6:NFA-C blend (50 `DON` chains, 190 `ACC` molecules):
 - **OSC Conjugated-Core PCA + Herman $S$ + O(N) Dimer Scan + 3D Voxel Domain Size**: **57.8 ms** (`Herman S_don = 0.197`, `S_acc = 0.268`, `d_dom(D) = 0.65 nm`, `d_dom(A) = 0.58 nm`, `D–A dimers = 4`, `A–A dimers = 12`).
 - **O(N) Spatial-Hash RDF $g(r)$ + Running $N(r)$**: **28.3 ms** (`first peak = 3.88 Å`).
 - **O(N) Non-Covalent Interaction Detector (H-bond / Halogen-bond `C–X···Y` / Chalcogen-lock `S···O/F/N`)**: **325.4 ms** (`176` halogen bonds, `782` chalcogen locks).

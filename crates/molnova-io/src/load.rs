@@ -180,13 +180,13 @@ mod tests {
             .join("90_原始进度快照_只读")
             .join("04_测试数据");
 
-        let real_pdb = bp_data.join("ydw-PM6-FClFCl.pdb");
+        let real_pdb = bp_data.join("ydw-PM6-NFA-C.pdb");
         if real_pdb.is_file() {
             let mol = load_file(&real_pdb).expect("load real PDB");
             assert_eq!(mol.atom_count(), 321_554);
         }
 
-        let real_gro = bp_data.join("FClFCl_md2.gro");
+        let real_gro = bp_data.join("NFA-C_md2.gro");
         if real_gro.is_file() {
             let mol = load_file(&real_gro).expect("load real GRO");
             assert_eq!(mol.atom_count(), 69_110);

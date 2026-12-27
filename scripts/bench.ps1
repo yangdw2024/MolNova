@@ -71,7 +71,7 @@ $medianMs = $sortedMs[[int][Math]::Floor($sortedMs.Count / 2)]
 $maxMs = $sortedMs[$sortedMs.Count - 1]
 
 # 2. Measure real 321,554-atom PDB load + GPU upload + 1280x720 render in Release exe
-$pdbPath = "E:\YDW\Trae_VMD\v5_blueprint\MolNova_完整核验_全产品无人值守重建包_20261029\90_原始进度快照_只读\04_测试数据\ydw-PM6-FClFCl.pdb"
+$pdbPath = "E:\YDW\Trae_VMD\v5_blueprint\MolNova_完整核验_全产品无人值守重建包_20261029\90_原始进度快照_只读\04_测试数据\ydw-PM6-NFA-C.pdb"
 $pdbSha = ""
 $pdbLoadMs = 0.0
 $pdbAtoms = 0
@@ -133,7 +133,7 @@ $payload = [ordered]@{
         status = $startupStatus
     }
     real_321k_pdb_load_and_render = [ordered]@{
-        file = "ydw-PM6-FClFCl.pdb"
+        file = "ydw-PM6-NFA-C.pdb"
         sha256 = $pdbSha
         atom_count = $pdbAtoms
         elapsed_ms = $pdbLoadMs

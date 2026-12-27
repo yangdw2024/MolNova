@@ -65,7 +65,7 @@ fn verify_f3_06_real_320k_benchmark_and_stats_contract() {
     assert!(sample.fps > 0.0);
 
     // 2. 真实 321,554 原子 PDB 1080p 渲染基准测试
-    let real_pdb = get_data_dir().join("ydw-PM6-FClFCl.pdb");
+    let real_pdb = get_data_dir().join("ydw-PM6-NFA-C.pdb");
     assert!(
         real_pdb.is_file(),
         "Real 321k PDB must exist: {:?}",
@@ -107,7 +107,7 @@ fn verify_f3_06_real_320k_benchmark_and_stats_contract() {
     fs::create_dir_all(&doc_dir).ok();
     let report = format!(
         "# Real 321,554-Atom PDB 1080p Benchmark Report (F3-06)\n\n\
-         - **Scene**: `ydw-PM6-FClFCl.pdb` (321,554 atoms)\n\
+         - **Scene**: `ydw-PM6-NFA-C.pdb` (321,554 atoms)\n\
          - **Resolution**: {}x{}\n\
          - **Representation**: {}\n\
          - **GPU Adapter**: {} ({})\n\

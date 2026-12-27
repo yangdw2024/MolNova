@@ -4,9 +4,9 @@
 
 Implemented in `tests/e2e/open_select_measure_export.rs` (`verify_p7_01_five_core_user_journeys_and_failure_diagnostics`):
 
-1. **Journey 1 — Large Real PDB Full Lifecycle (`ydw-PM6-FClFCl.pdb`, 321,554 atoms)**:
+1. **Journey 1 — Large Real PDB Full Lifecycle (`ydw-PM6-NFA-C.pdb`, 321,554 atoms)**:
    - Open PDB → verify golden `xyz_milli_a_sha256` (`b653ed63e7d62da4c3aea7970d1e568075293db4c743866fef92b6be41837034`) → GPU upload & composite render (3D + egui) → GPU pixel pick → distance measurement → atomic `.mproj` save & reopen verification → CSV selection export + PNG screenshot export.
-2. **Journey 2 — Real GROMACS GRO + Vectorized DSL + Deterministic GPU Framebuffer Oracle (`FClFCl_md2.gro`, 69,110 atoms)**:
+2. **Journey 2 — Real GROMACS GRO + Vectorized DSL + Deterministic GPU Framebuffer Oracle (`NFA-C_md2.gro`, 69,110 atoms)**:
    - Open GRO → vectorized bitset DSL (`element C`) → Hide Selected + Undo visibility restore → render two identical offscreen GPU passes and assert identical RGBA SHA-256 framebuffer digest.
 3. **Journey 3 — Non-Orthogonal VASP Crystal Reproducibility (`tests/fixtures/vasp/monoclinic_direct.vasp`)**:
    - Parse VASP5 non-orthogonal Direct crystal twice → assert identical `xyz_milli_a_sha256` scene hash → GPU upload & offscreen PNG export.

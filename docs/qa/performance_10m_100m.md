@@ -1,6 +1,6 @@
 # Reproducible GPU / Memory / IO Performance Report (F5-05)
 
-- **Scene**: ydw-PM6-FClFCl.pdb (321,554 atoms)
+- **Scene**: ydw-PM6-NFA-C.pdb (321,554 atoms)
 - **Resolution**: 1920x1080
 - **GPU Adapter**: NVIDIA GeForce RTX 5060 Ti (Vulkan)
 - **Run 1**: p50=0.467 ms, p95=0.953 ms, 1747.70 FPS

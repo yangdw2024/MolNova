@@ -2,7 +2,7 @@
   "oracle_version": "1.0",
   "scope": "independent Python reference; not a Rust test result",
   "pdb": {
-    "file": "ydw-PM6-FClFCl.pdb",
+    "file": "ydw-PM6-NFA-C.pdb",
     "source_sha256": "05aff1bb042d4d4a918c0796e9e172dc6237da383424fcf3fe46bb7d0e5ae936",
     "atoms": 321554,
     "record_counts": {
@@ -126,12 +126,12 @@
     }
   },
   "gro": {
-    "file": "FClFCl_md2.gro",
+    "file": "NFA-C_md2.gro",
     "source_sha256": "9197da8bc3290c7f33f2d29ea886d9c56367c000eeae4a584ddb91fbf0c0742c",
     "atoms": 69110,
     "declared_atoms": 69110,
     "frames_in_this_file": 1,
-    "title": "p4PM6-FClFCl-mix",
+    "title": "p4PM6-NFA-C-mix",
     "xyz_milli_A_sha256": "bbaba9e025c7ae434cb25beeba62f502209b9114b6be3d37aba577e882b045ce",
     "xyz_bounds_A": {
       "min": [

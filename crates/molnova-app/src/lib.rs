@@ -2632,8 +2632,8 @@ mod tests {
             return;
         };
 
-        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
-        let real_gro = data_dir.join("FClFCl_md2.gro");
+        let real_pdb = data_dir.join("ydw-PM6-NFA-C.pdb");
+        let real_gro = data_dir.join("NFA-C_md2.gro");
         if !real_pdb.is_file() || !real_gro.is_file() {
             return;
         }
@@ -2790,7 +2790,7 @@ mod tests {
             return;
         };
 
-        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
+        let real_pdb = data_dir.join("ydw-PM6-NFA-C.pdb");
         if !real_pdb.is_file() {
             return;
         }
@@ -2949,8 +2949,8 @@ mod tests {
             return;
         };
 
-        let real_pdb = data_dir.join("ydw-PM6-FClFCl.pdb");
-        let real_gro = data_dir.join("FClFCl_md2.gro");
+        let real_pdb = data_dir.join("ydw-PM6-NFA-C.pdb");
+        let real_gro = data_dir.join("NFA-C_md2.gro");
         if !real_pdb.is_file() || !real_gro.is_file() {
             return;
         }
