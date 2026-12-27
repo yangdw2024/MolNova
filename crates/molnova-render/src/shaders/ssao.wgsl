@@ -68,8 +68,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let depth = textureSample(t_depth, s_linear, in.uv);
-    // 背景区域 (深度接近 1.0) 直接透传，杜绝物体外轮廓黑圈
-    if (depth >= 0.9999) {
+    // 背景区域 (深度接近 1.0 或透明底 Alpha 接近 0) 直接透传，杜绝物体外轮廓黑圈与透明底污染
+    if (depth >= 0.9999 || color.a <= 0.001) {
         return color;
     }
 

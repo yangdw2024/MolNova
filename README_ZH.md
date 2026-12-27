@@ -6,13 +6,13 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.4.0 Desktop GUI](docs/assets/gui_main_window.png)
 
 | 科学分析面板（OSC 形貌 / 渗流 / MD / 量化） | 全 118 号元素周期表 & 专业色彩定制工作室 |
 | :---: | :---: |
 | ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
 
-**MolNova v4.3.1** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux / macOS** 三大桌面平台。
+**MolNova v4.4.0** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux / macOS** 三大桌面平台。
 
 ## 真实体系渲染与性能实测
 
@@ -38,14 +38,15 @@ npx molnova
 cargo install molnova-app
 ```
 
-预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.1](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.1)。
+预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.4.0](https://github.com/yangdw2024/MolNova/releases/tag/v4.4.0)。
 
 ## 核心亮点
 
 - **2-Pass 半透明等值面与 6 种实时 GPU 着色风格**，消除双层条纹与背面穿模。
 - **第一人称 OPV 游戏探索模式（`Shift + F`）**：`F6`–`F9` 预设、手柄支持、PBC 环绕与 **VMD-IMD v2** 实时交互（对接 GROMACS `-imdport`）。
 - **Multiwfn 隔离沙箱与异步联动**：自动传递 `Multiwfnpath` / `settings.ini`，RAII 自动回收子进程与临时目录，带 `2026+` 菜单契约告警。
-- **统一 16 格式导出 + 离线单文件交互 3D HTML**（零外链、严格 CSP、防 XSS）。
+- **原生 `molnova.scene.v1` 全生态跨仓契约 + DynaMol `.dmtj` v1/v2 轨迹流式解码**：一键支持 GUI 首帧零闪烁预加载与 600 DPI 透明底 SSAO 出版级 PNG (`pHYs`) / 无损 TIFF 批渲染（兼容 `WaveCraft` 双 Cube ESP/IGMH、`DynaMol`、`MolForge` 与 `GROMACS-Studio`）。
+- **统一 17 格式导出（含反向导出 `molnova.scene.v1`）+ 离线单文件交互 3D HTML**（零外链、严格 CSP、防 XSS）。
 - **全工作区零生产 `.unwrap()`、多编码自动解码、有界读取与奇异晶胞护栏**。
 - **可验证科学套件**：`python -m unittest discover -s tests/scientific_validation -p "test_*.py" -v`（已接入 GitHub Actions CI）。
 

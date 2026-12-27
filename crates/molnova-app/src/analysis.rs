@@ -196,9 +196,14 @@ pub fn open_trajectory_file(path: &Path) -> Result<TrajectoryCache, String> {
             let reader = GroTrajectory::open(path).map_err(|e| format!("GRO 轨迹解析失败: {e}"))?;
             Box::new(reader)
         }
+        "dmtj" => {
+            let reader = molnova_science::DmtjReader::open(path)
+                .map_err(|e| format!("DMTJ 轨迹解析失败: {e}"))?;
+            Box::new(reader)
+        }
         _ => {
             return Err(format!(
-                "暂不支持的轨迹扩展名 .{ext}（当前原生支持 .xtc / 多帧 .gro）"
+                "暂不支持的轨迹扩展名 .{ext}（当前原生支持 .xtc / .dmtj / 多帧 .gro）"
             ));
         }
     };

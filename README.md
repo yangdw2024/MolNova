@@ -7,7 +7,7 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.1 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.4.0 Desktop GUI](docs/assets/gui_main_window.png)
 
 | OSC Morphology / Percolation Analysis Tab (`1600×960`) | 118-Element Periodic Table & Color Studio (`1600×960`) |
 | :---: | :---: |
@@ -52,7 +52,7 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 
 ```bash
 # Prebuilt binaries (Windows x64 / Linux x86_64 / macOS arm64 & x86_64)
-# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.1
+# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.4.0
 
 # Rust / crates.io
 cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)
@@ -71,15 +71,21 @@ cargo build --release -p molnova-app --bin molnova
 cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib
 ```
 
-### Headless CLI & JSON IPC (`MolForge` / `WaveCraft` / `GROMACS-GUI`)
+### Ecosystem Scene Contract (`molnova.scene.v1`), GUI Preload & 600 DPI Headless CLI
 
 ```bash
-# Direct CLI: structure + trajectory frame + Gaussian Cube + VMD-Tcl camera script -> offscreen PNG
-molnova --open blend.gro --traj prod.xtc --frame 42 --cube esp.cub --iso 0.02 \
-        --tcl view.tcl --screenshot render.png --scene-json meta.json --width 1920 --height 1080
+# 1. Capability handshake probe (for WaveCraft / MolForge / GROMACS-Studio / DynaMol)
+molnova --capabilities-json -
 
-# JSON IPC (file or '-' stdin)
-echo '{"open":"blend.gro","rotate_y_deg":35,"screenshot":"out.png","width":1280,"height":720}' | molnova --ipc-json -
+# 2. Interactive GUI preload directly from a cross-repo molnova.scene.v1 manifest (zero manual file dialogs)
+molnova --scene wavecraft_esp_scene.json
+
+# 3. Publication 600 DPI headless batch render (PNG with pHYs DPI + transparent SSAO, or lossless TIFF)
+molnova render --scene outputs/molnova_scene.json --render-out fig_morphology.png --dpi 600
+
+# 4. Direct dual-Cube ESP / IGMH CLI & DynaMol .dmtj v1/v2 trajectory frame render
+molnova --open blend.gro --traj evap.dmtj --frame 42 --cube density.cub --color-cube totesp.cub \
+        --iso 0.001 --cmap bwr --cbar-range -0.03,0.03 --transparent --dpi 600 --render-out esp.png
 ```
 
 ## Honest Performance & Method Boundaries

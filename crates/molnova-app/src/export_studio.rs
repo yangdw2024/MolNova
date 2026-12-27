@@ -179,6 +179,7 @@ pub fn ui_export_studio_window(
     selection: &SelectionSet,
     hidden_atoms: &BTreeSet<AtomId>,
     tcl_snapshot: &str,
+    scene_v1_snapshot: &str,
     dark: bool,
     zh: bool,
 ) -> Option<ExportAction> {
@@ -725,22 +726,40 @@ pub fn ui_export_studio_window(
                                     );
                                 });
                             ui.add_space(4.0);
-                            if ui
-                                .button(if zh {
-                                    "保存为 VMD-Tcl 复现脚本 (.tcl)..."
-                                } else {
-                                    "Save VMD-Tcl Script (.tcl)..."
-                                })
-                                .clicked()
-                            {
-                                action = Some(ExportAction::SaveTextFile {
-                                    title: "导出 VMD-Tcl 复现脚本".to_string(),
-                                    default_name: format!("{}_scene.tcl", sanitize_stem(mol_name)),
-                                    filter_label: "VMD-Tcl Script".to_string(),
-                                    extension: "tcl".to_string(),
-                                    content: tcl_snapshot.to_string(),
-                                });
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button(if zh {
+                                        "保存为 VMD-Tcl 复现脚本 (.tcl)..."
+                                    } else {
+                                        "Save VMD-Tcl Script (.tcl)..."
+                                    })
+                                    .clicked()
+                                {
+                                    action = Some(ExportAction::SaveTextFile {
+                                        title: "导出 VMD-Tcl 复现脚本".to_string(),
+                                        default_name: format!("{}_scene.tcl", sanitize_stem(mol_name)),
+                                        filter_label: "VMD-Tcl Script".to_string(),
+                                        extension: "tcl".to_string(),
+                                        content: tcl_snapshot.to_string(),
+                                    });
+                                }
+                                if ui
+                                    .button(if zh {
+                                        "导出生态场景契约 (molnova.scene.v1 .json)..."
+                                    } else {
+                                        "Export Ecosystem Scene (molnova.scene.v1 .json)..."
+                                    })
+                                    .clicked()
+                                {
+                                    action = Some(ExportAction::SaveTextFile {
+                                        title: "导出 molnova.scene.v1 场景清单".to_string(),
+                                        default_name: format!("{}_molnova_scene.json", sanitize_stem(mol_name)),
+                                        filter_label: "MolNova Scene v1 JSON".to_string(),
+                                        extension: "json".to_string(),
+                                        content: scene_v1_snapshot.to_string(),
+                                    });
+                                }
+                            });
                         },
                     );
                 }

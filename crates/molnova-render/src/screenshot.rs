@@ -88,8 +88,31 @@ pub fn save_texture_rgba8_png(
     height: u32,
     out_path: &Path,
 ) -> Result<(), RenderError> {
-    let rgba = read_texture_rgba8(device, queue, texture, width, height)?;
+    save_texture_rgba8_png_with_dpi(device, queue, texture, width, height, None, out_path)
+}
 
+/// 将 GPU 渲染纹理中的 RGBA8 数据回读并编码为带可选物理 DPI (`pHYs` chunk) 的 PNG 文件
+pub fn save_texture_rgba8_png_with_dpi(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    dpi: Option<u32>,
+    out_path: &Path,
+) -> Result<(), RenderError> {
+    let rgba = read_texture_rgba8(device, queue, texture, width, height)?;
+    encode_rgba8_png_with_dpi(&rgba, width, height, dpi, out_path)
+}
+
+/// 将内存中的 RGBA8 像素缓冲区编码为带可选物理 DPI (`pHYs` chunk) 的 PNG 文件
+pub fn encode_rgba8_png_with_dpi(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    dpi: Option<u32>,
+    out_path: &Path,
+) -> Result<(), RenderError> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -100,11 +123,20 @@ pub fn save_texture_rgba8_png(
     let mut encoder = png::Encoder::new(w, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    if let Some(d) = dpi {
+        let clamped = d.clamp(72, 2400) as f64;
+        let ppm = (clamped * 39.370_078_740_157_48).round() as u32;
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: ppm,
+            yppu: ppm,
+            unit: png::Unit::Meter,
+        }));
+    }
     let mut writer = encoder
         .write_header()
         .map_err(|e| RenderError::Pipeline(e.to_string()))?;
     writer
-        .write_image_data(&rgba)
+        .write_image_data(rgba)
         .map_err(|e| RenderError::Pipeline(e.to_string()))?;
 
     Ok(())

@@ -10,8 +10,8 @@ use molnova_render::context::DeviceReport;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const PRODUCT_NAME: &str = "MolNova v4.3";
-pub const PRODUCT_SEMVER: &str = "4.3.1";
+pub const PRODUCT_NAME: &str = "MolNova v4.4";
+pub const PRODUCT_SEMVER: &str = "4.4.0";
 pub const PRODUCT_LICENSE: &str = "MIT";
 pub const IS_CODE_SIGNED: bool = false;
 pub const NETWORK_TELEMETRY_DEFAULT: bool = false;
@@ -287,7 +287,7 @@ mod tests {
         let info = AboutInfo::collect(Some(&ctx.report));
         assert!(t0.elapsed().as_secs_f64() < 5.0);
         info.validate().expect("default AboutInfo must validate");
-        assert_eq!(info.product_name, "MolNova v4.3");
+        assert_eq!(info.product_name, "MolNova v4.4");
         assert_eq!(info.semver, "4.3.1");
         assert!(!info.is_signed);
         assert!(!info.network_telemetry_enabled);
@@ -302,7 +302,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             brand_manifest["product_name"].as_str(),
-            Some("MolNova v4.3")
+            Some("MolNova v4.4")
         );
         assert_eq!(brand_manifest["semver"].as_str(), Some("4.3.1"));
         assert_eq!(

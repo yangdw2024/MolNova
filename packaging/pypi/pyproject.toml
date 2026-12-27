@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "molnova"
-version = "4.3.1"
-description = "MolNova v4.3 - High-performance native Rust molecular & volumetric desktop visualizer launcher"
+version = "4.4.0"
+description = "MolNova v4.4 - High-performance native Rust molecular & volumetric desktop visualizer launcher"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
@@ -15,11 +15,11 @@ authors = [
 keywords = ["molecular-visualization", "computational-chemistry", "vmd", "pdb", "wgpu", "rust"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
-    "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: Microsoft :: Windows :: Windows 10",
-    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Chemistry",

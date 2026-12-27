@@ -1,17 +1,29 @@
-//! MolNova 桌面应用入口与 Headless CLI / JSON IPC 驱动
+//! MolNova 桌面应用入口与 Headless CLI / `molnova.scene.v1` 生态驱动
 //!
-//! 支持交互式 GUI 启动与面向 MolForge / WaveCraft / GROMACS-GUI 的无头/离屏渲染与生态 IPC：
-//! `molnova --open <PATH> [--traj <XTC> --frame <N>] [--cube <CUB> --iso <VAL>] [--tcl <SCRIPT>] [--ipc-json <REQ.json>] --screenshot <PNG>`
+//! 统一支持：
+//! 1. 交互式 GUI 预加载（传 `--scene <scene.json>` 或 `--open ... --traj ... --cube ... --color-cube ...`，零报错直开 3D 窗口）
+//! 2. 无头 600 DPI 出版级批渲染（传 `--render-out <fig.png|fig.tiff>` / `--screenshot <fig.png>`）
+//! 3. 跨仓库能力握手与诊断（`--capabilities-json -`、`--diagnose-json -`、`--scene-json -`、`--ipc-json -`）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result, bail};
-use molnova_core::sha256::sha256_file;
-use molnova_render::{GpuScene, RenderContext, SceneRenderer};
+use molnova_app::qc_studio::QcSurfaceMode;
+use molnova_app::scene_contract::{
+    LoadedVolumeEntry, MolNovaSceneV1, PreparedSceneBundle, ResolvedBackground, SCENE_SCHEMA_V1,
+    ScalarRangeUnit, SceneInputs, VolumetricModeSpec, VolumetricSurfaceSpec,
+    capabilities_manifest_json,
+};
+use molnova_render::bonds::GpuBondBuffer;
+use molnova_render::colors::srgb_to_linear_rgb;
+use molnova_render::screenshot::read_texture_rgba8;
+use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh};
+use molnova_render::{RenderContext, SceneRenderer};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
@@ -21,14 +33,24 @@ struct IpcRequest {
     traj: Option<String>,
     frame: Option<usize>,
     cube: Option<String>,
+    color_cube: Option<String>,
     iso: Option<f32>,
+    cmap: Option<String>,
+    cbar_range: Option<[f32; 2]>,
     tcl: Option<String>,
     tcl_inline: Option<String>,
+    scene: Option<String>,
     screenshot: Option<String>,
+    render_out: Option<String>,
     diagnose_json: Option<String>,
     scene_json: Option<String>,
+    capabilities_json: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    dpi: Option<u32>,
+    transparent: Option<bool>,
+    ortho: Option<bool>,
+    allow_external_paths: Option<bool>,
     rotate_x_deg: Option<f32>,
     rotate_y_deg: Option<f32>,
     rotate_z_deg: Option<f32>,
@@ -36,23 +58,33 @@ struct IpcRequest {
 
 fn print_help() {
     println!(
-        "molnova - MolNova v{} Native GPU Molecular Visualizer & Headless CLI\n\n\
+        "molnova - MolNova v{} Native GPU Molecular Visualizer & Ecosystem CLI\n\n\
          USAGE:\n\
-           molnova [OPTIONS]\n\n\
+           molnova [render] [OPTIONS]\n\n\
          OPTIONS:\n\
-           --open <PATH>              Open and load molecular file (.pdb/.gro/.xyz/.mol/.cub)\n\
-           --traj <PATH>              Load MD trajectory (.xtc/.gro) alongside --open\n\
-           --frame <USIZE>            Seek trajectory to 0-based frame index (default: 0)\n\
-           --cube <PATH>              Load Gaussian Cube volumetric grid (.cub/.cube)\n\
-           --iso <F32>                Isosurface threshold for --cube (default: 0.02)\n\
-           --tcl <SCRIPT_PATH>        Execute VMD-Tcl camera/style script in headless mode\n\
-           --ipc-json <PATH|->        Read JSON IPC batch request from file or '-' (stdin)\n\
-           --screenshot <PNG_PATH>    Render offscreen frame and save as PNG\n\
-           --diagnose-json <PATH|->   Output GPU & hardware diagnostic report JSON\n\
-           --scene-json <PATH|->      Output scene metadata, trajectory & cube JSON\n\
-           --width <U32>              Viewport render width (default: 1024)\n\
-           --height <U32>             Viewport render height (default: 768)\n\
-           -h, --help                 Display this help message\n",
+           --scene <SCENE.json|->       Load molnova.scene.v1 manifest (opens GUI or renders headless)\n\
+           --render-out <PNG|TIFF>      Render publication-grade offscreen image (.png / .tif / .tiff)\n\
+           --open <PATH>                Open molecular file (.pdb/.gro/.xyz/.mol/.cub)\n\
+           --traj <PATH>                Load MD trajectory (.xtc/.dmtj/.gro) alongside --open\n\
+           --frame <USIZE>              Seek trajectory to 0-based frame index (default: 0)\n\
+           --cube <PATH>                Load Gaussian Cube surface grid (.cub/.cube)\n\
+           --color-cube <PATH>          Load second Gaussian Cube scalar grid for ESP/IGMH mapping\n\
+           --iso <F32>                  Isosurface threshold for --cube (default: 0.02, or 0.001 with --color-cube)\n\
+           --cmap <bwr|rwb|bgr|viridis> Volumetric colormap (default: bwr)\n\
+           --cbar-range <MIN,MAX>       Scalar color range in a.u. (e.g. -0.03,0.03)\n\
+           --tcl <SCRIPT_PATH>          Execute VMD-Tcl camera/style script\n\
+           --ipc-json <PATH|->          Read JSON IPC batch request from file or '-' (stdin)\n\
+           --screenshot <PNG_PATH>      Alias for --render-out <PNG_PATH>\n\
+           --capabilities-json <PATH|-> Output ecosystem capability handshake JSON\n\
+           --diagnose-json <PATH|->     Output GPU & hardware diagnostic report JSON\n\
+           --scene-json <PATH|->        Output scene metadata, trajectory & cube JSON\n\
+           --width <U32>                Render width in pixels (default: 1024 CLI / 1920 scene.v1)\n\
+           --height <U32>               Render height in pixels (default: 768 CLI / 1080 scene.v1)\n\
+           --dpi <U32>                  Physical print DPI for PNG pHYs / TIFF tags (default: 300)\n\
+           --transparent                Render with transparent background (Alpha=0 + SSAO preserved)\n\
+           --ortho                      Use orthographic projection\n\
+           --allow-external-paths       Permit absolute paths outside scene.json directory\n\
+           -h, --help                   Display this help message\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -73,31 +105,69 @@ fn main() -> ExitCode {
     }
 }
 
+fn parse_range_arg(s: &str) -> Result<[f32; 2]> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 2 {
+        bail!("--cbar-range expects 'MIN,MAX' (e.g. -0.03,0.03), got '{s}'");
+    }
+    let a: f32 = parts[0].trim().parse().context("invalid --cbar-range min")?;
+    let b: f32 = parts[1].trim().parse().context("invalid --cbar-range max")?;
+    if !a.is_finite() || !b.is_finite() || a >= b {
+        bail!("--cbar-range requires finite MIN < MAX, got [{a}, {b}]");
+    }
+    Ok([a, b])
+}
+
 fn dispatch() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print_help();
         return Ok(());
     }
+    if args == ["--version"] || args == ["-V"] {
+        println!("molnova {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // 兼容蓝图子命令风格：`molnova render --scene scene.json --out fig.png --dpi 600`
+    let subcmd_render = if args.first().is_some_and(|a| a == "render") {
+        args.remove(0);
+        true
+    } else {
+        false
+    };
 
+    let mut scene_src: Option<String> = None;
     let mut open_path: Option<String> = None;
     let mut traj_path: Option<String> = None;
-    let mut frame_idx: usize = 0;
+    let mut frame_idx: Option<usize> = None;
     let mut cube_path: Option<String> = None;
-    let mut iso_val: f32 = 0.02;
+    let mut color_cube_path: Option<String> = None;
+    let mut iso_val: Option<f32> = None;
+    let mut cmap_opt: Option<String> = None;
+    let mut cbar_range_opt: Option<[f32; 2]> = None;
     let mut tcl_path: Option<String> = None;
     let mut tcl_inline: Option<String> = None;
     let mut ipc_json: Option<String> = None;
     let mut diagnose_json: Option<String> = None;
     let mut scene_json: Option<String> = None;
-    let mut screenshot_path: Option<String> = None;
-    let mut width = 1024u32;
-    let mut height = 768u32;
+    let mut capabilities_json: Option<String> = None;
+    let mut render_out: Option<String> = None;
+    let mut width_opt: Option<u32> = None;
+    let mut height_opt: Option<u32> = None;
+    let mut dpi_opt: Option<u32> = None;
+    let mut transparent_opt: Option<bool> = None;
+    let mut ortho_opt: Option<bool> = None;
+    let mut allow_external_cli = false;
+    let mut used_ipc_json = false;
     let mut rot_xyz = [0.0f32; 3];
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--scene" => {
+                i += 1;
+                scene_src = Some(args.get(i).context("--scene requires a path or '-'")?.clone());
+            }
             "--open" => {
                 i += 1;
                 open_path = Some(args.get(i).context("--open requires a path")?.clone());
@@ -108,15 +178,32 @@ fn dispatch() -> Result<()> {
             }
             "--frame" => {
                 i += 1;
-                frame_idx = args.get(i).context("--frame requires a usize")?.parse()?;
+                frame_idx = Some(args.get(i).context("--frame requires a usize")?.parse()?);
             }
             "--cube" => {
                 i += 1;
                 cube_path = Some(args.get(i).context("--cube requires a path")?.clone());
             }
+            "--color-cube" => {
+                i += 1;
+                color_cube_path = Some(args.get(i).context("--color-cube requires a path")?.clone());
+            }
             "--iso" => {
                 i += 1;
-                iso_val = args.get(i).context("--iso requires a float")?.parse()?;
+                let v: f32 = args.get(i).context("--iso requires a float")?.parse()?;
+                if !v.is_finite() {
+                    bail!("--iso must be a finite floating-point number, got {v}");
+                }
+                iso_val = Some(v);
+            }
+            "--cmap" => {
+                i += 1;
+                cmap_opt = Some(args.get(i).context("--cmap requires a colormap name")?.clone());
+            }
+            "--cbar-range" => {
+                i += 1;
+                let raw = args.get(i).context("--cbar-range requires MIN,MAX")?;
+                cbar_range_opt = Some(parse_range_arg(raw)?);
             }
             "--tcl" => {
                 i += 1;
@@ -127,6 +214,14 @@ fn dispatch() -> Result<()> {
                 ipc_json = Some(
                     args.get(i)
                         .context("--ipc-json requires a path or '-'")?
+                        .clone(),
+                );
+            }
+            "--capabilities-json" => {
+                i += 1;
+                capabilities_json = Some(
+                    args.get(i)
+                        .context("--capabilities-json requires an output path (or '-')")?
                         .clone(),
                 );
             }
@@ -146,62 +241,95 @@ fn dispatch() -> Result<()> {
                         .clone(),
                 );
             }
-            "--screenshot" => {
+            "--screenshot" | "--render-out" | "--out" => {
                 i += 1;
-                screenshot_path = Some(
+                render_out = Some(
                     args.get(i)
-                        .context("--screenshot requires a PNG path")?
+                        .context("--render-out / --screenshot requires an image path")?
                         .clone(),
                 );
             }
             "--width" => {
                 i += 1;
-                width = args.get(i).context("--width requires a value")?.parse()?;
+                width_opt = Some(args.get(i).context("--width requires a value")?.parse()?);
             }
             "--height" => {
                 i += 1;
-                height = args.get(i).context("--height requires a value")?.parse()?;
+                height_opt = Some(args.get(i).context("--height requires a value")?.parse()?);
             }
-            arg if !arg.starts_with('-') && open_path.is_none() => {
-                open_path = Some(arg.to_string());
+            "--dpi" => {
+                i += 1;
+                dpi_opt = Some(args.get(i).context("--dpi requires a value")?.parse()?);
+            }
+            "--transparent" => {
+                transparent_opt = Some(true);
+            }
+            "--ortho" => {
+                ortho_opt = Some(true);
+            }
+            "--allow-external-paths" => {
+                allow_external_cli = true;
+            }
+            arg if !arg.starts_with('-') => {
+                if subcmd_render && scene_src.is_none() && arg.ends_with(".json") {
+                    scene_src = Some(arg.to_string());
+                } else if open_path.is_none() {
+                    open_path = Some(arg.to_string());
+                } else {
+                    bail!("unexpected positional argument: '{arg}'");
+                }
             }
             unknown => bail!("unknown argument: '{unknown}'"),
         }
         i += 1;
     }
 
-    // 合并 JSON IPC 请求（供 MolForge / WaveCraft / GROMACS-GUI 一键调用）
+    // 合并 JSON IPC 请求
     if let Some(ref ipc_src) = ipc_json {
-        let raw = if ipc_src == "-" {
-            let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf)?;
-            buf
-        } else {
-            std::fs::read_to_string(ipc_src)
-                .with_context(|| format!("failed to read --ipc-json file: {ipc_src}"))?
-        };
+        used_ipc_json = true;
+        let raw = read_text_or_stdin(ipc_src)
+            .with_context(|| format!("failed to read --ipc-json source: {ipc_src}"))?;
         let req: IpcRequest = serde_json::from_str(&raw).context("invalid --ipc-json payload")?;
+        if scene_src.is_none() {
+            scene_src = req.scene;
+        }
         if open_path.is_none() {
             open_path = req.open;
         }
         if traj_path.is_none() {
             traj_path = req.traj;
         }
-        if let Some(f) = req.frame {
-            frame_idx = f;
+        if frame_idx.is_none() {
+            frame_idx = req.frame;
         }
         if cube_path.is_none() {
             cube_path = req.cube;
         }
-        if let Some(iso) = req.iso {
-            iso_val = iso;
+        if color_cube_path.is_none() {
+            color_cube_path = req.color_cube;
+        }
+        if iso_val.is_none()
+            && let Some(v) = req.iso
+        {
+            if !v.is_finite() {
+                bail!("ipc iso must be finite, got {v}");
+            }
+            iso_val = Some(v);
+        }
+        if cmap_opt.is_none() {
+            cmap_opt = req.cmap;
+        }
+        if cbar_range_opt.is_none() {
+            cbar_range_opt = req.cbar_range;
         }
         if tcl_path.is_none() {
             tcl_path = req.tcl;
         }
-        tcl_inline = req.tcl_inline;
-        if screenshot_path.is_none() {
-            screenshot_path = req.screenshot;
+        if tcl_inline.is_none() {
+            tcl_inline = req.tcl_inline;
+        }
+        if render_out.is_none() {
+            render_out = req.render_out.or(req.screenshot);
         }
         if diagnose_json.is_none() {
             diagnose_json = req.diagnose_json;
@@ -209,268 +337,494 @@ fn dispatch() -> Result<()> {
         if scene_json.is_none() {
             scene_json = req.scene_json;
         }
-        if let Some(w) = req.width {
-            width = w;
+        if capabilities_json.is_none() {
+            capabilities_json = req.capabilities_json;
         }
-        if let Some(h) = req.height {
-            height = h;
+        if width_opt.is_none() {
+            width_opt = req.width;
+        }
+        if height_opt.is_none() {
+            height_opt = req.height;
+        }
+        if dpi_opt.is_none() {
+            dpi_opt = req.dpi;
+        }
+        if transparent_opt.is_none() {
+            transparent_opt = req.transparent;
+        }
+        if ortho_opt.is_none() {
+            ortho_opt = req.ortho;
+        }
+        if req.allow_external_paths == Some(true) {
+            allow_external_cli = true;
         }
         rot_xyz[0] = req.rotate_x_deg.unwrap_or(0.0);
         rot_xyz[1] = req.rotate_y_deg.unwrap_or(0.0);
         rot_xyz[2] = req.rotate_z_deg.unwrap_or(0.0);
     }
 
-    if !iso_val.is_finite() {
-        bail!("--iso must be a finite floating-point number, got {iso_val}");
+    // 单独握手探测：毫秒级返回，无需 GPU 初始化
+    if let Some(ref cap_target) = capabilities_json {
+        let mut payload = capabilities_manifest_json();
+        if let Ok(ctx) = RenderContext::probe_headless() {
+            payload["gpu"] = ctx.report.to_json_value();
+        }
+        write_json_target(cap_target, &payload)?;
+        if render_out.is_none() && diagnose_json.is_none() && scene_json.is_none() {
+            return Ok(());
+        }
     }
 
-    let is_headless_task = screenshot_path.is_some()
+    let is_headless_task = subcmd_render
+        || render_out.is_some()
         || diagnose_json.is_some()
         || scene_json.is_some()
-        || ipc_json.is_some();
+        || used_ipc_json;
 
-    if !is_headless_task
-        && (traj_path.is_some() || cube_path.is_some() || tcl_path.is_some())
-    {
-        bail!(
-            "--traj, --cube, and --tcl require headless mode (pass --screenshot, --scene-json, --diagnose-json, or --ipc-json)"
-        );
+    // 组装或加载 MolNovaSceneV1
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (mut spec, base_dir, allow_external) = if let Some(ref s_src) = scene_src {
+        let raw = read_text_or_stdin(s_src)
+            .with_context(|| format!("failed to read --scene manifest: {s_src}"))?;
+        let parsed: MolNovaSceneV1 = serde_json::from_str(&raw)
+            .with_context(|| format!("invalid molnova.scene.v1 JSON in '{s_src}'"))?;
+        let bdir = if s_src == "-" {
+            cwd.clone()
+        } else {
+            Path::new(s_src)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| cwd.clone())
+        };
+        (parsed, bdir, allow_external_cli)
+    } else {
+        // 传统 CLI 散装参数归一化为 MolNovaSceneV1
+        // 注意：直接本地 CLI 参数允许打开任意路径，但 `--ipc-json` 默认沙箱化（除非显式 `--allow-external-paths`）
+        let mut s = MolNovaSceneV1 {
+            schema: SCENE_SCHEMA_V1.to_string(),
+            resolution: [width_opt.unwrap_or(1024), height_opt.unwrap_or(768)],
+            dpi: dpi_opt.unwrap_or(300),
+            background: if transparent_opt == Some(true) {
+                "transparent".to_string()
+            } else {
+                "dark".to_string()
+            },
+            projection: if ortho_opt == Some(true) {
+                "orthographic".to_string()
+            } else {
+                "perspective".to_string()
+            },
+            inputs: SceneInputs {
+                structure: open_path.clone(),
+                trajectory: traj_path.clone(),
+                frame: frame_idx.unwrap_or(0),
+                topology: None,
+                volumetric_cubes: Vec::new(),
+            },
+            ..Default::default()
+        };
+        if let Some(ref cp) = cube_path {
+            if open_path.is_none() && is_headless_task && scene_json.is_some() && color_cube_path.is_none() {
+                bail!("--traj and --cube require --open <PATH> to specify the molecular topology");
+            }
+            let default_iso = if color_cube_path.is_some() { 0.001 } else { 0.02 };
+            s.inputs.volumetric_cubes.push(VolumetricSurfaceSpec {
+                label: Some("CLI Cube".to_string()),
+                path: cp.clone(),
+                color_cube: color_cube_path.clone(),
+                mode: VolumetricModeSpec::Auto,
+                isovalue: iso_val.unwrap_or(default_iso),
+                colormap: cmap_opt.clone().unwrap_or_else(|| "bwr".to_string()),
+                range: cbar_range_opt,
+                range_unit: ScalarRangeUnit::Au,
+                lobe_colors: None,
+                solid_color: None,
+                material: Some("edgy_glass".to_string()),
+                opacity: 0.76,
+                import_atoms_if_no_structure: true,
+            });
+        } else if color_cube_path.is_some() {
+            bail!("--color-cube requires --cube <SURFACE_CUBE_PATH>");
+        }
+        (s, cwd, !used_ipc_json || allow_external_cli)
+    };
+
+    // 应用 CLI 显式覆盖项到 scene.v1
+    if let Some(ref op) = open_path {
+        spec.inputs.structure = Some(op.clone());
+    }
+    if let Some(ref tp) = traj_path {
+        spec.inputs.trajectory = Some(tp.clone());
+    }
+    if let Some(f) = frame_idx {
+        spec.inputs.frame = f;
+    }
+    if let Some(w) = width_opt {
+        spec.resolution[0] = w;
+    }
+    if let Some(h) = height_opt {
+        spec.resolution[1] = h;
+    }
+    if let Some(d) = dpi_opt {
+        spec.dpi = d;
+    }
+    if transparent_opt == Some(true) {
+        spec.background = "transparent".to_string();
+    }
+    if ortho_opt == Some(true) {
+        spec.projection = "orthographic".to_string();
+    }
+    if rot_xyz.iter().any(|v| v.abs() > 1e-5) {
+        spec.camera.rotate_xyz_deg[0] += rot_xyz[0];
+        spec.camera.rotate_xyz_deg[1] += rot_xyz[1];
+        spec.camera.rotate_xyz_deg[2] += rot_xyz[2];
+    }
+    if let Some(ref tp) = tcl_path {
+        let script = std::fs::read_to_string(tp)
+            .with_context(|| format!("failed to read --tcl script: {tp}"))?;
+        for line in script.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                spec.tcl_commands.push(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(ref inline) = tcl_inline {
+        for line in inline.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                spec.tcl_commands.push(trimmed.to_string());
+            }
+        }
     }
 
-    if is_headless_task {
-        if open_path.is_none() && (traj_path.is_some() || cube_path.is_some()) {
-            bail!("--traj and --cube require --open <PATH> to specify the molecular topology");
+    // 若既无任何输入文件也无无头任务，直接启动空白桌面工作台
+    let has_any_scene_input = scene_src.is_some()
+        || spec.inputs.structure.is_some()
+        || spec.inputs.trajectory.is_some()
+        || !spec.inputs.volumetric_cubes.is_empty()
+        || !spec.tcl_commands.is_empty();
+
+    if !is_headless_task {
+        tracing::info!("MolNova v{} starting desktop window...", env!("CARGO_PKG_VERSION"));
+        if has_any_scene_input {
+            let bundle = PreparedSceneBundle::load_from_spec(spec, &base_dir, allow_external)?;
+            molnova_app::run_with_prepared_scene(Some(bundle))?;
+        } else {
+            molnova_app::run()?;
         }
-        let mut source_sha256 = Value::Null;
-        let mut atom_count_val = Value::Null;
-        let mut bond_count_val = Value::Null;
-        let mut bounds_val = Value::Null;
-        let mut traj_meta_val = Value::Null;
-        let mut cube_meta_val = Value::Null;
-
-        let ctx = RenderContext::probe_headless()
-            .context("No compatible GPU adapter/device found for headless rendering")?;
-        let gpu_report = ctx.report.clone();
-
-        if let Some(ref p_str) = open_path {
-            let p = Path::new(p_str);
-            let meta = std::fs::metadata(p)
-                .with_context(|| format!("failed to stat --open file: {}", p.display()))?;
-            if !meta.is_file() || meta.len() == 0 {
-                bail!(
-                    "--open file is empty or not a regular file: {}",
-                    p.display()
-                );
-            }
-
-            source_sha256 = Value::String(sha256_file(p)?);
-
-            let mut mol = molnova_io::load::load_file(p)
-                .with_context(|| format!("failed to parse molecular file: {}", p.display()))?;
-            mol.validate()
-                .with_context(|| "molecule validation failed")?;
-
-            // 可选：加载轨迹并定位到指定帧
-            if let Some(ref traj_str) = traj_path {
-                let tp = Path::new(traj_str);
-                let ext = tp
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let (total_frames, frame) = match ext.as_str() {
-                    "xtc" => {
-                        let mut reader = molnova_science::XtcReader::open(tp).with_context(|| {
-                            format!("failed to open XTC trajectory: {}", tp.display())
-                        })?;
-                        let n = reader.frame_count();
-                        if n == 0 || frame_idx >= n {
-                            bail!(
-                                "--frame {frame_idx} out of range for XTC trajectory (total frames: {n})"
-                            );
-                        }
-                        let f = reader
-                            .read_frame(frame_idx)
-                            .with_context(|| format!("failed to read XTC frame {frame_idx}"))?;
-                        (n, f)
-                    }
-                    "gro" => {
-                        let mut reader =
-                            molnova_science::GroTrajectory::open(tp).with_context(|| {
-                                format!("failed to open GRO trajectory: {}", tp.display())
-                            })?;
-                        let n = reader.frame_count();
-                        if n == 0 || frame_idx >= n {
-                            bail!(
-                                "--frame {frame_idx} out of range for GRO trajectory (total frames: {n})"
-                            );
-                        }
-                        let f = reader
-                            .read_frame(frame_idx)
-                            .with_context(|| format!("failed to read GRO frame {frame_idx}"))?;
-                        (n, f)
-                    }
-                    other => {
-                        bail!(
-                            "unsupported --traj format '.{other}' (supported headless trajectory formats: .xtc, .gro)"
-                        );
-                    }
-                };
-                if frame.positions.len() as u64 != mol.atom_count() {
-                    bail!(
-                        "topology/trajectory atom-count mismatch: topology has {} atoms, trajectory frame {} has {} atoms",
-                        mol.atom_count(),
-                        frame_idx,
-                        frame.positions.len()
-                    );
-                }
-                mol.atoms.positions = frame
-                    .positions
-                    .iter()
-                    .flat_map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
-                    .collect();
-                traj_meta_val = json!({
-                    "file": tp.display().to_string(),
-                    "frame_count": total_frames,
-                    "active_frame": frame_idx,
-                    "time_ps": frame.time_ps,
-                });
-            }
-
-            // 可选：加载 Gaussian Cube 体数据网格元信息
-            if let Some(ref c_str) = cube_path {
-                let cp = Path::new(c_str);
-                let (dims, vmin, vmax) = parse_cube_summary(cp)
-                    .with_context(|| format!("failed to parse Gaussian Cube: {}", cp.display()))?;
-                cube_meta_val = json!({
-                    "file": cp.display().to_string(),
-                    "dims": dims,
-                    "isovalue": iso_val,
-                    "value_min": vmin,
-                    "value_max": vmax,
-                });
-            }
-
-            let atom_count = mol.atom_count();
-            let bond_count = mol.bond_count();
-            atom_count_val = json!(atom_count);
-            bond_count_val = json!(bond_count);
-
-            let gpu_scene = GpuScene::upload(&ctx.device, &ctx.queue, &mol)
-                .context("failed to upload molecular scene to GPU")?;
-
-            let bounds = gpu_scene.bounds;
-            let center = [
-                (bounds.0[0] + bounds.1[0]) * 0.5,
-                (bounds.0[1] + bounds.1[1]) * 0.5,
-                (bounds.0[2] + bounds.1[2]) * 0.5,
-            ];
-            let radius = (0.5
-                * ((bounds.1[0] - bounds.0[0]).powi(2)
-                    + (bounds.1[1] - bounds.0[1]).powi(2)
-                    + (bounds.1[2] - bounds.0[2]).powi(2))
-                .sqrt())
-            .max(1.0);
-
-            bounds_val = json!({
-                "min": bounds.0,
-                "max": bounds.1,
-                "center": center,
-                "radius": radius,
-            });
-
-            // 若要求截图，应用视角旋转 / Tcl 脚本并离屏渲染
-            if let Some(ref sc_path_str) = screenshot_path {
-                let sc_path = Path::new(sc_path_str);
-                let mut renderer = SceneRenderer::new(&ctx);
-                renderer.camera.fit_bounds(bounds.0, bounds.1);
-                if rot_xyz[0].abs() > 1e-4 {
-                    renderer.camera.rotate_around_axis_deg([1.0, 0.0, 0.0], rot_xyz[0]);
-                }
-                if rot_xyz[1].abs() > 1e-4 {
-                    renderer.camera.rotate_around_axis_deg([0.0, 1.0, 0.0], rot_xyz[1]);
-                }
-                if rot_xyz[2].abs() > 1e-4 {
-                    renderer.camera.rotate_around_axis_deg([0.0, 0.0, 1.0], rot_xyz[2]);
-                }
-
-                // 执行可选的 VMD-Tcl 视角指令（支持 rotate x/y/z by <deg> 与 scale by <f>）
-                let tcl_script = if let Some(ref tp) = tcl_path {
-                    Some(
-                        std::fs::read_to_string(tp)
-                            .with_context(|| format!("failed to read --tcl script: {tp}"))?,
-                    )
-                } else {
-                    tcl_inline.clone()
-                };
-                if let Some(script) = tcl_script {
-                    apply_headless_tcl_camera(&script, &mut renderer.camera);
-                }
-
-                renderer
-                    .render_scene_offscreen(&ctx, &gpu_scene, (width, height), Some(sc_path))
-                    .with_context(|| {
-                        format!(
-                            "failed to render offscreen screenshot to {}",
-                            sc_path.display()
-                        )
-                    })?;
-
-                if !sc_path.is_file() {
-                    bail!("screenshot file was not generated: {}", sc_path.display());
-                }
-            }
-
-            if let Some(ref target) = scene_json {
-                let mut element_counts = std::collections::BTreeMap::new();
-                for &el in &mol.atoms.elements {
-                    *element_counts
-                        .entry(el.element().symbol.to_string())
-                        .or_insert(0) += 1;
-                }
-                let xyz_sha = mol.xyz_milli_a_sha256();
-                let scene_payload = json!({
-                    "file": p.display().to_string(),
-                    "sha256": source_sha256,
-                    "atom_count": atom_count,
-                    "bond_count": bond_count,
-                    "bounds": bounds_val,
-                    "xyz_milli_A_sha256": xyz_sha,
-                    "element_counts": element_counts,
-                    "trajectory": traj_meta_val,
-                    "cube": cube_meta_val,
-                });
-                write_json_target(target, &scene_payload)?;
-            }
-        } else if let Some(ref sc_path_str) = screenshot_path {
-            let sc_path = Path::new(sc_path_str);
-            let mut renderer = SceneRenderer::new(&ctx);
-            let dummy_mol = molnova_core::molecule::Molecule::new();
-            let dummy_scene = GpuScene::upload(&ctx.device, &ctx.queue, &dummy_mol)?;
-            renderer.render_scene_offscreen(&ctx, &dummy_scene, (width, height), Some(sc_path))?;
-        }
-
-        if let Some(ref diag_target) = diagnose_json {
-            let diag_payload = json!({
-                "status": "GPU_PROBED",
-                "open_path": open_path,
-                "source_sha256": source_sha256,
-                "atom_count": atom_count_val,
-                "bond_count": bond_count_val,
-                "gpu": gpu_report.to_json_value(),
-                "screenshot_path": screenshot_path,
-                "bounds": bounds_val,
-                "trajectory": traj_meta_val,
-                "cube": cube_meta_val,
-            });
-            write_json_target(diag_target, &diag_payload)?;
-        }
-
         return Ok(());
     }
 
-    tracing::info!("MolNova v{} starting desktop window...", env!("CARGO_PKG_VERSION"));
-    molnova_app::run_with_initial_file(open_path.map(std::path::PathBuf::from))?;
+    if subcmd_render && render_out.is_none() && scene_json.is_none() && diagnose_json.is_none() {
+        bail!("'molnova render' requires --render-out <PATH> (or --out / --screenshot)");
+    }
+
+    let bundle = PreparedSceneBundle::load_from_spec(spec, &base_dir, allow_external)?;
+    execute_headless_bundle(
+        bundle,
+        render_out.as_deref(),
+        scene_json.as_deref(),
+        diagnose_json.as_deref(),
+    )
+}
+
+fn build_gpu_volume_from_entries(
+    device: &wgpu::Device,
+    entries: &[LoadedVolumeEntry],
+) -> Option<GpuVolumeMesh> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut cpu_meshes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let m_opt = match entry.qc_mode {
+            QcSurfaceMode::DualLobeOrbital => CpuVolumeMesh::from_dual_lobe_orbitals(
+                &entry.surface_grid,
+                entry.spec.isovalue,
+                entry.pos_lobe_rgb,
+                entry.neg_lobe_rgb,
+                entry.opacity,
+            ),
+            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                CpuVolumeMesh::from_mapped_surface(
+                    &entry.surface_grid,
+                    entry.color_grid.as_ref(),
+                    entry.spec.isovalue,
+                    entry.range_au[0],
+                    entry.range_au[1],
+                    entry.colormap,
+                    entry.solid_rgb,
+                    entry.opacity,
+                )
+            }
+            QcSurfaceMode::SingleIsosurface => CpuVolumeMesh::from_mapped_surface(
+                &entry.surface_grid,
+                None,
+                entry.spec.isovalue,
+                entry.range_au[0],
+                entry.range_au[1],
+                entry.colormap,
+                entry.solid_rgb,
+                entry.opacity,
+            ),
+        };
+        if let Some(cm) = m_opt {
+            cpu_meshes.push(cm);
+        }
+    }
+    let merged = CpuVolumeMesh::merge(&cpu_meshes)?;
+    GpuVolumeMesh::from_cpu_mesh(device, &merged)
+}
+
+fn execute_headless_bundle(
+    bundle: PreparedSceneBundle,
+    render_out: Option<&str>,
+    scene_json: Option<&str>,
+    diagnose_json: Option<&str>,
+) -> Result<()> {
+    let ctx = RenderContext::probe_headless()
+        .context("No compatible GPU adapter/device found for headless rendering")?;
+    let gpu_report = ctx.report.clone();
+
+    let has_scene_data = !bundle.molecule.atoms.is_empty() || !bundle.loaded_volumes.is_empty();
+    let empty_set = BTreeSet::new();
+    let overrides = molnova_render::colors::CustomColorOverrides::default();
+
+    let (gpu_scene, gpu_bonds) = if !bundle.molecule.atoms.is_empty() {
+        let (sc, bd) = molnova_app::layers::compile_layers_to_gpu(
+            &ctx.device,
+            &ctx.queue,
+            &bundle.molecule,
+            &bundle.resolved_layers,
+            &overrides,
+            None,
+            &empty_set,
+            &empty_set,
+            false,
+        )
+        .context("failed to compile multi-layer molecular scene to GPU")?;
+        (sc, Some(bd))
+    } else {
+        let sc = molnova_render::GpuScene::upload(&ctx.device, &ctx.queue, &bundle.molecule)
+            .context("failed to upload empty GPU scene")?;
+        (sc, None)
+    };
+
+    let unit_cell_box = if bundle.spec.overlays.show_unit_cell
+        && let Some(ref cell) = bundle.molecule.cell
+    {
+        let cell_col = srgb_to_linear_rgb(120, 130, 145);
+        Some(GpuBondBuffer::from_unit_cell(&ctx.device, cell, cell_col))
+    } else {
+        None
+    };
+
+    let gpu_volume = build_gpu_volume_from_entries(&ctx.device, &bundle.loaded_volumes);
+
+    let bounds = gpu_scene.bounds;
+    let center = [
+        (bounds.0[0] + bounds.1[0]) * 0.5,
+        (bounds.0[1] + bounds.1[1]) * 0.5,
+        (bounds.0[2] + bounds.1[2]) * 0.5,
+    ];
+    let radius = (0.5
+        * ((bounds.1[0] - bounds.0[0]).powi(2)
+            + (bounds.1[1] - bounds.0[1]).powi(2)
+            + (bounds.1[2] - bounds.0[2]).powi(2))
+        .sqrt())
+    .max(1.0);
+
+    let bounds_val = if has_scene_data {
+        json!({
+            "min": bounds.0,
+            "max": bounds.1,
+            "center": center,
+            "radius": radius,
+        })
+    } else {
+        Value::Null
+    };
+
+    if let Some(out_str) = render_out {
+        let out_path = Path::new(out_str);
+        let [width, height] = bundle.spec.resolution;
+        let dpi = bundle.spec.dpi;
+        let mut renderer = SceneRenderer::new(&ctx);
+        renderer.config.shading_style = bundle.shading_style;
+        renderer.config.ambient_ao = bundle.ambient_ao;
+        renderer.config.specular_strength = bundle.specular_strength;
+        renderer.config.multi_layer_baked = true;
+        if let Some(az) = bundle.spec.lighting.key_light_azimuth_deg {
+            renderer.config.key_light_azimuth_deg = az;
+        }
+        if let Some(el) = bundle.spec.lighting.key_light_elevation_deg {
+            renderer.config.key_light_elevation_deg = el;
+        }
+        renderer.ssao_enabled = bundle.ssao_enabled;
+        renderer
+            .ssao_pass
+            .set_sample_count(bundle.spec.lighting.ao_samples);
+
+        let transparent_bg = match bundle.background {
+            ResolvedBackground::Transparent => true,
+            ResolvedBackground::SolidRgb([r, g, b]) => {
+                let lin = srgb_to_linear_rgb(r, g, b);
+                renderer.config.clear_color = wgpu::Color {
+                    r: lin[0] as f64,
+                    g: lin[1] as f64,
+                    b: lin[2] as f64,
+                    a: 1.0,
+                };
+                false
+            }
+        };
+
+        renderer.camera.projection = bundle.projection;
+        renderer.camera.aspect = width as f32 / height as f32;
+        if let Some(fov) = bundle.spec.camera.fov_y_deg {
+            renderer.camera.fov_y = fov.clamp(15.0, 80.0).to_radians();
+        }
+        if has_scene_data {
+            renderer.camera.fit_bounds(bounds.0, bounds.1);
+        }
+        if let (Some(eye), Some(tgt)) = (bundle.spec.camera.eye, bundle.spec.camera.target) {
+            renderer.camera.eye = nalgebra::Point3::new(eye[0], eye[1], eye[2]);
+            renderer.camera.target = nalgebra::Point3::new(tgt[0], tgt[1], tgt[2]);
+            if let Some(up) = bundle.spec.camera.up {
+                renderer.camera.up = nalgebra::Vector3::new(up[0], up[1], up[2]);
+            }
+        }
+        let rot = bundle.spec.camera.rotate_xyz_deg;
+        if rot[0].abs() > 1e-4 {
+            renderer.camera.rotate_around_axis_deg([1.0, 0.0, 0.0], rot[0]);
+        }
+        if rot[1].abs() > 1e-4 {
+            renderer.camera.rotate_around_axis_deg([0.0, 1.0, 0.0], rot[1]);
+        }
+        if rot[2].abs() > 1e-4 {
+            renderer.camera.rotate_around_axis_deg([0.0, 0.0, 1.0], rot[2]);
+        }
+        if let Some(z) = bundle.spec.camera.zoom_scale {
+            renderer.camera.scale_view_by(z);
+        }
+        for cmd in &bundle.spec.tcl_commands {
+            apply_headless_tcl_camera(cmd, &mut renderer.camera);
+        }
+
+        let ext = out_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let is_tiff = matches!(ext.as_str(), "tif" | "tiff");
+
+        let tex = renderer
+            .render_scene_offscreen_complete_with_dpi(
+                &ctx,
+                &gpu_scene,
+                gpu_bonds.as_ref(),
+                unit_cell_box.as_ref(),
+                gpu_volume.as_ref(),
+                (width, height),
+                transparent_bg,
+                Some(dpi),
+                if is_tiff { None } else { Some(out_path) },
+            )
+            .with_context(|| {
+                format!(
+                    "failed to render publication offscreen image to {}",
+                    out_path.display()
+                )
+            })?;
+
+        if is_tiff {
+            let rgba = read_texture_rgba8(&ctx.device, &ctx.queue, &tex, width, height)
+                .context("failed to read back offscreen texture for TIFF encoding")?;
+            let tiff_bytes =
+                molnova_app::export_studio::encode_rgba8_tiff(&rgba, width, height, dpi)
+                    .map_err(|e| anyhow::anyhow!("TIFF encoding failed: {e}"))?;
+            if let Some(parent) = out_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(out_path, tiff_bytes)?;
+        }
+
+        if !out_path.is_file() {
+            bail!("rendered output file was not generated: {}", out_path.display());
+        }
+    }
+
+    let cube_meta_val = if let Some(first_v) = bundle.loaded_volumes.first() {
+        json!({
+            "file": first_v.resolved_surface_path.display().to_string(),
+            "color_cube": first_v.resolved_color_path.as_ref().map(|p| p.display().to_string()),
+            "dims": first_v.surface_grid.dims,
+            "isovalue": first_v.spec.isovalue,
+            "value_min": first_v.surface_grid.min_value,
+            "value_max": first_v.surface_grid.max_value,
+            "range_au": first_v.range_au,
+            "overlap_ratio": first_v.overlap_ratio,
+            "surface_count": bundle.loaded_volumes.len(),
+        })
+    } else {
+        Value::Null
+    };
+
+    if let Some(target) = scene_json {
+        let mut element_counts = std::collections::BTreeMap::new();
+        for &el in &bundle.molecule.atoms.elements {
+            *element_counts
+                .entry(el.element().symbol.to_string())
+                .or_insert(0) += 1;
+        }
+        let scene_payload = json!({
+            "schema": SCENE_SCHEMA_V1,
+            "file": bundle.source_path.as_ref().map(|p| p.display().to_string()),
+            "sha256": bundle.source_sha256,
+            "atom_count": bundle.molecule.atom_count(),
+            "bond_count": bundle.molecule.bond_count(),
+            "bounds": bounds_val,
+            "xyz_milli_A_sha256": bundle.molecule.xyz_milli_a_sha256(),
+            "element_counts": element_counts,
+            "trajectory": bundle.trajectory_meta,
+            "cube": cube_meta_val,
+            "layer_count": bundle.resolved_layers.len(),
+            "resolution": bundle.spec.resolution,
+            "dpi": bundle.spec.dpi,
+        });
+        write_json_target(target, &scene_payload)?;
+    }
+
+    if let Some(diag_target) = diagnose_json {
+        let atom_val = if bundle.source_path.is_some() {
+            json!(bundle.molecule.atom_count())
+        } else {
+            Value::Null
+        };
+        let bond_val = if bundle.source_path.is_some() {
+            json!(bundle.molecule.bond_count())
+        } else {
+            Value::Null
+        };
+        let diag_payload = json!({
+            "status": "GPU_PROBED",
+            "open_path": bundle.source_path.as_ref().map(|p| p.display().to_string()),
+            "source_sha256": bundle.source_sha256,
+            "atom_count": atom_val,
+            "bond_count": bond_val,
+            "gpu": gpu_report.to_json_value(),
+            "screenshot_path": render_out,
+            "bounds": bounds_val,
+            "trajectory": bundle.trajectory_meta,
+            "cube": cube_meta_val,
+        });
+        write_json_target(diag_target, &diag_payload)?;
+    }
+
     Ok(())
 }
 
@@ -502,26 +856,14 @@ fn apply_headless_tcl_camera(script: &str, camera: &mut molnova_render::camera::
     }
 }
 
-fn parse_cube_summary(path: &Path) -> Result<([usize; 3], f32, f32)> {
-    let text = molnova_io::guard::read_text_file_bounded(
-        path,
-        molnova_io::guard::DEFAULT_MAX_TEXT_READ_BYTES,
-    )?;
-    let cube = molnova_compat::cube::parse_cube(&text)
-        .map_err(|e| anyhow::anyhow!("invalid Gaussian Cube: {e}"))?;
-    let mut vmin = f32::INFINITY;
-    let mut vmax = f32::NEG_INFINITY;
-    for &v in &cube.grid.data {
-        if !v.is_finite() {
-            bail!("cube file contains non-finite voxel scalar value");
-        }
-        vmin = vmin.min(v);
-        vmax = vmax.max(v);
+fn read_text_or_stdin(src: &str) -> Result<String> {
+    if src == "-" {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        Ok(buf)
+    } else {
+        Ok(std::fs::read_to_string(src)?)
     }
-    if cube.grid.data.is_empty() || !vmin.is_finite() || !vmax.is_finite() {
-        bail!("cube file contains no finite voxel scalar values");
-    }
-    Ok((cube.grid.dims, vmin, vmax))
 }
 
 fn write_json_target(target: &str, payload: &Value) -> Result<()> {

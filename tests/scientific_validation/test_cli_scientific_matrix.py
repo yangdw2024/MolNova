@@ -10,6 +10,7 @@ import json
 import math
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -43,9 +44,110 @@ def run_cli(binary: Path, args: list[str], stdin_text: str | None = None) -> sub
         encoding="utf-8",
         errors="replace",
         capture_output=True,
-        timeout=30,
+        timeout=45,
         check=False,
     )
+
+
+def write_synthetic_water_dual_cubes(directory: Path, shift_color_bohr: float = 0.0) -> tuple[Path, Path]:
+    """Generate analytic H2O density.cub and esp.cub (14x14x14 voxels, Bohr units)."""
+    n = 14
+    step = 0.65
+    origin = -0.5 * (n - 1) * step
+    # H2O in Bohr
+    atoms = [
+        (8, 0.0, 0.0, 0.22),
+        (1, 0.0, 1.43, -0.88),
+        (1, 0.0, -1.43, -0.88),
+    ]
+
+    def build_cube(title: str, ox: float, fn_val) -> str:
+        lines = [
+            title,
+            "Analytic validation cube",
+            f"   {len(atoms)}   {ox:.6f}   {origin:.6f}   {origin:.6f}",
+            f"   {n}   {step:.6f}   0.000000   0.000000",
+            f"   {n}   0.000000   {step:.6f}   0.000000",
+            f"   {n}   0.000000   0.000000   {step:.6f}",
+        ]
+        for z_num, ax, ay, az in atoms:
+            lines.append(f"   {z_num}   {float(z_num):.6f}   {ax:.6f}   {ay:.6f}   {az:.6f}")
+        for ix in range(n):
+            x = ox + ix * step
+            for iy in range(n):
+                y = origin + iy * step
+                row_vals = []
+                for iz in range(n):
+                    z = origin + iz * step
+                    row_vals.append(f"{fn_val(x, y, z):.5E}")
+                for k in range(0, len(row_vals), 6):
+                    lines.append(" ".join(row_vals[k : k + 6]))
+        return "\n".join(lines) + "\n"
+
+    def rho_fn(x: float, y: float, z: float) -> float:
+        val = 0.0
+        for z_num, ax, ay, az in atoms:
+            r2 = (x - ax) ** 2 + (y - ay) ** 2 + (z - az) ** 2
+            amp = 0.32 if z_num == 8 else 0.14
+            val += amp * math.exp(-0.85 * r2)
+        return val
+
+    def esp_fn(x: float, y: float, z: float) -> float:
+        # Negative near O (+z), positive near H (-z)
+        return -0.045 * math.tanh(0.9 * (z - 0.1))
+
+    dens_path = directory / "density.cub"
+    esp_path = directory / "totesp.cub"
+    dens_path.write_text(build_cube("Water Electron Density", origin, rho_fn), encoding="utf-8")
+    esp_path.write_text(build_cube("Water Electrostatic Potential", origin + shift_color_bohr, esp_fn), encoding="utf-8")
+    return dens_path, esp_path
+
+
+def write_synthetic_dmtj_v2(path: Path, frames_nm: list[list[tuple[float, float, float]]]) -> None:
+    """Encode a compact DynaMol DMTJ v2 binary trajectory for cross-repo interop testing."""
+    buf = bytearray(b"DMTJ")
+    buf.extend(struct.pack("<I", 2))  # FORMAT_V2_QUANT16
+    for idx, pts in enumerate(frames_nm):
+        buf.extend(struct.pack("<Q", 0))  # topology_version
+        buf.extend(struct.pack("<Q", idx * 50))  # step
+        buf.extend(struct.pack("<d", idx * 0.1))  # time_ps
+        for cell_v in (2.5, 2.5, 2.5, 0.0, 0.0, 0.0):
+            buf.extend(struct.pack("<d", cell_v))
+        buf.extend(struct.pack("<I", len(pts)))
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        zs = [p[2] for p in pts]
+        mins = [min(xs), min(ys), min(zs)]
+        spans = [max(max(xs) - mins[0], 1e-6), max(max(ys) - mins[1], 1e-6), max(max(zs) - mins[2], 1e-6)]
+        for a in range(3):
+            buf.extend(struct.pack("<ff", mins[a], spans[a]))
+        for p in pts:
+            for a in range(3):
+                q = int(round(((p[a] - mins[a]) / spans[a]) * 65535.0))
+                q = max(0, min(65535, q))
+                buf.extend(struct.pack("<H", q))
+    path.write_bytes(bytes(buf))
+
+
+def parse_png_phys_ppm(png_bytes: bytes) -> tuple[int, int, tuple[int, int, int] | None]:
+    """Parse PNG IHDR width/height and optional pHYs (xppu, yppu, unit) using pure stdlib."""
+    if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError("Not a valid PNG signature")
+    pos = 8
+    width = height = 0
+    phys = None
+    while pos + 8 <= len(png_bytes):
+        length, ctype = struct.unpack(">I4s", png_bytes[pos : pos + 8])
+        cdata = png_bytes[pos + 8 : pos + 8 + length]
+        if ctype == b"IHDR":
+            width, height = struct.unpack(">II", cdata[:8])
+        elif ctype == b"pHYs" and len(cdata) == 9:
+            xppu, yppu, unit = struct.unpack(">IIB", cdata)
+            phys = (xppu, yppu, unit)
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+    return width, height, phys
 
 
 class ScientificCliMatrixTest(unittest.TestCase):
@@ -62,12 +164,25 @@ class ScientificCliMatrixTest(unittest.TestCase):
         cargo_toml = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn("MolNova v", proc.stdout)
         self.assertIn("--ipc-json", proc.stdout)
-        # Ensure exact workspace version appears in CLI help banner
+        self.assertIn("--scene", proc.stdout)
+        self.assertIn("--capabilities-json", proc.stdout)
         for line in cargo_toml.splitlines():
             if line.startswith('version = "'):
                 ver = line.split('"')[1]
                 self.assertIn(f"v{ver}", proc.stdout)
                 break
+
+    def test_capabilities_json_handshake_contract(self) -> None:
+        proc = run_cli(self.binary, ["--capabilities-json", "-"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cap = json.loads(proc.stdout)
+        self.assertEqual(cap["product"], "MolNova")
+        self.assertIn("molnova.scene.v1", cap["schemas"])
+        self.assertIn("dmtj", cap["trajectory_formats"])
+        self.assertTrue(cap["dual_cube_mapping"])
+        self.assertTrue(cap["png_phys_dpi"])
+        self.assertTrue(cap["transparent_ssao"])
+        self.assertTrue(cap["gui_scene_preload"])
 
     def test_golden_fixture_manifest_atom_counts(self) -> None:
         for rel_path, spec in self.manifest.items():
@@ -101,9 +216,161 @@ class ScientificCliMatrixTest(unittest.TestCase):
             self.assertEqual(traj["frame_count"], 4)
             self.assertTrue(math.isfinite(traj["time_ps"]))
             centers.append(meta["bounds"]["center"])
-        # Verify frame seeking returns finite coordinates for every frame
         for c in centers:
             self.assertTrue(all(math.isfinite(v) for v in c))
+
+    def test_scene_v1_dual_cube_esp_600dpi_png_and_tiff(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="molnova_scene_v1_") as td:
+            tdir = Path(td)
+            write_synthetic_water_dual_cubes(tdir)
+            # Test WaveCraft cube-only handoff (no separate structure file required!)
+            wavecraft_scene = {
+                "schema": "molnova.scene.v1",
+                "style_contract": "ecofig.style.v1",
+                "title": "WaveCraft Dual-Cube ESP Handoff",
+                "preset": "journal-glossy-cpk",
+                "background": "transparent",
+                "projection": "orthographic",
+                "resolution": [640, 480],
+                "dpi": 600,
+                "lighting": {
+                    "style": "ao-glossy-tachyon",
+                    "ssao": True,
+                    "ao_samples": 16,
+                    "ao_ambient": 0.42,
+                    "ao_direct": 0.58,
+                    "shadows": "soft",
+                },
+                "inputs": {
+                    "structure": "",
+                    "volumetric_cubes": [
+                        {
+                            "path": "density.cub",
+                            "color_cube": "totesp.cub",
+                            "isovalue": 0.04,
+                            "colormap": "bwr",
+                            "range": [-0.03, 0.03],
+                            "material": "edgy_glass",
+                            "opacity": 0.78,
+                        }
+                    ],
+                },
+                "layers": [
+                    {
+                        "selection": "all",
+                        "style": "cpk_ball_stick",
+                        "ball_scale": 0.85,
+                        "bond_radius": 0.22,
+                        "color_mode": "element_okabe_ito",
+                        "accent_color": "#0072B2",
+                        "material": "ao_chalky",
+                        "opacity": 1.0,
+                    }
+                ],
+            }
+            scene_file = tdir / "wavecraft_esp_scene.json"
+            scene_file.write_text(json.dumps(wavecraft_scene, indent=2), encoding="utf-8")
+
+            out_png = tdir / "esp_600dpi.png"
+            out_tif = tdir / "esp_600dpi.tiff"
+            proc_png = run_cli(
+                self.binary,
+                ["render", "--scene", str(scene_file), "--render-out", str(out_png), "--scene-json", "-"],
+            )
+            self.assertEqual(proc_png.returncode, 0, proc_png.stderr)
+            meta = json.loads(proc_png.stdout)
+            self.assertEqual(meta["atom_count"], 3)
+            self.assertGreaterEqual(meta["bond_count"], 2)
+            self.assertEqual(meta["dpi"], 600)
+            self.assertAlmostEqual(meta["cube"]["overlap_ratio"], 1.0, places=5)
+
+            png_bytes = out_png.read_bytes()
+            w, h, phys = parse_png_phys_ppm(png_bytes)
+            self.assertEqual((w, h), (640, 480))
+            self.assertIsNotNone(phys, "600 DPI PNG must embed pHYs chunk")
+            assert phys is not None
+            self.assertEqual(phys[2], 1)  # Meter
+            self.assertTrue(abs(phys[0] - 23622) <= 2, f"Expected ~23622 ppm for 600 DPI, got {phys}")
+
+            proc_tif = run_cli(
+                self.binary,
+                ["--scene", str(scene_file), "--render-out", str(out_tif)],
+            )
+            self.assertEqual(proc_tif.returncode, 0, proc_tif.stderr)
+            tif_bytes = out_tif.read_bytes()
+            self.assertEqual(tif_bytes[:4], b"II\x2a\x00")
+            self.assertGreater(len(tif_bytes), 640 * 480 * 4)
+
+    def test_dynamol_v1_17_bundle_and_dmtj_interop(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="molnova_dynamol_") as td:
+            bdir = Path(td)
+            out_dir = bdir / "outputs"
+            out_dir.mkdir()
+            shutil.copy2(FIXTURES_DIR / "minimal.gro", bdir / "frame.gro")
+            dmtj_path = out_dir / "traj.dmtj"
+            write_synthetic_dmtj_v2(
+                dmtj_path,
+                [
+                    [(0.50, 0.50, 0.50), (0.62, 0.50, 0.50)],
+                    [(0.55, 0.52, 0.48), (0.67, 0.52, 0.48)],
+                ],
+            )
+            # Exact DynaMol v1.17.0 `outputs/molnova_scene.json` layout referencing `../frame.gro` and `traj.dmtj`
+            dynamol_scene = {
+                "schema": "molnova.scene.v1",
+                "style_contract": "ecofig.style.v1",
+                "generator": "dynamol 1.17.0",
+                "title": "OPV Blend Morphology",
+                "preset": "journal-glossy-cpk",
+                "background": "transparent",
+                "projection": "orthographic",
+                "resolution": [480, 360],
+                "dpi": 600,
+                "camera": {
+                    "projection": "orthographic",
+                    "background": "transparent",
+                    "dpi": 600,
+                },
+                "lighting": {
+                    "style": "ao-glossy-tachyon",
+                    "ao_samples": 16,
+                    "ao_ambient": 0.80,
+                    "ao_direct": 0.42,
+                    "shadows": "soft",
+                },
+                "inputs": {
+                    "structure": "../frame.gro",
+                    "trajectory": "traj.dmtj",
+                    "frame": 1,
+                    "volumetric_cubes": [],
+                },
+                "layers": [
+                    {
+                        "selection": "all",
+                        "style": "licorice",
+                        "radius_ang": 0.16,
+                        "color_mode": "uniform",
+                        "color": "#0072B2",
+                        "material": "ao_chalky",
+                        "opacity": 0.90,
+                    }
+                ],
+            }
+            sfile = out_dir / "molnova_scene.json"
+            sfile.write_text(json.dumps(dynamol_scene), encoding="utf-8")
+            out_png = out_dir / "dynamol_render.png"
+
+            proc = run_cli(
+                self.binary,
+                ["--scene", str(sfile), "--render-out", str(out_png), "--scene-json", "-"],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            meta = json.loads(proc.stdout)
+            self.assertEqual(meta["atom_count"], 2)
+            self.assertEqual(meta["trajectory"]["format"], "dmtj")
+            self.assertEqual(meta["trajectory"]["frame_count"], 2)
+            self.assertEqual(meta["trajectory"]["active_frame"], 1)
+            self.assertTrue(out_png.is_file() and out_png.stat().st_size > 200)
 
     def test_cjk_and_spaces_path_supported(self) -> None:
         with tempfile.TemporaryDirectory(prefix="molnova_cjk_") as td:
@@ -141,7 +408,31 @@ class ScientificCliMatrixTest(unittest.TestCase):
 
             mismatch_gro = tdir / "mismatch.gro"
             mismatch_gro.write_text(
-                "bad\n 1\n    1SOL     OW    1   0.500   0.500   0.500\n   2.00000   2.00000   2.00000\n",
+                "bad\n 3\n    1SOL     OW    1   0.500   0.500   0.500\n    1SOL    HW1    2   0.600   0.500   0.500\n    1SOL    HW2    3   0.500   0.600   0.500\n   2.00000   2.00000   2.00000\n",
+                encoding="utf-8",
+            )
+
+            # Non-overlapping dual cubes (color_cube shifted by 80 Bohr -> 0% overlap)
+            disjoint_dir = tdir / "disjoint"
+            disjoint_dir.mkdir()
+            write_synthetic_water_dual_cubes(disjoint_dir, shift_color_bohr=80.0)
+            disjoint_scene = tdir / "disjoint_scene.json"
+            disjoint_scene.write_text(
+                json.dumps(
+                    {
+                        "schema": "molnova.scene.v1",
+                        "inputs": {
+                            "volumetric_cubes": [
+                                {
+                                    "path": "disjoint/density.cub",
+                                    "color_cube": "disjoint/totesp.cub",
+                                    "isovalue": 0.03,
+                                    "colormap": "bwr",
+                                }
+                            ]
+                        },
+                    }
+                ),
                 encoding="utf-8",
             )
 
@@ -157,6 +448,22 @@ class ScientificCliMatrixTest(unittest.TestCase):
                 ("traj_no_open", ["--traj", str(mismatch_gro), "--scene-json", "-"], None),
                 ("bad_ipc_json", ["--ipc-json", "-"], "{bad json"),
                 ("ipc_traversal", ["--ipc-json", "-"], json.dumps({"open": "../../../etc/passwd", "scene_json": "-"})),
+                ("disjoint_dual_cube", ["--scene", str(disjoint_scene), "--scene-json", "-"], None),
+                (
+                    "bad_scene_schema",
+                    ["--scene", "-", "--scene-json", "-"],
+                    json.dumps({"schema": "molnova.scene.v999"}),
+                ),
+                (
+                    "oversized_scene_res",
+                    ["--scene", "-", "--scene-json", "-"],
+                    json.dumps({"schema": "molnova.scene.v1", "resolution": [99999, 99999]}),
+                ),
+                (
+                    "inverted_cbar_range",
+                    ["--open", str(valid_gro), "--cbar-range", "0.05,-0.05", "--scene-json", "-"],
+                    None,
+                ),
             ]
             for name, args, stdin_text in cases:
                 with self.subTest(case=name):

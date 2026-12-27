@@ -1105,6 +1105,33 @@ impl SceneRenderer {
         transparent_bg: bool,
         save_png: Option<&Path>,
     ) -> Result<wgpu::Texture, RenderError> {
+        self.render_scene_offscreen_complete_with_dpi(
+            ctx,
+            scene,
+            bonds,
+            unit_cell_box,
+            volume_mesh,
+            size,
+            transparent_bg,
+            None,
+            save_png,
+        )
+    }
+
+    /// 离屏高清出版级渲染（支持透明底 SSAO Alpha 透传与 PNG `pHYs` DPI 物理元数据）
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_offscreen_complete_with_dpi(
+        &mut self,
+        ctx: &RenderContext,
+        scene: &GpuScene,
+        bonds: Option<&GpuBondBuffer>,
+        unit_cell_box: Option<&GpuBondBuffer>,
+        volume_mesh: Option<&crate::volume::GpuVolumeMesh>,
+        size: (u32, u32),
+        transparent_bg: bool,
+        dpi: Option<u32>,
+        save_png: Option<&Path>,
+    ) -> Result<wgpu::Texture, RenderError> {
         let w = size.0.max(1);
         let h = size.1.max(1);
         if self.depth.width != w || self.depth.height != h {
@@ -1190,7 +1217,7 @@ impl SceneRenderer {
         }
         ctx.queue.submit(Some(encoder.finish()));
 
-        if self.ssao_enabled && !transparent_bg {
+        if self.ssao_enabled {
             let ssao_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("SceneRenderer Offscreen Complete SSAO"),
                 size: wgpu::Extent3d {
@@ -1226,13 +1253,29 @@ impl SceneRenderer {
             );
             ctx.queue.submit(Some(ssao_enc.finish()));
             if let Some(path) = save_png {
-                save_texture_rgba8_png(&ctx.device, &ctx.queue, &ssao_tex, w, h, path)?;
+                crate::screenshot::save_texture_rgba8_png_with_dpi(
+                    &ctx.device,
+                    &ctx.queue,
+                    &ssao_tex,
+                    w,
+                    h,
+                    dpi,
+                    path,
+                )?;
             }
             return Ok(ssao_tex);
         }
 
         if let Some(path) = save_png {
-            save_texture_rgba8_png(&ctx.device, &ctx.queue, &color_tex, w, h, path)?;
+            crate::screenshot::save_texture_rgba8_png_with_dpi(
+                &ctx.device,
+                &ctx.queue,
+                &color_tex,
+                w,
+                h,
+                dpi,
+                path,
+            )?;
         }
         Ok(color_tex)
     }

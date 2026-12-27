@@ -2591,6 +2591,7 @@ impl AppState {
             let mol_arc = self.active_scene.clone();
             let mol_name = self.molecule_name().to_string();
             let tcl_snap = self.generate_scene_tcl_snapshot();
+            let scene_v1_snap = self.generate_scene_v1_json();
             if let Some(exp_act) = crate::export_studio::ui_export_studio_window(
                 ui.ctx(),
                 &mut self.export_studio,
@@ -2600,6 +2601,7 @@ impl AppState {
                 &self.selection,
                 &self.selection_panel.hidden_atoms,
                 &tcl_snap,
+                &scene_v1_snap,
                 dark,
                 zh,
             ) {

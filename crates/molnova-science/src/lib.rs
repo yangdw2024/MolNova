@@ -9,6 +9,7 @@
 //! - `xvg`: GROMACS XVG 曲线解析与科学 CSV 格式导出 (F6-03)
 
 pub mod advanced_analysis;
+pub mod dmtj;
 pub mod gro_trajectory;
 pub mod imd;
 pub mod osc;
@@ -19,6 +20,7 @@ pub mod volumetric_analysis;
 pub mod xtc;
 pub mod xvg;
 
+pub use dmtj::{DMTJ_FORMAT_V1, DMTJ_FORMAT_V2_QUANT16, DMTJ_MAGIC, DmtjFrameIndexEntry, DmtjReader};
 pub use gro_trajectory::{GroFrameIndexEntry, GroFrameReader, GroTrajectory};
 pub use osc::{
     AromaticRing, EndgroupAtomTemplate, EndgroupGridReport, EndgroupPairResult, EndgroupParams,

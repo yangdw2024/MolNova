@@ -2,6 +2,19 @@
 
 All notable changes to **MolNova** are documented in this file.
 
+## [v4.4.0]
+
+- **Native `molnova.scene.v1` Ecosystem Contract (`scene_contract.rs` & CLI)**:
+  - Full zero-friction interop across **`WaveCraft`** (dual-Cube ESP / IGMH / dual-lobe orbital handoffs, including cube-only scenes that automatically extract molecular coordinates and infer bonds), **`DynaMol v1.17.0`** (`outputs/molnova_scene.json` with Okabe-Ito Donor/Acceptor layers), **`MolForge`**, and **`GROMACS-Studio`**.
+  - Unlocked interactive GUI startup preloading (`molnova --scene <scene.json>` or `--open ... --traj ... --cube ... --color-cube ...`) directly populating `QcVolumeStudio`, multi-layer representations, trajectory timeline, and camera before first window reveal.
+  - Added `--capabilities-json` handshake probe, `molnova render --scene ... --render-out ...` 600 DPI batch mode, and reverse `molnova.scene.v1 (.json)` export in Export Studio.
+- **Native DynaMol `.dmtj` (v1 & v2) Streaming Trajectory Reader (`molnova_science::dmtj`)**:
+  - Indexed random-access reader for `DMTJ` v1 (`f32` 12 B/atom) and v2 (`u16` quantized 6 B/atom) trajectories with `nm → Å` conversion, triclinic unit cells, and variable-particle solvent evaporation masking.
+- **Publication Rendering & Dual-Cube Hardening (`molnova-render`)**:
+  - Preserved Alpha transparency through the GPU SSAO pass (`ssao.wgsl` & `render_scene_offscreen_complete_with_dpi`) so 600 DPI transparent-background PNG/TIFF renders retain soft crevice ambient occlusion without dark background halos.
+  - Embedded physical `pHYs` pixel-density chunks in exported PNGs alongside lossless 600 DPI Baseline TIFF 6.0 output.
+  - Added fail-closed world-space AABB overlap validation (`verify_dual_cube_overlap >= 80%`) and multi-isosurface `CpuVolumeMesh::merge` composition.
+
 ## [v4.3.1]
 
 - **CLI Fail-Closed Hotfix**: Unified headless `parse_cube_summary` with `molnova_io::guard::read_text_file_bounded` + `molnova_compat::cube::parse_cube`, rejecting non-finite (`NaN` / `Inf`) Gaussian Cube voxels with non-zero exit code instead of silently skipping them.

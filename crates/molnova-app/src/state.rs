@@ -1498,6 +1498,190 @@ impl AppState {
         self.window_size = (width, height);
     }
 
+    /// 将当前 3D 场景、相机、多图层与双 Cube 等值面状态序列化为标准 `molnova.scene.v1` JSON
+    pub fn generate_scene_v1_json(&self) -> String {
+        use crate::layers::LayerDrawMode;
+        use crate::qc_studio::QcSurfaceMode;
+        use crate::scene_contract::{
+            MolNovaSceneV1, SCENE_SCHEMA_V1, ScalarRangeUnit, SceneCameraSpec, SceneInputs,
+            SceneLayerSpec, SceneLighting, SceneOverlays, VolumetricModeSpec,
+            VolumetricSurfaceSpec,
+        };
+        use molnova_render::camera::ProjectionMode;
+        use molnova_render::volume::SurfaceColorMap;
+
+        let rel_name = |p: &Path| -> String {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("structure.pdb")
+                .to_string()
+        };
+
+        let mut cubes = Vec::new();
+        if self.qc_studio.enabled
+            && let Some(ref sp) = self.qc_studio.surface_cube_path
+        {
+            let mode = match self.qc_studio.mode {
+                QcSurfaceMode::DualLobeOrbital => VolumetricModeSpec::DualLobeOrbital,
+                QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
+                    VolumetricModeSpec::MappedSurface
+                }
+                QcSurfaceMode::SingleIsosurface => VolumetricModeSpec::SingleIsosurface,
+            };
+            let cmap = match self.qc_studio.colormap {
+                SurfaceColorMap::BwrEsp => "bwr",
+                SurfaceColorMap::RwbEsp => "rwb",
+                SurfaceColorMap::BgrRdg => "bgr",
+                SurfaceColorMap::Viridis => "viridis",
+            };
+            cubes.push(VolumetricSurfaceSpec {
+                label: Some("QC Studio Surface".to_string()),
+                path: rel_name(sp),
+                color_cube: self.qc_studio.color_cube_path.as_deref().map(rel_name),
+                mode,
+                isovalue: self.qc_studio.isovalue,
+                colormap: cmap.to_string(),
+                range: Some([self.qc_studio.color_min_au, self.qc_studio.color_max_au]),
+                range_unit: ScalarRangeUnit::Au,
+                lobe_colors: Some([
+                    format!(
+                        "#{:02X}{:02X}{:02X}",
+                        self.qc_studio.pos_lobe_rgb[0],
+                        self.qc_studio.pos_lobe_rgb[1],
+                        self.qc_studio.pos_lobe_rgb[2]
+                    ),
+                    format!(
+                        "#{:02X}{:02X}{:02X}",
+                        self.qc_studio.neg_lobe_rgb[0],
+                        self.qc_studio.neg_lobe_rgb[1],
+                        self.qc_studio.neg_lobe_rgb[2]
+                    ),
+                ]),
+                solid_color: Some(format!(
+                    "#{:02X}{:02X}{:02X}",
+                    self.qc_studio.solid_rgb[0],
+                    self.qc_studio.solid_rgb[1],
+                    self.qc_studio.solid_rgb[2]
+                )),
+                material: Some("edgy_glass".to_string()),
+                opacity: self.qc_studio.opacity,
+                import_atoms_if_no_structure: true,
+            });
+        }
+
+        let layers: Vec<SceneLayerSpec> = self
+            .layers
+            .iter()
+            .map(|l| {
+                let st = match l.draw_mode {
+                    LayerDrawMode::BallStick => "cpk_ball_stick",
+                    LayerDrawMode::Licorice => "licorice",
+                    LayerDrawMode::Hyperball => "hyperball",
+                    LayerDrawMode::Spacefill => "spacefill",
+                    LayerDrawMode::Wireframe => "wireframe",
+                    LayerDrawMode::Points => "points",
+                };
+                let cm = if l.use_custom_color { "uniform" } else { "element" };
+                let hex = format!(
+                    "#{:02X}{:02X}{:02X}",
+                    l.custom_rgb[0], l.custom_rgb[1], l.custom_rgb[2]
+                );
+                SceneLayerSpec {
+                    name: Some(l.name.clone()),
+                    selection: l.selection_expr.clone(),
+                    style: st.to_string(),
+                    color_mode: cm.to_string(),
+                    color: if l.use_custom_color { Some(hex) } else { None },
+                    ball_scale: Some(l.atom_scale),
+                    bond_radius: Some(l.bond_radius),
+                    radius_ang: None,
+                    material: Some("ao_chalky".to_string()),
+                    opacity: l.opacity,
+                    enabled: l.enabled,
+                }
+            })
+            .collect();
+
+        let bg = if self.export_transparent_bg || self.export_studio.transparent_bg {
+            "transparent".to_string()
+        } else if self.use_custom_bg {
+            format!(
+                "#{:02X}{:02X}{:02X}",
+                self.custom_bg_rgb[0], self.custom_bg_rgb[1], self.custom_bg_rgb[2]
+            )
+        } else if self.dark_mode {
+            "dark".to_string()
+        } else {
+            "white".to_string()
+        };
+
+        let proj = match self.camera.projection {
+            ProjectionMode::Orthographic => "orthographic",
+            ProjectionMode::Perspective => "perspective",
+        };
+
+        let scene = MolNovaSceneV1 {
+            schema: SCENE_SCHEMA_V1.to_string(),
+            style_contract: Some("ecofig.style.v1".to_string()),
+            generator: Some(format!("molnova {}", env!("CARGO_PKG_VERSION"))),
+            title: Some(self.molecule_name().to_string()),
+            preset: Some("journal-glossy-cpk".to_string()),
+            background: bg,
+            projection: proj.to_string(),
+            resolution: [
+                self.export_studio.img_width.max(640),
+                self.export_studio.img_height.max(360),
+            ],
+            dpi: self.export_studio.img_dpi.clamp(72, 2400),
+            lighting: SceneLighting {
+                style: "ao-glossy-tachyon".to_string(),
+                ssao: self.ssao_enabled,
+                ao_samples: 16,
+                ao_ambient: self.ambient_ao,
+                ao_direct: self.specular_strength,
+                shadows: Some("soft".to_string()),
+                key_light_azimuth_deg: Some(self.key_light_azimuth_deg),
+                key_light_elevation_deg: Some(self.key_light_elevation_deg),
+            },
+            camera: SceneCameraSpec {
+                eye: Some([self.camera.eye.x, self.camera.eye.y, self.camera.eye.z]),
+                target: Some([
+                    self.camera.target.x,
+                    self.camera.target.y,
+                    self.camera.target.z,
+                ]),
+                up: Some([self.camera.up.x, self.camera.up.y, self.camera.up.z]),
+                fov_y_deg: Some(self.fov_deg),
+                rotate_xyz_deg: [0.0, 0.0, 0.0],
+                zoom_scale: None,
+                projection: None,
+                background: None,
+                dpi: None,
+            },
+            inputs: SceneInputs {
+                structure: self.last_attempted_path.as_deref().map(rel_name),
+                trajectory: None,
+                frame: self
+                    .trajectory
+                    .as_ref()
+                    .map(|t| t.current_index())
+                    .unwrap_or(0),
+                topology: None,
+                volumetric_cubes: cubes,
+            },
+            layers,
+            overlays: SceneOverlays {
+                show_unit_cell: self.show_unit_cell,
+                show_colorbar: self.qc_studio.show_colorbar_hud,
+                show_scale_bar: self.qc_studio.show_scale_bar,
+                colorbar_unit: Some("dual_kcal_ev".to_string()),
+            },
+            tcl_commands: Vec::new(),
+        };
+
+        serde_json::to_string_pretty(&scene).unwrap_or_else(|_| "{}".to_string())
+    }
+
     /// 打开指定文件（PDB / GRO）：非阻塞启动后台加载线程，旧场景保持完好
     pub fn open_file(&mut self, path: impl AsRef<Path>) {
         let path = path.as_ref();

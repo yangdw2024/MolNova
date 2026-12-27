@@ -744,40 +744,78 @@ pub fn sample_grid_world(grid: &VolumeGrid, pos: [f32; 3]) -> f32 {
     )
 }
 
-/// 上传到 GPU 的可绘制等值面网格缓冲区（供 `SceneRenderer` 实时半透明渲染）
-pub struct GpuVolumeMesh {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
-    pub triangle_count: usize,
+/// 计算体数据网格在世界坐标系（Å）下的轴对齐包围盒 `(min_xyz, max_xyz)` 并校验无退化
+pub fn grid_world_aabb(grid: &VolumeGrid) -> Result<([f64; 3], [f64; 3]), String> {
+    let [nx, ny, nz] = grid.dims;
+    if nx < 2 || ny < 2 || nz < 2 {
+        return Err(format!("Volume grid dims {nx}x{ny}x{nz} too small (require >= 2 per axis)"));
+    }
+    let sx = (nx - 1) as f64;
+    let sy = (ny - 1) as f64;
+    let sz = (nz - 1) as f64;
+    let v0 = grid.axis_vectors[0];
+    let v1 = grid.axis_vectors[1];
+    let v2 = grid.axis_vectors[2];
+
+    let mut min_p = [f64::INFINITY; 3];
+    let mut max_p = [f64::NEG_INFINITY; 3];
+    for ix in [0.0, sx] {
+        for iy in [0.0, sy] {
+            for iz in [0.0, sz] {
+                let p = [
+                    grid.origin[0] + ix * v0[0] + iy * v1[0] + iz * v2[0],
+                    grid.origin[1] + ix * v0[1] + iy * v1[1] + iz * v2[1],
+                    grid.origin[2] + ix * v0[2] + iy * v1[2] + iz * v2[2],
+                ];
+                if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+                    return Err("Volume grid contains non-finite origin or basis vector".to_string());
+                }
+                for a in 0..3 {
+                    min_p[a] = min_p[a].min(p[a]);
+                    max_p[a] = max_p[a].max(p[a]);
+                }
+            }
+        }
+    }
+    let vol = (max_p[0] - min_p[0]) * (max_p[1] - min_p[1]) * (max_p[2] - min_p[2]);
+    if !vol.is_finite() || vol <= 1e-9 {
+        return Err("Volume grid world bounding box is degenerate (zero volume)".to_string());
+    }
+    Ok((min_p, max_p))
 }
 
-impl GpuVolumeMesh {
-    fn from_vertices(device: &wgpu::Device, verts: &[VolumeMeshVertex], indices: &[u32]) -> Option<Self> {
-        if verts.is_empty() || indices.is_empty() {
-            return None;
-        }
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("MolNova GPU Volume Vertices"),
-            contents: bytemuck::cast_slice(verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("MolNova GPU Volume Indices"),
-            contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        Some(Self {
-            vertex_buffer,
-            index_buffer,
-            index_count: indices.len() as u32,
-            triangle_count: indices.len() / 3,
-        })
+/// 校验双 Cube 标量映射（如 `density.cub` + `ESP.cub` 或 `dg_inter.cub` + `sl2r.cub`）的世界包围盒重叠度
+pub fn verify_dual_cube_overlap(
+    surface_grid: &VolumeGrid,
+    color_grid: &VolumeGrid,
+    min_overlap_ratio: f64,
+) -> Result<f64, String> {
+    let (s_min, s_max) = grid_world_aabb(surface_grid)?;
+    let (c_min, c_max) = grid_world_aabb(color_grid)?;
+    let s_vol = (s_max[0] - s_min[0]) * (s_max[1] - s_min[1]) * (s_max[2] - s_min[2]);
+    let ix = (s_max[0].min(c_max[0]) - s_min[0].max(c_min[0])).max(0.0);
+    let iy = (s_max[1].min(c_max[1]) - s_min[1].max(c_min[1])).max(0.0);
+    let iz = (s_max[2].min(c_max[2]) - s_min[2].max(c_min[2])).max(0.0);
+    let inter_vol = ix * iy * iz;
+    let ratio = (inter_vol / s_vol).clamp(0.0, 1.0);
+    let req = min_overlap_ratio.clamp(0.01, 1.0);
+    if ratio < req {
+        return Err(format!(
+            "surface cube AABB ({s_min:.2?}..{s_max:.2?} Å) and color_cube AABB ({c_min:.2?}..{c_max:.2?} Å) overlap ratio {ratio:.3} < required {req:.2}"
+        ));
     }
+    Ok(ratio)
+}
 
-    /// 双瓣正负等值面（HOMO / LUMO / 电子-空穴 / 自旋密度，对标 Multiwfn `showorb.vmd`）
+/// CPU 侧已提取并完成线性色彩映射的等值面网格（支持多等值面合并后再单次上传 GPU）
+#[derive(Debug, Clone, Default)]
+pub struct CpuVolumeMesh {
+    pub vertices: Vec<VolumeMeshVertex>,
+    pub indices: Vec<u32>,
+}
+
+impl CpuVolumeMesh {
     pub fn from_dual_lobe_orbitals(
-        device: &wgpu::Device,
         grid: &VolumeGrid,
         isovalue: f32,
         pos_srgb: [u8; 3],
@@ -809,7 +847,6 @@ impl GpuVolumeMesh {
             for (_, mesh) in res.chunks {
                 let base = all_verts.len() as u32;
                 for (p, n) in mesh.vertices.iter().zip(mesh.normals.iter()) {
-                    // 负值等值面法向量需翻转使外表面朝外
                     let nn = if val < 0.0 { [-n[0], -n[1], -n[2]] } else { *n };
                     all_verts.push(VolumeMeshVertex {
                         position: *p,
@@ -822,13 +859,18 @@ impl GpuVolumeMesh {
                 }
             }
         }
-        Self::from_vertices(device, &all_verts, &all_indices)
+        if all_verts.is_empty() || all_indices.is_empty() {
+            None
+        } else {
+            Some(Self {
+                vertices: all_verts,
+                indices: all_indices,
+            })
+        }
     }
 
-    /// 双 Cube 标量映射等值面（对标 `ESPiso.vmd`：表面 `density.cub` + 映射 `ESP.cub`；或 RDG/NCI/IRI：`RDG.cub` + `func1.cub`）
     #[allow(clippy::too_many_arguments)]
     pub fn from_mapped_surface(
-        device: &wgpu::Device,
         surface_grid: &VolumeGrid,
         color_grid: Option<&VolumeGrid>,
         isovalue: f32,
@@ -880,7 +922,107 @@ impl GpuVolumeMesh {
                 all_indices.push(base + idx);
             }
         }
-        Self::from_vertices(device, &all_verts, &all_indices)
+        if all_verts.is_empty() || all_indices.is_empty() {
+            None
+        } else {
+            Some(Self {
+                vertices: all_verts,
+                indices: all_indices,
+            })
+        }
+    }
+
+    pub fn merge(meshes: &[Self]) -> Option<Self> {
+        let total_v: usize = meshes.iter().map(|m| m.vertices.len()).sum();
+        let total_i: usize = meshes.iter().map(|m| m.indices.len()).sum();
+        if total_v == 0 || total_i == 0 || total_v > u32::MAX as usize {
+            return None;
+        }
+        let mut vertices = Vec::with_capacity(total_v);
+        let mut indices = Vec::with_capacity(total_i);
+        for m in meshes {
+            let base = vertices.len() as u32;
+            vertices.extend_from_slice(&m.vertices);
+            for &idx in &m.indices {
+                indices.push(base.saturating_add(idx));
+            }
+        }
+        Some(Self { vertices, indices })
+    }
+}
+
+/// 上传到 GPU 的可绘制等值面网格缓冲区（供 `SceneRenderer` 实时半透明渲染）
+pub struct GpuVolumeMesh {
+    pub vertex_buffer: wgpu::Buffer,
+    pub index_buffer: wgpu::Buffer,
+    pub index_count: u32,
+    pub triangle_count: usize,
+}
+
+impl GpuVolumeMesh {
+    pub fn from_cpu_mesh(device: &wgpu::Device, mesh: &CpuVolumeMesh) -> Option<Self> {
+        Self::from_vertices(device, &mesh.vertices, &mesh.indices)
+    }
+
+    fn from_vertices(device: &wgpu::Device, verts: &[VolumeMeshVertex], indices: &[u32]) -> Option<Self> {
+        if verts.is_empty() || indices.is_empty() {
+            return None;
+        }
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("MolNova GPU Volume Vertices"),
+            contents: bytemuck::cast_slice(verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("MolNova GPU Volume Indices"),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Some(Self {
+            vertex_buffer,
+            index_buffer,
+            index_count: indices.len() as u32,
+            triangle_count: indices.len() / 3,
+        })
+    }
+
+    /// 双瓣正负等值面（HOMO / LUMO / 电子-空穴 / 自旋密度，对标 Multiwfn `showorb.vmd`）
+    pub fn from_dual_lobe_orbitals(
+        device: &wgpu::Device,
+        grid: &VolumeGrid,
+        isovalue: f32,
+        pos_srgb: [u8; 3],
+        neg_srgb: [u8; 3],
+        opacity: f32,
+    ) -> Option<Self> {
+        let cpu = CpuVolumeMesh::from_dual_lobe_orbitals(grid, isovalue, pos_srgb, neg_srgb, opacity)?;
+        Self::from_cpu_mesh(device, &cpu)
+    }
+
+    /// 双 Cube 标量映射等值面（对标 `ESPiso.vmd`：表面 `density.cub` + 映射 `ESP.cub`；或 RDG/NCI/IRI：`RDG.cub` + `func1.cub`）
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_mapped_surface(
+        device: &wgpu::Device,
+        surface_grid: &VolumeGrid,
+        color_grid: Option<&VolumeGrid>,
+        isovalue: f32,
+        cmin: f32,
+        cmax: f32,
+        colormap: SurfaceColorMap,
+        solid_srgb: [u8; 3],
+        opacity: f32,
+    ) -> Option<Self> {
+        let cpu = CpuVolumeMesh::from_mapped_surface(
+            surface_grid,
+            color_grid,
+            isovalue,
+            cmin,
+            cmax,
+            colormap,
+            solid_srgb,
+            opacity,
+        )?;
+        Self::from_cpu_mesh(device, &cpu)
     }
 }
 
