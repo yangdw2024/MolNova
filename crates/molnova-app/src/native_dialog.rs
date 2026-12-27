@@ -353,7 +353,7 @@ fn unix_file_dialog(is_save: bool, title: &str, default_ext: Option<&str>) -> Op
             return None;
         }
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return if s.is_empty() { None } else { Some(PathBuf::from(s)) };
+        if s.is_empty() { None } else { Some(PathBuf::from(s)) }
     }
 
     #[cfg(not(target_os = "macos"))]

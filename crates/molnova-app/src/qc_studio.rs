@@ -836,12 +836,12 @@ impl QcVolumeStudio {
                     let slot_len = self.slots.len();
                     let cur_idx = self.active_slot_idx;
                     ui.horizontal_wrapped(|ui| {
-                        for idx in 0..slot_len {
+                        for (idx, slot) in self.slots.iter_mut().enumerate().take(slot_len) {
                             let is_cur = idx == cur_idx;
-                            if ui.checkbox(&mut self.slots[idx].enabled, "").changed() {
+                            if ui.checkbox(&mut slot.enabled, "").changed() {
                                 toggled_rebuild = true;
                             }
-                            let tab_lbl = format!("#{} {}", idx + 1, self.slots[idx].label);
+                            let tab_lbl = format!("#{} {}", idx + 1, slot.label);
                             if ui.selectable_label(is_cur, tab_lbl).clicked() && !is_cur {
                                 clicked_idx = Some(idx);
                             }
