@@ -9,8 +9,7 @@
 
 use egui::{Color32, RichText};
 use molnova_compat::cube::{CubeData, parse_cube};
-use molnova_core::atom::{AtomId, ElementIndex};
-use molnova_core::bond::{BondOrder, BondOrigin};
+use molnova_core::atom::ElementIndex;
 use molnova_core::molecule::Molecule;
 use molnova_core::volume::VolumeGrid;
 use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh, SurfaceColorMap};
@@ -217,14 +216,14 @@ pub fn load_cube_from_file(path: &Path) -> Result<(CubeData, Option<Molecule>), 
         mol.atoms.selected = vec![0u64; words];
         mol.atoms.hidden = vec![0u64; words];
 
-        // 为 Cube 分子推断合理共价化学键
-        let pairs = molnova_render::bonds::infer_bonds_geometric(&mol, 1.95);
-        for (ia, ib) in pairs {
-            mol.bonds.atom_a.push(AtomId(ia as u32));
-            mol.bonds.atom_b.push(AtomId(ib as u32));
-            mol.bonds.order.push(BondOrder::Single);
-            mol.bonds.origin.push(BondOrigin::Inferred { method_id: 1 });
-        }
+        // 为 Cube 分子推断元素感知共价化学键（精确覆盖 C-S / C-F / C-Cl / C≡N / C-H，消除末端悬空原子）
+        let pts: Vec<[f64; 3]> = cube.atoms.iter().map(|a| a.position).collect();
+        let policy = molnova_io::bond_infer::BondInferPolicy {
+            enabled: true,
+            tolerance_angstrom: 0.42,
+            ..Default::default()
+        };
+        mol.bonds = molnova_io::bond_infer::infer_bonds(&pts, &mol.atoms.elements, None, &policy);
         Some(mol)
     } else {
         None

@@ -1,11 +1,11 @@
-// pathtrace.wgsl — MolNova Pure WGSL @compute Analytical BVH Offline Path Tracer
+// pathtrace.wgsl — MolNova Studio-Grade Pure WGSL @compute Analytical BVH Offline Path Tracer
 //
 // Universal WebGPU compute shader (zero RTX/ray_query hardware dependency):
 // - Traverses flat 32-byte LBVH/SAH binary tree over analytical spheres, analytical
-//   dual-colored cylinders, and translucent volumetric isosurface triangles
-// - Supports Orthographic & Perspective projection + optional thin-lens Depth of Field
-// - Soft area-light cast shadows + multi-bounce cosine-weighted diffuse GI + Tachyon AOChalky / Glossy / EdgyGlass
-// - Separate straight-alpha RGB accumulation so transparent 600 DPI exports have zero dark fringe
+//   dual-colored cylinders, and smooth barycentric-interpolated volumetric triangles
+// - Studio 3-Panel Softbox Environment + Dual-Lobe Ceramic Clearcoat + Vivid VMD EdgyGlass
+// - Soft area-light cast shadows, multi-bounce cosine-weighted diffuse GI/AO, thin-lens DoF
+// - Exact straight-alpha transparent background preservation (zero dark fringe at 600 DPI)
 
 struct PtUniforms {
     cam_origin: vec4<f32>,    // xyz = eye (world Å), w = is_ortho (1.0 or 0.0)
@@ -27,18 +27,28 @@ struct BvhNode {
 };
 
 struct PtPrimitive {
-    a: vec4<f32>,      // sphere: [cx,cy,cz,r]; cyl: [p0x,p0y,p0z,r]; tri: [v0x,v0y,v0z,0]
-    b: vec4<f32>,      // sphere: [rough,metal,0,0]; cyl: [p1x,p1y,p1z,0]; tri: [v1x,v1y,v1z,0]
-    c: vec4<f32>,      // tri: [v2x,v2y,v2z,0]
-    color0: vec4<f32>, // linear RGBA
-    color1: vec4<f32>, // cyl: linear color1 RGBA; tri: smooth face normal xyz + alpha
-    prim_flags: vec4<u32>,   // x = prim_type (0=sphere,1=cyl,2=tri), y = mat_type (0=ao_chalky,1=glossy,2=edgy_glass)
+    a: vec4<f32>,          // sphere: [cx,cy,cz,r]; cyl: [p0x,p0y,p0z,r]; tri: [v0x,v0y,v0z,0]
+    b: vec4<f32>,          // sphere: [rough,metal,0,0]; cyl: [p1x,p1y,p1z,0]; tri: [v1x,v1y,v1z,0]
+    c: vec4<f32>,          // tri: [v2x,v2y,v2z,0]
+    color0: vec4<f32>,     // linear RGBA
+    color1: vec4<f32>,     // cyl: linear color1 RGBA; tri: fallback normal xyz + alpha
+    prim_flags: vec4<u32>, // x = prim_type (0=sphere,1=cyl,2=tri), y = mat_type, z = tri_attrib_idx, w = has_smooth_attrib
+};
+
+struct PtTriAttrib {
+    n0: vec4<f32>,
+    n1: vec4<f32>,
+    n2: vec4<f32>,
+    c0: vec4<f32>,
+    c1: vec4<f32>,
+    c2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: PtUniforms;
 @group(0) @binding(1) var<storage, read> nodes: array<BvhNode>;
 @group(0) @binding(2) var<storage, read> prims: array<PtPrimitive>;
 @group(0) @binding(3) var<storage, read_write> accum: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> tri_attribs: array<PtTriAttrib>;
 
 struct HitInfo {
     t: f32,
@@ -176,7 +186,7 @@ fn test_primitive(p: PtPrimitive, ro: vec3<f32>, rd: vec3<f32>, t_min: f32, best
         (*best).mat_type = p.prim_flags.y;
         (*best).hit = true;
     } else {
-        // Moller-Trumbore triangle (volumetric isosurface)
+        // Moller-Trumbore triangle with smooth barycentric Phong normal + vertex color interpolation
         let v0 = p.a.xyz;
         let v1 = p.b.xyz;
         let v2 = p.c.xyz;
@@ -202,13 +212,24 @@ fn test_primitive(p: PtPrimitive, ro: vec3<f32>, rd: vec3<f32>, t_min: f32, best
         if (t < t_min || t >= (*best).t) {
             return;
         }
-        let raw_n = select(normalize(cross(e1, e2)), normalize(p.color1.xyz), length(p.color1.xyz) > 0.1);
+        let bw = max(0.0, 1.0 - bu - bv);
+        var raw_n: vec3<f32>;
+        var interp_col: vec4<f32>;
+        if (p.prim_flags.w > 0u) {
+            let ta = tri_attribs[p.prim_flags.z];
+            let n_sum = ta.n0.xyz * bw + ta.n1.xyz * bu + ta.n2.xyz * bv;
+            raw_n = select(normalize(cross(e1, e2)), normalize(n_sum), length(n_sum) > 1e-4);
+            interp_col = ta.c0 * bw + ta.c1 * bu + ta.c2 * bv;
+        } else {
+            raw_n = select(normalize(cross(e1, e2)), normalize(p.color1.xyz), length(p.color1.xyz) > 0.1);
+            interp_col = p.color0;
+        }
         let n = select(-raw_n, raw_n, dot(raw_n, rd) < 0.0);
         (*best).t = t;
         (*best).pos = ro + rd * t;
         (*best).normal = n;
-        (*best).color = p.color0.rgb;
-        (*best).alpha = p.color0.a;
+        (*best).color = interp_col.rgb;
+        (*best).alpha = interp_col.a;
         (*best).mat_type = p.prim_flags.y;
         (*best).hit = true;
     }
@@ -284,11 +305,35 @@ fn trace_shadow_occluded(ro: vec3<f32>, rd: vec3<f32>) -> bool {
     return hit.hit;
 }
 
-fn env_dome_radiance(dir: vec3<f32>) -> vec3<f32> {
-    let up_t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    // Soft studio dome: cool slate bounce from below, warm neutral softbox from above
-    let base = mix(vec3<f32>(0.76, 0.82, 0.92), vec3<f32>(1.04, 1.02, 0.99), up_t);
-    return base * u.env_params.x;
+// Studio 3-panel photographic softbox HDR environment dome
+fn studio_env_radiance(dir: vec3<f32>, key_l: vec3<f32>, cam_up: vec3<f32>, cam_right: vec3<f32>) -> vec3<f32> {
+    let up_t = clamp(dot(dir, cam_up) * 0.5 + 0.5, 0.0, 1.0);
+    // Clean high-contrast studio cyclorama gradient
+    var rad = mix(vec3<f32>(0.42, 0.46, 0.54), vec3<f32>(0.92, 0.94, 0.97), up_t);
+
+    // Overhead softbox panel
+    let top_lobe = smoothstep(0.55, 0.92, dot(dir, cam_up));
+    rad = rad + vec3<f32>(0.70, 0.72, 0.76) * top_lobe;
+
+    // Warm-neutral key softbox
+    let key_lobe = smoothstep(0.72, 0.96, dot(dir, key_l));
+    rad = rad + vec3<f32>(0.85, 0.82, 0.78) * key_lobe;
+
+    // Cool-white left-back rim panel (sculpts silhouette depth like Blender Cycles / VMD Tachyon)
+    let rim_dir = normalize(-cam_right * 0.75 + cam_up * 0.45 - key_l * 0.35);
+    let rim_lobe = smoothstep(0.68, 0.95, dot(dir, rim_dir));
+    rad = rad + vec3<f32>(0.55, 0.65, 0.80) * rim_lobe;
+
+    return rad * u.env_params.x;
+}
+
+fn filmic_soft_knee(c: vec3<f32>) -> vec3<f32> {
+    // Saturation-preserving studio highlight rolloff applied to foreground radiance only
+    // (keeps pure white paper background exact #FFFFFF!)
+    let t = vec3<f32>(0.78);
+    let over = max(c - t, vec3<f32>(0.0));
+    let mapped = min(c, t) + vec3<f32>(0.22) * (over / (over + vec3<f32>(0.26)));
+    return clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -305,6 +350,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let max_bounces = clamp(u.counts.z, 1u, 4u);
     let key_l = normalize(u.light_dir.xyz);
     let key_onb = build_onb(key_l);
+    let cam_right_u = normalize(u.cam_right.xyz);
+    let cam_up_u = normalize(u.cam_up.xyz);
+    let rim_l = normalize(-cam_right_u * 0.68 + cam_up_u * 0.52 - u.cam_forward.xyz * 0.42);
     let direct_power = u.light_dir.w;
     let light_soft = max(u.cam_up.w, 0.01);
     let spec_strength = u.env_params.z;
@@ -331,33 +379,29 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var rd: vec3<f32>;
         let offset_plane = u.cam_right.xyz * ndc_x + u.cam_up.xyz * ndc_y;
         if (u.cam_origin.w > 0.5) {
-            // Orthographic camera
             ro = u.cam_origin.xyz + offset_plane;
             rd = normalize(u.cam_forward.xyz);
         } else {
-            // Perspective camera + optional thin-lens DoF
             ro = u.cam_origin.xyz;
             rd = normalize(u.cam_forward.xyz + offset_plane);
             let aperture = u.cam_right.w;
             if (aperture > 1e-4) {
                 let focus_pt = ro + rd * u.cam_forward.w;
                 let lens = sample_disk(pcg_next(&rng), pcg_next(&rng)) * aperture;
-                let rx = normalize(u.cam_right.xyz);
-                let ry = normalize(u.cam_up.xyz);
-                ro = ro + rx * lens.x + ry * lens.y;
+                ro = ro + cam_right_u * lens.x + cam_up_u * lens.y;
                 rd = normalize(focus_pt - ro);
             }
         }
 
-        // Front-to-back translucency composition + multi-bounce diffuse GI on opaque hit
+        // Front-to-back multi-layer translucency composition + multi-bounce diffuse/clearcoat GI
         var sample_radiance = vec3<f32>(0.0);
         var transmit: f32 = 1.0;
         var hit_any = false;
         var cur_ro = ro;
         var cur_rd = rd;
 
-        // Allow up to 2 translucent surface crossings (e.g., glossy IGMH/ESP outer shell) before opaque atoms
-        for (var layer: u32 = 0u; layer < 3u; layer = layer + 1u) {
+        // Allow up to 6 translucent shell crossings (nested ESP/IGMH/orbital front & back surfaces)
+        for (var layer: u32 = 0u; layer < 6u; layer = layer + 1u) {
             let hit = trace_scene(cur_ro, cur_rd, 0.002, 1e20, false);
             if (!hit.hit) {
                 break;
@@ -367,25 +411,41 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let n = select(-hit.normal, hit.normal, dot(hit.normal, view_d) >= 0.0);
 
             if (hit.alpha < 0.96) {
-                // Glossy / EdgyGlass volumetric isosurface shading + continue ray inside
+                // Physical VMD EdgyGlass + Studio Clearcoat volumetric isosurface shading:
+                // - Crystal-clear center lets interior CPK skeleton shine through sharply
+                // - Saturated high-chroma BWR/BGR body (zero milky white washout)
+                // - Crisp dual-lobe studio softbox reflection on grazing/key facets
                 let ndotv = max(dot(n, view_d), 0.0);
-                let fresnel = pow(1.0 - ndotv, 2.3);
+                let fresnel = pow(1.0 - ndotv, 1.9);
                 let ndotl = max(dot(n, key_l), 0.0);
-                let hv = normalize(key_l + view_d);
-                let spec_s = pow(max(dot(n, hv), 0.0), 88.0) * 0.50 * spec_strength;
-                let surf_col = hit.color * (0.42 + ndotl * 0.58)
-                    + vec3<f32>(0.98, 0.99, 1.0) * (spec_s + fresnel * 0.14);
-                let eff_a = clamp(hit.alpha * (0.76 + 0.45 * fresnel), 0.08, 0.95);
+                let ndot_rim = max(dot(n, rim_l), 0.0);
+                let hv_key = normalize(key_l + view_d);
+                let hv_rim = normalize(rim_l + view_d);
+
+                let spec_sharp = pow(max(dot(n, hv_key), 0.0), 120.0) * 0.95 * spec_strength;
+                let spec_broad = pow(max(dot(n, hv_key), 0.0), 28.0) * 0.16 * spec_strength;
+                let spec_rim = pow(max(dot(n, hv_rim), 0.0), 64.0) * 0.30 * spec_strength;
+                let refl_dir = reflect(-view_d, n);
+                let env_refl = studio_env_radiance(refl_dir, key_l, cam_up_u, cam_right_u);
+
+                // Subtle chroma boost keeps red/blue ESP vibrant against white paper
+                let lit_body = hit.color * (0.26 + ndotl * 0.72 + ndot_rim * 0.18);
+                let clearcoat = vec3<f32>(1.0, 1.0, 1.0) * (spec_sharp + spec_broad + spec_rim)
+                    + env_refl * (0.04 + 0.22 * fresnel) * spec_strength;
+                let surf_col = lit_body + clearcoat;
+
+                // EdgyGlass opacity: transparent at face-on center (0.34x), rich at curved silhouette (1.0x)
+                let eff_a = clamp(hit.alpha * (0.34 + 0.66 * fresnel), 0.06, 0.94);
                 sample_radiance = sample_radiance + transmit * eff_a * surf_col;
                 transmit = transmit * (1.0 - eff_a);
-                if (transmit < 0.03) {
+                if (transmit < 0.025) {
                     break;
                 }
                 cur_ro = hit.pos + cur_rd * 0.006;
                 continue;
             }
 
-            // Opaque hit: direct soft area-light shadow + multi-bounce diffuse GI (true AO + inter-reflection)
+            // Opaque atom/bond hit: soft area-light shadows + ceramic clearcoat + multi-bounce diffuse GI
             var throughput = vec3<f32>(transmit);
             var b_pos = hit.pos;
             var b_n = n;
@@ -394,7 +454,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var b_view = view_d;
 
             for (var bounce: u32 = 0u; bounce < max_bounces; bounce = bounce + 1u) {
-                // 1. Soft area light shadow ray
+                // 1. Soft area light shadow ray + dual-lobe ceramic clearcoat specular
                 let disk = sample_disk(pcg_next(&rng), pcg_next(&rng)) * light_soft;
                 let shadow_dir = normalize(key_l + key_onb[0] * disk.x + key_onb[1] * disk.y);
                 let ndotl = max(dot(b_n, shadow_dir), 0.0);
@@ -403,25 +463,39 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (!occluded) {
                         let hv = normalize(shadow_dir + b_view);
                         let ndoth = max(dot(b_n, hv), 0.0);
+                        let ndotv_b = max(dot(b_n, b_view), 0.0);
+                        let f_schlick = 0.04 + 0.96 * pow(1.0 - ndotv_b, 5.0);
                         var spec = 0.0;
                         if (b_mat == 1u) {
-                            // Glossy metallic/ceramic
-                            spec = pow(ndoth, 72.0) * (0.45 * spec_strength);
+                            // High-gloss ceramic/porcelain (WaveCraft / VMD Glossy + Tachyon clearcoat)
+                            spec = (pow(ndoth, 110.0) * 0.85 + pow(ndoth, 28.0) * 0.16) * spec_strength;
                         } else {
-                            // AOChalky velvety satin micro-highlight
-                            spec = pow(ndoth, 22.0) * (0.06 * spec_strength);
+                            // AOChalky satin ceramic: deep soft AO + crisp studio micro-sheen
+                            spec = (pow(ndoth, 64.0) * 0.34 + pow(ndoth, 20.0) * 0.08) * spec_strength;
                         }
+                        let diffuse_term = b_albedo * (ndotl * direct_power * (1.0 - 0.12 * f_schlick));
                         sample_radiance = sample_radiance
-                            + throughput * (b_albedo * ndotl * direct_power + vec3<f32>(spec * direct_power));
+                            + throughput * (diffuse_term + vec3<f32>(spec * direct_power));
                     }
                 }
 
-                // 2. Cosine-weighted hemisphere indirect GI / AO bounce
+                // Subtle studio clearcoat reflection on primary bounce (gives CPK balls jewel-like depth)
+                if (bounce == 0u) {
+                    let ndotv_b = max(dot(b_n, b_view), 0.0);
+                    let f_coat = 0.03 + 0.20 * pow(1.0 - ndotv_b, 4.0);
+                    let r_dir = reflect(-b_view, b_n);
+                    let coat_scale = select(0.28, 0.65, b_mat == 1u) * spec_strength;
+                    let env_c = studio_env_radiance(r_dir, key_l, cam_up_u, cam_right_u);
+                    sample_radiance = sample_radiance + throughput * env_c * (f_coat * coat_scale);
+                }
+
+                // 2. Cosine-weighted hemisphere indirect GI / true crevice AO bounce
                 let bounce_dir = sample_cosine_hemisphere(b_n, pcg_next(&rng), pcg_next(&rng));
                 let next_hit = trace_scene(b_pos + b_n * 0.004, bounce_dir, 0.002, 1e20, true);
                 throughput = throughput * b_albedo;
                 if (!next_hit.hit) {
-                    sample_radiance = sample_radiance + throughput * env_dome_radiance(bounce_dir);
+                    sample_radiance = sample_radiance
+                        + throughput * studio_env_radiance(bounce_dir, key_l, cam_up_u, cam_right_u);
                     break;
                 }
                 b_pos = next_hit.pos;
@@ -436,13 +510,12 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         if (hit_any) {
             let coverage = 1.0 - transmit;
-            // For opaque background, blend any partial translucency with bg_color;
-            // For transparent background, accumulate straight-premultiplied coverage separately
+            let mapped_fg = filmic_soft_knee(sample_radiance);
             if (u.bg_color.w > 0.5) {
-                sum_rgb = sum_rgb + sample_radiance;
+                sum_rgb = sum_rgb + mapped_fg;
                 sum_alpha = sum_alpha + coverage;
             } else {
-                sum_rgb = sum_rgb + sample_radiance + transmit * u.bg_color.rgb;
+                sum_rgb = sum_rgb + mapped_fg + transmit * u.bg_color.rgb;
                 sum_alpha = sum_alpha + 1.0;
             }
         } else if (u.bg_color.w <= 0.5) {

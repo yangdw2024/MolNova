@@ -99,6 +99,18 @@ pub struct BvhNode {
     pub data1: u32,
 }
 
+/// Compact 96-byte per-triangle smooth normal & color attribute table matching WGSL `PtTriAttrib`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct PtTriAttrib {
+    pub n0: [f32; 4],
+    pub n1: [f32; 4],
+    pub n2: [f32; 4],
+    pub c0: [f32; 4],
+    pub c1: [f32; 4],
+    pub c2: [f32; 4],
+}
+
 /// Unified 96-byte analytical primitive matching WGSL `PtPrimitive`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -168,6 +180,24 @@ impl PtPrimitive {
         }
     }
 
+    pub fn triangle_smooth(
+        v0: [f32; 3],
+        v1: [f32; 3],
+        v2: [f32; 3],
+        avg_normal: [f32; 3],
+        avg_color_linear: [f32; 4],
+        attrib_idx: u32,
+    ) -> Self {
+        Self {
+            a: [v0[0], v0[1], v0[2], 0.0],
+            b: [v1[0], v1[1], v1[2], 0.0],
+            c: [v2[0], v2[1], v2[2], 0.0],
+            color0: avg_color_linear,
+            color1: [avg_normal[0], avg_normal[1], avg_normal[2], avg_color_linear[3]],
+            meta: [PRIM_TRIANGLE, MAT_EDGY_GLASS, attrib_idx, 1],
+        }
+    }
+
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match self.meta[0] {
             PRIM_SPHERE => {
@@ -212,6 +242,7 @@ impl PtPrimitive {
 pub struct PathTraceScene {
     pub nodes: Vec<BvhNode>,
     pub primitives: Vec<PtPrimitive>,
+    pub tri_attribs: Vec<PtTriAttrib>,
 }
 
 impl PathTraceScene {
@@ -226,6 +257,7 @@ impl PathTraceScene {
         let r_scale = radius_scale.max(0.05);
         let tri_count = volume_mesh.map(|m| m.indices.len() / 3).unwrap_or(0);
         let mut primitives = Vec::with_capacity(atoms.len() + bonds.len() + tri_count);
+        let mut tri_attribs = Vec::with_capacity(tri_count);
 
         for a in atoms {
             if a.radius > 1e-4 && a.color[3] > 0.01 {
@@ -267,26 +299,41 @@ impl PathTraceScene {
                         (v0.color[2] + v1.color[2] + v2.color[2]) / 3.0,
                         (v0.color[3] + v1.color[3] + v2.color[3]) / 3.0,
                     ];
-                    primitives.push(PtPrimitive::triangle(
+                    let attrib_idx = tri_attribs.len() as u32;
+                    tri_attribs.push(PtTriAttrib {
+                        n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
+                        n1: [v1.normal[0], v1.normal[1], v1.normal[2], 0.0],
+                        n2: [v2.normal[0], v2.normal[1], v2.normal[2], 0.0],
+                        c0: v0.color,
+                        c1: v1.color,
+                        c2: v2.color,
+                    });
+                    primitives.push(PtPrimitive::triangle_smooth(
                         v0.position,
                         v1.position,
                         v2.position,
                         n,
                         col,
+                        attrib_idx,
                     ));
                 }
             }
         }
 
-        Self::build(primitives)
+        Self::build_with_attribs(primitives, tri_attribs)
     }
 
     /// Build flat binary BVH over arbitrary primitives using parallel bounds + recursive median/midpoint splits.
-    pub fn build(mut primitives: Vec<PtPrimitive>) -> Self {
+    pub fn build(primitives: Vec<PtPrimitive>) -> Self {
+        Self::build_with_attribs(primitives, Vec::new())
+    }
+
+    fn build_with_attribs(primitives: Vec<PtPrimitive>, tri_attribs: Vec<PtTriAttrib>) -> Self {
         if primitives.is_empty() {
             return Self {
                 nodes: Vec::new(),
                 primitives,
+                tri_attribs,
             };
         }
         let n = primitives.len();
@@ -307,9 +354,11 @@ impl PathTraceScene {
         build_bvh_recursive(&meta, &mut order, 0, n, 0, &mut nodes);
 
         let reordered: Vec<PtPrimitive> = order.into_iter().map(|i| primitives[i]).collect();
-        primitives = reordered;
-
-        Self { nodes, primitives }
+        Self {
+            nodes,
+            primitives: reordered,
+            tri_attribs,
+        }
     }
 }
 
@@ -458,6 +507,16 @@ impl PathTracerPipeline {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -511,6 +570,7 @@ impl PathTracerPipeline {
 
         let dummy_node = BvhNode::zeroed();
         let dummy_prim = PtPrimitive::zeroed();
+        let dummy_attrib = PtTriAttrib::zeroed();
         let node_slice = if scene.nodes.is_empty() {
             std::slice::from_ref(&dummy_node)
         } else {
@@ -521,10 +581,21 @@ impl PathTracerPipeline {
         } else {
             &scene.primitives
         };
+        let attrib_slice = if scene.tri_attribs.is_empty() {
+            std::slice::from_ref(&dummy_attrib)
+        } else {
+            &scene.tri_attribs
+        };
         let prim_bytes = std::mem::size_of_val(prim_slice) as u64;
         if prim_bytes > max_bind {
             return Err(RenderError::Pipeline(format!(
                 "Path tracer primitive buffer ({prim_bytes} B) exceeds GPU storage binding limit ({max_bind} B)."
+            )));
+        }
+        let attrib_bytes = std::mem::size_of_val(attrib_slice) as u64;
+        if attrib_bytes > max_bind {
+            return Err(RenderError::Pipeline(format!(
+                "Path tracer triangle attribute buffer ({attrib_bytes} B) exceeds GPU storage binding limit ({max_bind} B)."
             )));
         }
 
@@ -540,6 +611,13 @@ impl PathTracerPipeline {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("pathtrace_primitives"),
                 contents: bytemuck::cast_slice(prim_slice),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let attrib_buf = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("pathtrace_tri_attribs"),
+                contents: bytemuck::cast_slice(attrib_slice),
                 usage: wgpu::BufferUsages::STORAGE,
             });
         let accum_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -657,6 +735,10 @@ impl PathTracerPipeline {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: accum_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: attrib_buf.as_entire_binding(),
                 },
             ],
         });

@@ -924,10 +924,12 @@ impl CpuVolumeMesh {
         if all_verts.is_empty() || all_indices.is_empty() {
             None
         } else {
-            Some(Self {
+            let mut out = Self {
                 vertices: all_verts,
                 indices: all_indices,
-            })
+            };
+            out.smooth_taubin(2, None);
+            Some(out)
         }
     }
 
@@ -987,11 +989,184 @@ impl CpuVolumeMesh {
         if all_verts.is_empty() || all_indices.is_empty() {
             None
         } else {
-            Some(Self {
+            let mut out = Self {
                 vertices: all_verts,
                 indices: all_indices,
-            })
+            };
+            out.smooth_taubin(2, color_grid.map(|cg| (cg, cmin, span, colormap, alpha)));
+            Some(out)
         }
+    }
+
+    /// Weld coincident Marching Cubes vertices into an indexed mesh, run volume-preserving
+    /// Taubin smoothing (`lambda = 0.48, mu = -0.50`, zero shrinkage), recompute smooth
+    /// area-weighted vertex normals, and optionally re-sample mapped scalar colors.
+    pub fn smooth_taubin(
+        &mut self,
+        iterations: usize,
+        remap_color: Option<(&VolumeGrid, f32, f32, SurfaceColorMap, f32)>,
+    ) {
+        if self.vertices.is_empty() || self.indices.len() < 3 || iterations == 0 {
+            return;
+        }
+        // Quantized spatial weld key (1e-4 Å precision)
+        let mut key_to_id: std::collections::HashMap<(i64, i64, i64), u32> =
+            std::collections::HashMap::with_capacity(self.vertices.len() / 2);
+        let mut unique_pos: Vec<[f32; 3]> = Vec::with_capacity(self.vertices.len() / 2);
+        let mut unique_col: Vec<[f32; 4]> = Vec::with_capacity(self.vertices.len() / 2);
+        let mut old_to_new: Vec<u32> = Vec::with_capacity(self.vertices.len());
+
+        for v in &self.vertices {
+            let key = (
+                (v.position[0] * 10_000.0).round() as i64,
+                (v.position[1] * 10_000.0).round() as i64,
+                (v.position[2] * 10_000.0).round() as i64,
+            );
+            let id = match key_to_id.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let nid = unique_pos.len() as u32;
+                    unique_pos.push(v.position);
+                    unique_col.push(v.color);
+                    e.insert(nid);
+                    nid
+                }
+            };
+            old_to_new.push(id);
+        }
+
+        let nv = unique_pos.len();
+        if nv < 4 {
+            return;
+        }
+
+        let mut new_indices: Vec<u32> = Vec::with_capacity(self.indices.len());
+        let mut sum_pos = vec![[0.0f32; 3]; nv];
+        let mut deg = vec![0u32; nv];
+        for tri in self.indices.as_chunks::<3>().0 {
+            let a = old_to_new[tri[0] as usize];
+            let b = old_to_new[tri[1] as usize];
+            let c = old_to_new[tri[2] as usize];
+            if a == b || b == c || a == c {
+                continue;
+            }
+            new_indices.push(a);
+            new_indices.push(b);
+            new_indices.push(c);
+        }
+        if new_indices.len() < 3 {
+            return;
+        }
+
+        // Volume-preserving Taubin smoothing (two-step shrink/inflate pass per iteration)
+        let mut tmp_pos = vec![[0.0f32; 3]; nv];
+        for _ in 0..iterations {
+            for factor in [0.48f32, -0.50f32] {
+                sum_pos.fill([0.0; 3]);
+                deg.fill(0);
+                for tri in new_indices.as_chunks::<3>().0 {
+                    let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    let pa = unique_pos[a];
+                    let pb = unique_pos[b];
+                    let pc = unique_pos[c];
+                    for k in 0..3 {
+                        sum_pos[a][k] += pb[k] + pc[k];
+                        sum_pos[b][k] += pa[k] + pc[k];
+                        sum_pos[c][k] += pa[k] + pb[k];
+                    }
+                    deg[a] += 2;
+                    deg[b] += 2;
+                    deg[c] += 2;
+                }
+                for i in 0..nv {
+                    let d = deg[i];
+                    if d > 0 {
+                        let inv_d = 1.0 / (d as f32);
+                        let avg = [
+                            sum_pos[i][0] * inv_d,
+                            sum_pos[i][1] * inv_d,
+                            sum_pos[i][2] * inv_d,
+                        ];
+                        tmp_pos[i] = [
+                            unique_pos[i][0] + factor * (avg[0] - unique_pos[i][0]),
+                            unique_pos[i][1] + factor * (avg[1] - unique_pos[i][1]),
+                            unique_pos[i][2] + factor * (avg[2] - unique_pos[i][2]),
+                        ];
+                    } else {
+                        tmp_pos[i] = unique_pos[i];
+                    }
+                }
+                std::mem::swap(&mut unique_pos, &mut tmp_pos);
+            }
+        }
+
+        // Recompute smooth area-weighted vertex normals
+        let mut norms = vec![[0.0f32; 3]; nv];
+        for tri in new_indices.as_chunks::<3>().0 {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let pa = unique_pos[a];
+            let pb = unique_pos[b];
+            let pc = unique_pos[c];
+            let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let fn_v = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            for idx in [a, b, c] {
+                norms[idx][0] += fn_v[0];
+                norms[idx][1] += fn_v[1];
+                norms[idx][2] += fn_v[2];
+            }
+        }
+
+        let smoothed_verts: Vec<VolumeMeshVertex> = (0..nv)
+            .into_par_iter()
+            .map(|i| {
+                let p = unique_pos[i];
+                let n = norms[i];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let unit_n = if len > 1e-8 {
+                    [n[0] / len, n[1] / len, n[2] / len]
+                } else {
+                    [0.0, 0.0, 1.0]
+                };
+                let col = if let Some((cg, cmin, span, cmap, alpha)) = remap_color {
+                    let sv = sample_grid_world(cg, p);
+                    let t = ((sv - cmin) / span).clamp(0.0, 1.0);
+                    let rgb = cmap.sample_srgb(t);
+                    let mut lin = crate::colors::srgb_to_linear_rgb(rgb[0], rgb[1], rgb[2]);
+                    lin[3] = alpha;
+                    lin
+                } else {
+                    unique_col[i]
+                };
+                VolumeMeshVertex {
+                    position: p,
+                    normal: unit_n,
+                    color: col,
+                }
+            })
+            .collect();
+
+        self.vertices = smoothed_verts;
+        self.indices = new_indices;
+    }
+
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        if self.vertices.is_empty() {
+            return None;
+        }
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for v in &self.vertices {
+            for k in 0..3 {
+                mn[k] = mn[k].min(v.position[k]);
+                mx[k] = mx[k].max(v.position[k]);
+            }
+        }
+        Some((mn, mx))
     }
 
     pub fn merge(meshes: &[Self]) -> Option<Self> {

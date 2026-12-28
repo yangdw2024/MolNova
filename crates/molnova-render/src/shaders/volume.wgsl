@@ -63,22 +63,24 @@ fn shade_iso_surface(in: IsoVertexOutput, front_facing: bool) -> vec4<f32> {
     let diff1 = max(dot(n, l1), 0.0);
     let h1 = normalize(l1 + v);
     let spec_mul = clamp(camera.style_params.z, 0.15, 1.5);
-    let spec1 = pow(max(dot(n, h1), 0.0), 48.0) * 0.34 * spec_mul;
+    let spec_sharp = pow(max(dot(n, h1), 0.0), 108.0) * 0.78 * spec_mul;
+    let spec_broad = pow(max(dot(n, h1), 0.0), 26.0) * 0.16 * spec_mul;
 
-    let l2 = normalize(vec3<f32>(-0.55, -0.35, -0.50));
-    let diff2 = max(dot(n, l2), 0.0) * 0.28;
-    let amb = clamp(camera.style_params.w, 0.18, 0.58);
+    let l2 = normalize(vec3<f32>(-0.62, 0.35, -0.50));
+    let diff2 = max(dot(n, l2), 0.0) * 0.22;
+    let h2 = normalize(l2 + v);
+    let spec2 = pow(max(dot(n, h2), 0.0), 56.0) * 0.22 * spec_mul;
+    let amb = clamp(camera.style_params.w, 0.18, 0.42);
 
-    // VMD EdgyGlass 菲涅尔边缘透明度增强：正面清透可见内部骨架，轮廓边缘立体饱满
+    // Physical VMD EdgyGlass + Studio Clearcoat: transparent clear center + saturated BWR rim + crisp specular
     let ndotv = max(dot(n, v), 0.0);
-    let fresnel = pow(1.0 - ndotv, 2.2);
-    let base_rgb = in.color.rgb * (amb + diff1 * (1.0 - amb * 0.6) + diff2);
-    let rim = vec3<f32>(0.96, 0.98, 1.0) * (spec1 + fresnel * 0.16);
-    let shaded = clamp(base_rgb + rim, vec3<f32>(0.0), vec3<f32>(1.0));
+    let fresnel = pow(1.0 - ndotv, 1.9);
+    let base_rgb = in.color.rgb * (amb + diff1 * (1.0 - amb * 0.45) + diff2);
+    let clearcoat = vec3<f32>(0.99, 0.995, 1.0) * (spec_sharp + spec_broad + spec2 + fresnel * 0.08 * spec_mul);
+    let shaded = clamp(base_rgb + clearcoat, vec3<f32>(0.0), vec3<f32>(1.0));
 
-    // EdgyGlass 透射调制：不透明度 < 0.95 时按菲涅尔曲线在边缘微增不透明度
     let base_a = clamp(in.color.a, 0.05, 1.0);
-    let alpha = select(clamp(base_a * (0.72 + 0.55 * fresnel), 0.08, 0.96), base_a, base_a > 0.95);
+    let alpha = select(clamp(base_a * (0.38 + 0.62 * fresnel), 0.06, 0.94), base_a, base_a > 0.95);
     return vec4<f32>(shaded, alpha);
 }
 

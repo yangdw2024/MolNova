@@ -316,6 +316,73 @@ impl Camera {
         self.far = (distance * 10.0).max(radius * 12.0).max(500.0);
     }
 
+    /// 紧致出版级构图：按当前旋转后的相机右/上基矢投影 AABB 8 顶点，使分子紧密占据画面 `fill_ratio`（如 0.80），
+    /// 并为左侧色标棒保留安全边距 `left_reserve_frac`（彻底消除传统球包围盒导致的大面积留白）。
+    pub fn fit_bounds_tight(
+        &mut self,
+        min: [f32; 3],
+        max: [f32; 3],
+        fill_ratio: f32,
+        left_reserve_frac: f32,
+    ) {
+        if !min.iter().chain(max.iter()).all(|v| v.is_finite()) {
+            return;
+        }
+        let center = Point3::new(
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        );
+        let offset = self.eye - self.target;
+        let view_dir = if offset.norm() > 1e-5 {
+            offset.normalize()
+        } else {
+            Vector3::z()
+        };
+        let mut right = self.up.cross(&view_dir);
+        if right.norm() < 1e-5 {
+            right = Vector3::x();
+        } else {
+            right = right.normalize();
+        }
+        let up = view_dir.cross(&right).normalize();
+
+        let mut max_rx = 0.5_f32;
+        let mut max_ry = 0.5_f32;
+        let mut max_rz = 0.5_f32;
+        for &x in &[min[0], max[0]] {
+            for &y in &[min[1], max[1]] {
+                for &z in &[min[2], max[2]] {
+                    let d = Vector3::new(x - center.x, y - center.y, z - center.z);
+                    max_rx = max_rx.max(d.dot(&right).abs());
+                    max_ry = max_ry.max(d.dot(&up).abs());
+                    max_rz = max_rz.max(d.dot(&view_dir).abs());
+                }
+            }
+        }
+
+        let aspect = self.aspect.max(0.2);
+        let usable_w_frac = (1.0 - left_reserve_frac.clamp(0.0, 0.30)).max(0.55);
+        let fill = fill_ratio.clamp(0.45, 0.92);
+        let half_h_needed_y = max_ry / fill;
+        let half_h_needed_x = (max_rx / (fill * usable_w_frac)) / aspect;
+        let half_h = half_h_needed_y.max(half_h_needed_x).max(0.5);
+
+        let tan_half = (self.fov_y * 0.5).clamp(0.05, 1.45).tan();
+        let dist = match self.projection {
+            ProjectionMode::Orthographic => (half_h / tan_half).max(max_rz * 2.4 + 2.0),
+            ProjectionMode::Perspective => (half_h / tan_half + max_rz * 0.85).max(1.5),
+        };
+
+        // 若左侧预留了色标棒，将目标点微微左移（等价于分子略向右侧可用画布居中）
+        let shift_x = left_reserve_frac.clamp(0.0, 0.30) * 0.5 * (half_h * aspect * 2.0);
+        self.target = center - right * shift_x;
+        self.eye = self.target + view_dir * dist;
+        self.up = up;
+        self.near = (dist * 0.003).clamp(0.05, 5.0);
+        self.far = (dist * 10.0).max(max_rz * 12.0).max(500.0);
+    }
+
     /// 切换扩展标准视角（+Z / -Z / +X / -X / +Y / -Y / 等轴测），保留当前投影模式与宽高比
     pub fn set_standard_view(&mut self, view: StandardView, bbox: Option<([f32; 3], [f32; 3])>) {
         let (center, dist, radius) = if let Some((min, max)) = bbox
