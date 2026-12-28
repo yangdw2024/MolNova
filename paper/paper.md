@@ -9,7 +9,7 @@ tags:
   - path tracing
   - molecular dynamics
 authors:
-  - name: dw Yang
+  - name: Dewu Yang
     orcid: 0009-0006-6247-4924
     corresponding: true
     affiliation: 1

@@ -10,7 +10,7 @@ repository-code: "https://github.com/yangdw2024/MolNova"
 url: "https://github.com/yangdw2024/MolNova"
 authors:
   - family-names: "Yang"
-    given-names: "dw"
+    given-names: "Dewu"
     orcid: "https://orcid.org/0009-0006-6247-4924"
 abstract: "High-performance native Rust (wgpu + egui + WGSL) molecular, trajectory, and volumetric desktop visualizer."
 keywords:
