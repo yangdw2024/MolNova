@@ -686,21 +686,54 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
 
     let [width, height] = bundle.spec.resolution;
     let dpi = bundle.spec.dpi;
+    let has_scene_data = !bundle.molecule.atoms.is_empty() || !bundle.loaded_volumes.is_empty();
+    let bounds = if gpu_scene.atom_count > 0 {
+        gpu_scene.bounds
+    } else if let Some((mn, mx)) = bundle.molecule.bounding_box() {
+        (
+            [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+            [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+        )
+    } else {
+        gpu_scene.bounds
+    };
+    let radius = (0.5
+        * ((bounds.1[0] - bounds.0[0]).powi(2)
+            + (bounds.1[1] - bounds.0[1]).powi(2)
+            + (bounds.1[2] - bounds.0[2]).powi(2))
+        .sqrt())
+    .max(1.0);
+
     let mut renderer = SceneRenderer::new(&ctx);
     renderer.config.shading_style = bundle.shading_style;
     renderer.config.ambient_ao = bundle.ambient_ao;
     renderer.config.specular_strength = bundle.specular_strength;
     renderer.config.multi_layer_baked = true;
     renderer.set_cartoon_mesh(cartoon_mesh);
+    if let Some(az) = bundle.spec.lighting.key_light_azimuth_deg {
+        renderer.config.key_light_azimuth_deg = az;
+    }
+    if let Some(el) = bundle.spec.lighting.key_light_elevation_deg {
+        renderer.config.key_light_elevation_deg = el;
+    }
     renderer.ssao_enabled = bundle.ssao_enabled;
+    renderer
+        .ssao_pass
+        .set_sample_count(bundle.spec.lighting.ao_samples);
     renderer.camera.projection = bundle.projection;
     renderer.camera.aspect = width as f32 / height as f32;
-    if gpu_scene.atom_count > 0 {
-        renderer.camera.fit_bounds(gpu_scene.bounds.0, gpu_scene.bounds.1);
+    if let Some(fov) = bundle.spec.camera.fov_y_deg {
+        renderer.camera.fov_y = fov.clamp(15.0, 80.0).to_radians();
+    }
+    if has_scene_data {
+        renderer.camera.fit_bounds(bounds.0, bounds.1);
     }
     if let (Some(eye), Some(tgt)) = (bundle.spec.camera.eye, bundle.spec.camera.target) {
         renderer.camera.eye = nalgebra::Point3::new(eye[0], eye[1], eye[2]);
         renderer.camera.target = nalgebra::Point3::new(tgt[0], tgt[1], tgt[2]);
+        if let Some(up) = bundle.spec.camera.up {
+            renderer.camera.up = nalgebra::Vector3::new(up[0], up[1], up[2]);
+        }
     }
     let rot = bundle.spec.camera.rotate_xyz_deg;
     if rot[0].abs() > 1e-4 {
@@ -711,6 +744,55 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
     }
     if rot[2].abs() > 1e-4 {
         renderer.camera.rotate_around_axis_deg([0.0, 0.0, 1.0], rot[2]);
+    }
+    // Tight publication framing after rotations (unions molecule, volumetric mesh & unit cell AABB)
+    if has_scene_data && bundle.spec.camera.eye.is_none() && bundle.spec.camera.target.is_none() {
+        let mut fit_min = bounds.0;
+        let mut fit_max = bounds.1;
+        if let Some((mmn, mmx)) = bundle.molecule.bounding_box() {
+            for k in 0..3 {
+                fit_min[k] = fit_min[k].min(mmn[k] as f32);
+                fit_max[k] = fit_max[k].max(mmx[k] as f32);
+            }
+        }
+        if let Some((vmn, vmx)) = cpu_vol.as_ref().and_then(|vm| vm.bounds()) {
+            for k in 0..3 {
+                fit_min[k] = fit_min[k].min(vmn[k]);
+                fit_max[k] = fit_max[k].max(vmx[k]);
+            }
+        }
+        if bundle.spec.overlays.show_unit_cell
+            && let Some(ref cell) = bundle.molecule.cell
+        {
+            let m = cell.matrix_angstrom;
+            for ix in [0.0f32, 1.0] {
+                for iy in [0.0f32, 1.0] {
+                    for iz in [0.0f32, 1.0] {
+                        let px = ix * m[0][0] as f32 + iy * m[1][0] as f32 + iz * m[2][0] as f32;
+                        let py = ix * m[0][1] as f32 + iy * m[1][1] as f32 + iz * m[2][1] as f32;
+                        let pz = ix * m[0][2] as f32 + iy * m[1][2] as f32 + iz * m[2][2] as f32;
+                        fit_min[0] = fit_min[0].min(px);
+                        fit_min[1] = fit_min[1].min(py);
+                        fit_min[2] = fit_min[2].min(pz);
+                        fit_max[0] = fit_max[0].max(px);
+                        fit_max[1] = fit_max[1].max(py);
+                        fit_max[2] = fit_max[2].max(pz);
+                    }
+                }
+            }
+        }
+        let left_reserve =
+            if bundle.spec.overlays.show_colorbar && !bundle.loaded_volumes.is_empty() {
+                0.15
+            } else {
+                0.0
+            };
+        renderer
+            .camera
+            .fit_bounds_tight(fit_min, fit_max, 0.80, left_reserve);
+    }
+    if let Some(z) = bundle.spec.camera.zoom_scale {
+        renderer.camera.scale_view_by(z);
     }
 
     let transparent_bg = match bundle.background {
@@ -729,15 +811,61 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
 
     let use_pt = bundle.spec.lighting.use_pathtracer();
     let mut rgba = if use_pt {
-        let (pt_atoms, pt_bonds, _) = compile_layers_cpu(
-            &bundle.molecule,
-            &bundle.resolved_layers,
-            &overrides,
-            None,
-            &empty_set,
-            &empty_set,
-            false,
-        );
+        let (pt_atoms, mut pt_bonds, _) = if !bundle.molecule.atoms.is_empty() {
+            compile_layers_cpu(
+                &bundle.molecule,
+                &bundle.resolved_layers,
+                &overrides,
+                None,
+                &empty_set,
+                &empty_set,
+                false,
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        if bundle.spec.overlays.show_unit_cell
+            && let Some(ref cell) = bundle.molecule.cell
+        {
+            let m = cell.matrix_angstrom;
+            let v1 = [m[0][0] as f32, m[0][1] as f32, m[0][2] as f32];
+            let v2 = [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32];
+            let v3 = [m[2][0] as f32, m[2][1] as f32, m[2][2] as f32];
+            let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+            let p000 = [0.0, 0.0, 0.0];
+            let p110 = add(v1, v2);
+            let p101 = add(v1, v3);
+            let p011 = add(v2, v3);
+            let p111 = add(p110, v3);
+            let gray = srgb_to_linear_rgb(100, 116, 139);
+            let red_a = [0.85, 0.08, 0.08, 1.0];
+            let grn_b = [0.06, 0.65, 0.16, 1.0];
+            let blu_c = [0.08, 0.30, 0.90, 1.0];
+            let cell_r = (radius * 0.0055).clamp(0.025, 0.10);
+            for (p0, p1, col) in [
+                (p000, v1, red_a),
+                (p000, v2, grn_b),
+                (p000, v3, blu_c),
+                (v1, p110, gray),
+                (v1, p101, gray),
+                (v2, p110, gray),
+                (v2, p011, gray),
+                (v3, p101, gray),
+                (v3, p011, gray),
+                (p110, p111, gray),
+                (p101, p111, gray),
+                (p011, p111, gray),
+            ] {
+                pt_bonds.push(molnova_render::bonds::BondInstance {
+                    p0,
+                    radius: cell_r,
+                    p1,
+                    flags: 0,
+                    color0: col,
+                    color1: col,
+                });
+            }
+        }
         let glossy = matches!(
             bundle.shading_style,
             ShadingStyle::GlossyMetallic | ShadingStyle::StudioPbr

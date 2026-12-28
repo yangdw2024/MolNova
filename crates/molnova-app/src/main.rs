@@ -145,11 +145,27 @@ fn dispatch() -> Result<()> {
         println!("molnova {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    // 兼容内置 MCP Stdio 服务器子命令：`molnova mcp [--allow-external-paths]`
+    // 兼容内置 MCP Stdio 服务器子命令：`molnova mcp [--root-dir <DIR>] [--allow-external-paths]`
     if args.first().is_some_and(|a| a == "mcp") {
         let allow_ext = args.iter().any(|a| a == "--allow-external-paths");
+        let mut root_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut idx = 1usize;
+        while idx < args.len() {
+            if args[idx] == "--root-dir" {
+                let Some(val) = args.get(idx + 1) else {
+                    bail!("--root-dir requires a directory path");
+                };
+                root_dir = PathBuf::from(val);
+                idx += 2;
+            } else if let Some(val) = args[idx].strip_prefix("--root-dir=") {
+                root_dir = PathBuf::from(val);
+                idx += 1;
+            } else {
+                idx += 1;
+            }
+        }
         let cfg = molnova_app::mcp::McpServerConfig {
-            root_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            root_dir,
             allow_external_paths: allow_ext,
         };
         return molnova_app::mcp::run_mcp_stdio_server(&cfg);
