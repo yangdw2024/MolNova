@@ -6,13 +6,13 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.4 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.3.5 Desktop GUI](docs/assets/gui_main_window.png)
 
 | 科学分析面板（OSC 形貌 / 渗流 / MD / 量化） | 全 118 号元素周期表 & 专业色彩定制工作室 |
 | :---: | :---: |
 | ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
 
-**MolNova v4.3.4** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux (`GLIBC <= 2.28` 超算兼容) / macOS** 三大桌面平台。
+**MolNova v4.3.5** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux (`GLIBC <= 2.28` 超算兼容) / macOS** 三大桌面平台。
 
 ## 真实体系渲染与性能实测
 
@@ -39,12 +39,13 @@ npx molnova
 cargo install molnova-app
 ```
 
-预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.4](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.4)。
+预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.5](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.5)（另附 Homebrew / conda-forge 配方及 JOSS 论文初稿 `paper/paper.md`）。
 
 ## 核心亮点
 
 - **7 种实时 GPU 着色风格（含 VMD Tachyon `AoChalky`）+ 通用 WGSL `@compute` 解析 BVH 离线路径追踪器**：支持 Post-SSAO 顺序、2×2 线性预乘 SSAA、McGuire–Bavoil **WBOIT** 顺序无关半透明，以及无 RTX/OptiX 硬件锁定的纯 WGSL 光追（`--pathtrace --spp 64`，柔和面光投影 + 2-Bounce 漫反射 GI + 薄透镜景深 + 透明底零黑边 + 600 DPI 嵌入式 `ab_glyph` 双单位色标棒/比例尺）。
 - **多核 `rayon` 并行体数据提取与建键 + 原生 `.cif`/`.mmcif` + 蛋白 `Cartoon` 多图层共绘**：并行 Marching Cubes 网格提取、并行空间哈希 PBC 建键、空间群对称展开与多槽位 `QcVolumeStudio` (`#1..#4`)。
+- **内置零依赖 MCP 服务器 (`molnova mcp`) + `MolViewSpec` (`.mvsj`) 导入 + 增强 VMD-Tcl 安全控制流**：支持 6 大科研工具（结构解析、OSC 形貌、轨迹 RMSD/Rg、双 Cube ESP、600 DPI 渲染与三线表导出）、离线 `.mvsj` 声明式场景导入及防死循环 `for`/`foreach`/`if`/`expr` 脚本执行。
 - **`ecofig.style.v1` 顶刊图表协议**：一键导出 ACS Bold / Nature Minimal Okabe-Ito 无障碍配色 SVG 及 LaTeX Booktabs / Word 三线表。
 - **第一人称 OPV 游戏探索模式（`Shift + F`）**：`F6`–`F9` 预设、手柄支持、PBC 环绕与 **VMD-IMD v2** 实时交互（对接 GROMACS `-imdport`）。
 - **Multiwfn 隔离沙箱与异步联动**：自动传递 `Multiwfnpath` / `settings.ini`，RAII 自动回收子进程与临时目录，带 `2026+` 菜单契约告警。

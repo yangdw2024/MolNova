@@ -1,0 +1,47 @@
+{% set name = "molnova" %}
+{% set version = "4.3.5" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  url: https://github.com/yangdw2024/MolNova/archive/refs/tags/v{{ version }}.tar.gz
+
+build:
+  number: 0
+  script:
+    - cargo-bundle-licenses --format yaml --output THIRDPARTY.yml
+    - cargo install --no-track --locked --root {{ PREFIX }} --path crates/molnova-app
+
+requirements:
+  build:
+    - {{ compiler('rust') }}
+    - {{ compiler('c') }}
+    - cargo-bundle-licenses
+    - pkg-config  # [unix]
+  host:
+    - xorg-libx11  # [linux]
+    - xorg-libxcursor  # [linux]
+    - xorg-libxi  # [linux]
+    - xorg-libxrandr  # [linux]
+    - libxcb  # [linux]
+
+test:
+  commands:
+    - molnova --help
+    - molnova --capabilities-json -
+
+about:
+  home: https://github.com/yangdw2024/MolNova
+  summary: Native Rust GPU-accelerated molecular, trajectory, and volumetric desktop visualizer
+  license: MIT
+  license_file:
+    - LICENSE
+    - THIRDPARTY.yml
+  dev_url: https://github.com/yangdw2024/MolNova
+  doc_url: https://yangdw2024.github.io/MolNova/
+
+extra:
+  recipe-maintainers:
+    - yangdw2024

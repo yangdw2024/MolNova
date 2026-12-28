@@ -203,57 +203,10 @@ pub fn run_tcl_file(app: &mut AppState, path: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Execute a multi-line VMD-Tcl script directly on `AppState`
+/// Execute a multi-line VMD-Tcl script directly on `AppState` (with bounded safe `for`/`foreach`/`if`/`expr`/`incr` control flow).
 pub fn execute_tcl_script(app: &mut AppState, script: &str) -> usize {
-    let mut executed = 0usize;
-    let mut brace_depth = 0i32;
-    let mut in_skipped_block = false;
-
-    for raw_line in script.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        // Skip Tcl `proc ... { ... }` bodies cleanly without crashing
-        if !in_skipped_block
-            && (trimmed.starts_with("proc ")
-                || trimmed.starts_with("if ")
-                || trimmed.starts_with("foreach ")
-                || trimmed.starts_with("for "))
-        {
-            let opens = trimmed.matches('{').count() as i32;
-            let closes = trimmed.matches('}').count() as i32;
-            brace_depth = opens - closes;
-            if brace_depth > 0 {
-                in_skipped_block = true;
-            }
-            app.tcl_console.logs.push((
-                false,
-                format!("[compat] 跳过控制流块: {}", &trimmed[..trimmed.len().min(48)]),
-            ));
-            continue;
-        }
-        if in_skipped_block {
-            brace_depth += trimmed.matches('{').count() as i32;
-            brace_depth -= trimmed.matches('}').count() as i32;
-            if brace_depth <= 0 {
-                in_skipped_block = false;
-                brace_depth = 0;
-            }
-            continue;
-        }
-
-        // Support semicolon-separated commands on the same line
-        for stmt in split_statements(trimmed) {
-            let s = stmt.trim();
-            if s.is_empty() || s.starts_with('#') {
-                continue;
-            }
-            if execute_single_statement(app, s) {
-                executed += 1;
-            }
-        }
-    }
+    let mut steps = 0usize;
+    let executed = execute_tcl_block(app, script, 0, &mut steps);
 
     // Keep log bounded
     if app.tcl_console.logs.len() > 200 {
@@ -263,38 +216,153 @@ pub fn execute_tcl_script(app: &mut AppState, script: &str) -> usize {
     executed
 }
 
-fn split_statements(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut brace_level = 0usize;
-    for ch in line.chars() {
-        match ch {
-            '"' if brace_level == 0 => {
-                in_quotes = !in_quotes;
-                cur.push(ch);
+fn execute_tcl_block(app: &mut AppState, script: &str, depth: usize, steps: &mut usize) -> usize {
+    use crate::vmd_tcl_flow::{
+        MAX_TCL_EXEC_STEPS, MAX_TCL_RECURSION_DEPTH, eval_tcl_bool, expand_vars_and_expr,
+        split_tcl_blocks, split_tcl_raw_words,
+    };
+
+    if depth > MAX_TCL_RECURSION_DEPTH {
+        app.tcl_console.logs.push((
+            true,
+            format!("Tcl 嵌套深度超出安全上限 ({MAX_TCL_RECURSION_DEPTH})，已中止"),
+        ));
+        return 0;
+    }
+
+    let mut executed = 0usize;
+    for stmt in split_tcl_blocks(script) {
+        if *steps >= MAX_TCL_EXEC_STEPS {
+            app.tcl_console.logs.push((
+                true,
+                format!("Tcl 执行步数超出安全上限 ({MAX_TCL_EXEC_STEPS})，已防死循环熔断"),
+            ));
+            break;
+        }
+        let raw_words = split_tcl_raw_words(&stmt);
+        if raw_words.is_empty() {
+            continue;
+        }
+        let head = raw_words[0].to_ascii_lowercase();
+        match head.as_str() {
+            "proc" => {
+                app.tcl_console.logs.push((
+                    false,
+                    format!("[compat] 跳过 proc 定义: {}", raw_words.get(1).map(String::as_str).unwrap_or("")),
+                ));
             }
-            '{' if !in_quotes => {
-                brace_level += 1;
-                cur.push(ch);
+            "if" => {
+                // `if {cond} {body} ?elseif {cond} {body}? ?else {body}?`
+                let mut idx = 1usize;
+                let mut branch_taken = false;
+                while idx + 1 < raw_words.len() && !branch_taken {
+                    let cond = &raw_words[idx];
+                    let mut body_idx = idx + 1;
+                    if raw_words
+                        .get(body_idx)
+                        .is_some_and(|w| w.eq_ignore_ascii_case("then"))
+                    {
+                        body_idx += 1;
+                    }
+                    let Some(body) = raw_words.get(body_idx) else {
+                        break;
+                    };
+                    match eval_tcl_bool(cond, &app.tcl_console.vars) {
+                        Ok(true) => {
+                            executed += execute_tcl_block(app, body, depth + 1, steps);
+                            branch_taken = true;
+                        }
+                        Ok(false) => {
+                            idx = body_idx + 1;
+                            if raw_words
+                                .get(idx)
+                                .is_some_and(|w| w.eq_ignore_ascii_case("elseif"))
+                            {
+                                idx += 1;
+                            } else if raw_words
+                                .get(idx)
+                                .is_some_and(|w| w.eq_ignore_ascii_case("else"))
+                            {
+                                if let Some(else_body) = raw_words.get(idx + 1) {
+                                    executed +=
+                                        execute_tcl_block(app, else_body, depth + 1, steps);
+                                }
+                                break;
+                            } else {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            app.tcl_console
+                                .logs
+                                .push((true, format!("if 条件求值失败 `{cond}`: {e}")));
+                            break;
+                        }
+                    }
+                }
             }
-            '}' if !in_quotes && brace_level > 0 => {
-                brace_level -= 1;
-                cur.push(ch);
+            "foreach" => {
+                // `foreach varName {item1 item2 ...} {body}`
+                if raw_words.len() >= 4 {
+                    let var_name = raw_words[1].clone();
+                    let list_expanded = expand_vars_and_expr(&raw_words[2], &app.tcl_console.vars);
+                    let body = raw_words[3].clone();
+                    for item in list_expanded.split_whitespace() {
+                        if *steps >= MAX_TCL_EXEC_STEPS {
+                            break;
+                        }
+                        *steps += 1;
+                        app.tcl_console
+                            .vars
+                            .insert(var_name.clone(), item.to_string());
+                        executed += execute_tcl_block(app, &body, depth + 1, steps);
+                    }
+                }
             }
-            ';' if !in_quotes && brace_level == 0 => {
-                out.push(std::mem::take(&mut cur));
+            "for" => {
+                // `for {init} {cond} {next} {body}`
+                if raw_words.len() >= 5 {
+                    let init = raw_words[1].clone();
+                    let cond = raw_words[2].clone();
+                    let next = raw_words[3].clone();
+                    let body = raw_words[4].clone();
+                    executed += execute_tcl_block(app, &init, depth + 1, steps);
+                    while *steps < MAX_TCL_EXEC_STEPS {
+                        match eval_tcl_bool(&cond, &app.tcl_console.vars) {
+                            Ok(true) => {
+                                *steps += 1;
+                                executed += execute_tcl_block(app, &body, depth + 1, steps);
+                                executed += execute_tcl_block(app, &next, depth + 1, steps);
+                            }
+                            Ok(false) => break,
+                            Err(e) => {
+                                app.tcl_console
+                                    .logs
+                                    .push((true, format!("for 条件求值失败 `{cond}`: {e}")));
+                                break;
+                            }
+                        }
+                    }
+                    if *steps >= MAX_TCL_EXEC_STEPS {
+                        app.tcl_console.logs.push((
+                            true,
+                            format!(
+                                "Tcl 执行步数超出安全上限 ({MAX_TCL_EXEC_STEPS})，已防死循环熔断"
+                            ),
+                        ));
+                    }
+                }
             }
-            '#' if !in_quotes && brace_level == 0 && cur.trim().is_empty() => {
-                break;
+            _ => {
+                *steps += 1;
+                let expanded = expand_vars_and_expr(&stmt, &app.tcl_console.vars);
+                if execute_single_statement(app, &expanded) {
+                    executed += 1;
+                }
             }
-            _ => cur.push(ch),
         }
     }
-    if !cur.trim().is_empty() {
-        out.push(cur);
-    }
-    out
+    executed
 }
 
 fn tokenize_tcl(stmt: &str, vars: &HashMap<String, String>) -> Vec<String> {
@@ -457,6 +525,53 @@ fn execute_single_statement(app: &mut AppState, stmt: &str) -> bool {
             } else {
                 false
             }
+        }
+        "incr" => {
+            if let Some(var) = tokens.get(1) {
+                let delta: f64 = tokens
+                    .get(2)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(1.0);
+                let cur: f64 = app
+                    .tcl_console
+                    .vars
+                    .get(var)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let next_s = crate::vmd_tcl_flow::format_tcl_number(cur + delta);
+                app.tcl_console.vars.insert(var.clone(), next_s);
+                true
+            } else {
+                false
+            }
+        }
+        "animate" => {
+            // `animate goto <idx|start|end>`
+            if tokens
+                .get(1)
+                .is_some_and(|s| s.eq_ignore_ascii_case("goto"))
+                && let Some(target) = tokens.get(2)
+            {
+                let total = app
+                    .trajectory
+                    .as_ref()
+                    .map(|t| t.frame_count())
+                    .unwrap_or(0);
+                if total > 0 {
+                    let frame_idx = match target.to_ascii_lowercase().as_str() {
+                        "start" | "first" => 0,
+                        "end" | "last" => total - 1,
+                        other => other.parse::<usize>().unwrap_or(0).min(total - 1),
+                    };
+                    app.timeline_panel.current_frame = frame_idx;
+                    app.apply_trajectory_frame();
+                    app.tcl_console
+                        .logs
+                        .push((false, format!("轨迹定位至第 {frame_idx} 帧 (animate goto)")));
+                    return true;
+                }
+            }
+            false
         }
         "puts" => {
             let msg = tokens[1..].join(" ");
@@ -1184,5 +1299,42 @@ mod tests {
         let mut app = AppState::new();
         execute_tcl_script(&mut app, "set deg 45\nrotate y by $deg\nopacity 1 0.40");
         assert!((app.layers[0].opacity - 0.40).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tcl_safe_control_flow_for_foreach_if_expr_and_runaway_guard() {
+        let mut app = AppState::new();
+        let script = r#"
+            set sum 0
+            for {set i 1} {$i <= 4} {incr i} {
+                set sum [expr {$sum + $i}]
+                rotate y by 5
+            }
+            set hits 0
+            foreach tag {DON ACC SOL} {
+                if {$tag == 0 || $sum == 10} {
+                    incr hits
+                }
+            }
+            if {$sum == 10} {
+                style aochalky
+            } else {
+                style flat
+            }
+        "#;
+        let n = execute_tcl_script(&mut app, script);
+        assert!(n >= 8);
+        assert_eq!(app.tcl_console.vars.get("sum").map(String::as_str), Some("10"));
+        assert_eq!(app.tcl_console.vars.get("hits").map(String::as_str), Some("3"));
+        assert_eq!(app.shading_style, ShadingStyle::AoChalky);
+
+        // Runaway infinite loop must trip MAX_TCL_EXEC_STEPS cleanly without hanging
+        execute_tcl_script(&mut app, "for {set k 0} {$k >= 0} {incr k} { set x $k }");
+        assert!(
+            app.tcl_console
+                .logs
+                .iter()
+                .any(|(is_err, msg)| *is_err && msg.contains("防死循环熔断"))
+        );
     }
 }

@@ -1,4 +1,4 @@
-# MolNova Scientific & Engineering Validation Summary (`v4.3.4`)
+# MolNova Scientific & Engineering Validation Summary (`v4.3.5`)
 
 > **Core Principle**: `unit tests pass ≠ scientific correctness`. This document transparently records verified reference comparisons, exact safety bounds, and known limitations.
 
@@ -21,8 +21,9 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 - **Large-Scale Streaming & LOD**: Scenes exceeding `250k` visible instance budget display the explicit `PROXY_VIEW` indicator; proxy LOD is **not** simultaneous full-precision rendering of 100M spheres.
 - **Multiwfn Integration**: Executes inside an isolated per-run temp directory (`molnova_mwfn_<pid>_<stamp>`) with `Multiwfnpath` and sibling `settings.ini` propagation, RAII `ActiveProcessGuard` cleanup, executable filename whitelist, and banner version warning when Multiwfn `2026+` / `2027+` is detected (to prevent silent Menu 5/20 contract drift against 3.8).
 
-## 3. Robustness, Rendering & Security Hardening (`v4.3.4`)
+## 3. Robustness, Rendering & Security Hardening (`v4.3.5`)
 
+- **Modular Refactoring, Built-In `molnova mcp`, `MolViewSpec` (`.mvsj`) & Safe VMD-Tcl (`v4.3.5`)**: All `molnova-app` source modules refactored below `1,500` lines (`max = 1,316` lines); fail-closed stdio JSON-RPC 2.0 MCP server (`molnova mcp`) verified with 6 scientific tools and path-traversal rejection; offline-enforced `MolViewSpec` (`.mvsj`) importer rejects remote HTTP/HTTPS URLs; bounded VMD-Tcl control flow (`for`/`foreach`/`if`/`expr`) enforces hard step (`10,000`) and depth (`16`) guards.
 - **Universal WGSL `@compute` Analytical BVH Path Tracer (`v4.3.4`)**: Pure WebGPU compute path tracer (`pathtrace.wgsl`, zero vendor RTX/OptiX dependency) validated against analytical Ray-Sphere/Ray-Cylinder oracles and GPU transparent-background crevice shadow/GI regression tests; wired into `molnova.scene.v1` (`lighting.renderer = "pathtrace"`), CLI (`--pathtrace --spp 64 --dpi 600`), and GUI Export Studio.
 - **Multi-Core `rayon` Parallel Volume & Bond Engines (`v4.3.4`)**: Parallel chunked/X-slab Marching Cubes (`molnova-render::volume`) with deterministic chunk order and VRAM budget enforcement, plus parallel 3D spatial-hash bond inference (`molnova-io::bond_infer`) verified for exact PBC parity against brute-force oracles.
 - **`ShadingStyle::AoChalky`, WBOIT & 2×2 Linear Premultiplied SSAA**: 7 real-time GPU shading modes (including VMD Tachyon `AoChalky`), Post-SSAO pass ordering, McGuire–Bavoil WBOIT translucency, embedded 600 DPI `ab_glyph` colorbars/scale bars, and `ecofig.style.v1` ACS/Nature publication SVG & three-line tables.

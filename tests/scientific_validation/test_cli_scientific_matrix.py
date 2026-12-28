@@ -188,6 +188,9 @@ class ScientificCliMatrixTest(unittest.TestCase):
         self.assertTrue(cap["offscreen_ssaa_2x"])
         self.assertTrue(cap["wgsl_compute_pathtracer"])
         self.assertTrue(cap["parallel_marching_cubes"])
+        self.assertTrue(cap["builtin_mcp_stdio"])
+        self.assertTrue(cap["molviewspec_mvsj_import"])
+        self.assertTrue(cap["vmd_tcl_safe_control_flow"])
         self.assertIn("ao_chalky", cap["shading_styles"])
         self.assertTrue(cap["embedded_publication_overlays"])
         self.assertTrue(cap["cartoon_layers"])
@@ -706,6 +709,113 @@ _atom_site_fract_z
             self.assertEqual(meta["renderer"], "pathtrace")
             self.assertEqual(meta["pathtrace_spp"], 24)
             self.assertEqual(meta["atom_count"], 3)
+
+    def test_builtin_mcp_stdio_and_molviewspec_mvsj_import(self) -> None:
+        # 1. End-to-end stdio JSON-RPC test of `molnova mcp`
+        fixture_rel = "tests/fixtures/minimal.pdb"
+        mcp_requests = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "inspect_structure", "arguments": {"path": fixture_rel}},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "inspect_structure",
+                            "arguments": {"path": "../../../etc/passwd"},
+                        },
+                    }
+                ),
+            ]
+        ) + "\n"
+        proc = subprocess.run(
+            [str(self.binary), "mcp"],
+            input=mcp_requests,
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "molnova-mcp")
+        self.assertEqual(len(lines[1]["result"]["tools"]), 6)
+        self.assertFalse(lines[2]["result"]["isError"])
+        self.assertEqual(lines[2]["result"]["structuredContent"]["atom_count"], 2)
+        self.assertTrue(lines[3]["result"]["isError"])
+
+        # 2. MolViewSpec (.mvsj) local import + offline remote URL guard
+        with tempfile.TemporaryDirectory(prefix="molnova_mvsj_") as td:
+            tdir = Path(td)
+            shutil.copy2(FIXTURES_DIR / "minimal.pdb", tdir / "minimal.pdb")
+            mvsj_ok = tdir / "demo.mvsj"
+            mvsj_ok.write_text(
+                json.dumps(
+                    {
+                        "kind": "single",
+                        "metadata": {"title": "Minimal MVSJ"},
+                        "root": {
+                            "kind": "root",
+                            "children": [
+                                {"kind": "canvas", "params": {"background_color": "white"}},
+                                {
+                                    "kind": "download",
+                                    "params": {"url": "minimal.pdb"},
+                                    "children": [
+                                        {
+                                            "kind": "component",
+                                            "params": {"selector": "all"},
+                                            "children": [
+                                                {"kind": "representation", "params": {"type": "ball_and_stick"}}
+                                            ],
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_ok = run_cli(self.binary, ["--scene", str(mvsj_ok), "--scene-json", "-"])
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            meta = json.loads(p_ok.stdout)
+            self.assertEqual(meta["atom_count"], 2)
+            self.assertEqual(meta["layer_count"], 1)
+
+            mvsj_remote = tdir / "remote.mvsj"
+            mvsj_remote.write_text(
+                json.dumps(
+                    {
+                        "kind": "single",
+                        "root": {
+                            "kind": "root",
+                            "children": [
+                                {
+                                    "kind": "download",
+                                    "params": {"url": "https://files.rcsb.org/download/1CRN.cif"},
+                                }
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_bad = run_cli(self.binary, ["--scene", str(mvsj_remote), "--scene-json", "-"])
+            self.assertNotEqual(p_bad.returncode, 0)
 
     def test_optional_live_gromacs_builtin_boxes(self) -> None:
         gmx = shutil.which("gmx")

@@ -7,7 +7,7 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.4 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.3.5 Desktop GUI](docs/assets/gui_main_window.png)
 
 | OSC Morphology / Percolation Analysis Tab (`1600×960`) | 118-Element Periodic Table & Color Studio (`1600×960`) |
 | :---: | :---: |
@@ -25,7 +25,7 @@ It serves as the high-performance native rendering and large-trajectory visualiz
   - **7 Real-Time GPU Shading Styles + Universal WGSL `@compute` BVH Offline Path Tracer**: ChimeraX/PyMOL Soft Clay, VMD Tachyon `AoChalky`, Studio PBR, Publication Goodsell/Toon with analytical ink outlines, Glossy Metallic, Rim Glow, and Flat Technical; Post-SSAO pass ordering, 2×2 linear premultiplied SSAA, and McGuire–Bavoil **Weighted Blended OIT (WBOIT)** for overlapping multi-lobe orbitals and nested ESP/IGMH shells; plus an offline pure-WGSL `@compute` analytical BVH path tracer (`--pathtrace --spp 64`) delivering soft cast shadows, 2-bounce diffuse GI, thin-lens DoF, and zero-fringe transparent 600 DPI PNG/TIFF exports with embedded `ab_glyph` colorbars & scale bars.
   - **Native Crystallography & Biomolecular Format Support**: PDB, GRO, native `.cif` (space-group symmetry expansion) / `PDBx/mmCIF`, XYZ/ExtXYZ, MOL/SDF, MOL2, PQR, VASP POSCAR, Gaussian Cube, plus streaming `.xtc` and DynaMol `.dmtj` v1/v2 trajectories.
   - **Full 118-Element Interactive Periodic Table & 5 Global UI Themes / Font Schemes**: customize per-element RGB colors, vdW radii, colormaps, canvas/box colors, and crisp pixel-aligned typography in Light or Dark mode.
-  - **Interactive VMD-Tcl Command Console & White-Box Workflow Recipes**: run `.tcl` / `.vmd` scripts or configure step-by-step OSC / VESTA / Host-Guest visual recipes with live parameter sliders and Tcl export.
+  - **Interactive VMD-Tcl Console (`for`/`foreach`/`if`/`expr`), `MolViewSpec` (`.mvsj`) Import & Built-in `molnova mcp` Server**: run bounded-safe VMD `.tcl` scripts, import offline PDBe/Mol* `.mvsj` declarative scenes, or connect AI agents directly to `molnova mcp` (6 fail-closed stdio JSON-RPC tools: structure inspection, OSC morphology, trajectory RMSD/Rg, dual-Cube ESP, 600 DPI rendering, and `ecofig` LaTeX/Word tables).
   - **Unified 16-Format Export Center**: PNG / lossless 300–600 DPI TIFF / vector SVG, PDB / GRO / XYZ / ExtXYZ / MOL V2000 / Gaussian `.gjf` / ORCA `.inp`, Wavefront OBJ / STL 3D meshes, Excel CSV / JSON / LaTeX / Markdown tables, and reproducible `.tcl` scene scripts.
 - **6-Tab Scientific Analysis Studio (`molnova-science`)**:
   - **OSC Morphology & Stacking**: Conjugated-core PCA plane normals, Face-on/Edge-on histograms & Herman $S$, O(N) D–A/D–D/A–A dimer scanner with $d_{\pi}$ & lateral slip, 3D voxel domain size & Z-percolation, and batch Gaussian 16 3-SP coupling bundle export.
@@ -53,7 +53,7 @@ Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 
 
 ```bash
 # Prebuilt binaries (Windows x64 / Linux x86_64 GLIBC<=2.28 / macOS arm64 & x86_64)
-# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.4
+# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.5
 
 # Rust / crates.io
 cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)
@@ -85,7 +85,11 @@ molnova --scene wavecraft_esp_scene.json
 molnova render --scene outputs/molnova_scene.json --render-out fig_morphology.png --dpi 600
 molnova render --scene wavecraft_esp_scene.json --pathtrace --spp 64 --style ao_chalky --dpi 600 --render-out esp_pt.png
 
-# 4. Direct dual-Cube ESP / IGMH CLI & DynaMol .dmtj v1/v2 trajectory frame render
+# 4. Built-in fail-closed stdio MCP server (for Claude Desktop / Antigravity / Codex)
+molnova mcp
+
+# 5. Direct dual-Cube ESP / IGMH CLI, MolViewSpec (.mvsj) & DynaMol .dmtj v1/v2 trajectory render
+molnova render --scene crambin_view.mvsj --render-out crambin.png --dpi 600
 molnova --open blend.gro --traj evap.dmtj --frame 42 --cube density.cub --color-cube totesp.cub \
         --iso 0.001 --cmap bwr --cbar-range -0.03,0.03 --transparent --dpi 600 --render-out esp.png
 ```

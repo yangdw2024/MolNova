@@ -2,6 +2,19 @@
 
 All notable changes to **MolNova** are documented in this file.
 
+## [v4.3.5]
+
+- **Modular Refactoring of `molnova-app` (Every Source File `< 1,500` Lines)**:
+  - Split all 8 oversized modules (`lib.rs`, `app.rs`, `state.rs`, `analysis.rs`, `analysis_studio.rs`, `export_studio.rs`, `explorer.rs`, `qc_studio.rs`) into cohesive sub-modules (`window_dialogs.rs`, `window_export.rs`, `window_tests.rs`, `ui_top_bar.rs`, `ui_sidebar.rs`, `state_presets.rs`, `analysis_compute.rs`, `analysis_studio_tabs.rs`, `export_formats.rs`, `explorer_physics.rs`, `qc_multiwfn.rs`) with 100% public API re-export compatibility. Largest file in `molnova-app` dropped from `3,174` lines to `1,316` lines.
+- **Built-In Fail-Closed Stdio MCP Server (`molnova mcp`)**:
+  - Added zero-dependency JSON-RPC 2.0 stdio MCP server (`crates/molnova-app/src/mcp.rs`) exposing 6 scientific & publication tools (`inspect_structure`, `analyze_osc_morphology`, `analyze_trajectory`, `analyze_cube_esp`, `render_scene_v1`, `export_table`) with strict workspace path-traversal guards.
+- **Enhanced VMD-Tcl Safe Control Flow & `MolViewSpec` (`.mvsj`) Read-Only Import**:
+  - Added pure-Rust bounded safe Tcl control flow (`vmd_tcl_flow.rs`: `for`, `foreach`, `if`/`elseif`/`else`, `[expr ...]`, `incr`, `animate goto`) with hard step (`10,000`) and nesting (`16`) runaway guards.
+  - Added read-only PDBe/Mol* `MolViewSpec` (`.mvsj`) subset importer (`molviewspec.rs`) wired into `--scene <file.mvsj>` and `molnova mcp`, enforcing strict offline local-path security (rejecting hidden remote HTTP/HTTPS downloads).
+- **JOSS Manuscript & Ecosystem Packaging Recipes**:
+  - Added `paper/paper.md`, `paper/paper.bib`, and `paper/fig1_pathtrace_esp.png` grounded in verified benchmarks across 4 canonical systems (`PM6:NFA-C` 321k OPV blend, `TT4F` 188-atom dual-Cube ESP, `1CRN` Crambin mmCIF, `MgAl2O4` Spinel CIF).
+  - Added `packaging/homebrew/molnova.rb` and `packaging/conda-forge/meta.yaml` recipes.
+
 ## [v4.3.4]
 
 - **Universal WGSL `@compute` Analytical BVH Offline Path Tracer (`molnova-render::pathtracer`)**:

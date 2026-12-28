@@ -68,9 +68,12 @@ fn print_help() {
     println!(
         "molnova - MolNova v{} Native GPU Molecular Visualizer & Ecosystem CLI\n\n\
          USAGE:\n\
-           molnova [render] [OPTIONS]\n\n\
+           molnova [render|mcp] [OPTIONS]\n\n\
+         SUBCOMMANDS:\n\
+           render                       Headless 300/600 DPI publication render mode\n\
+           mcp [--allow-external-paths] Start fail-closed stdio JSON-RPC 2.0 MCP server (6 scientific tools)\n\n\
          OPTIONS:\n\
-           --scene <SCENE.json|->       Load molnova.scene.v1 manifest (opens GUI or renders headless)\n\
+           --scene <SCENE.json|.mvsj|-> Load molnova.scene.v1 or MolViewSpec (.mvsj) manifest\n\
            --render-out <PNG|TIFF>      Render publication-grade offscreen image (.png / .tif / .tiff)\n\
            --open <PATH>                Open molecular file (.pdb/.gro/.xyz/.mol/.cub)\n\
            --traj <PATH>                Load MD trajectory (.xtc/.dmtj/.gro) alongside --open\n\
@@ -141,6 +144,15 @@ fn dispatch() -> Result<()> {
     if args == ["--version"] || args == ["-V"] {
         println!("molnova {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    // 兼容内置 MCP Stdio 服务器子命令：`molnova mcp [--allow-external-paths]`
+    if args.first().is_some_and(|a| a == "mcp") {
+        let allow_ext = args.iter().any(|a| a == "--allow-external-paths");
+        let cfg = molnova_app::mcp::McpServerConfig {
+            root_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            allow_external_paths: allow_ext,
+        };
+        return molnova_app::mcp::run_mcp_stdio_server(&cfg);
     }
     // 兼容蓝图子命令风格：`molnova render --scene scene.json --out fig.png --dpi 600`
     let subcmd_render = if args.first().is_some_and(|a| a == "render") {
@@ -457,8 +469,15 @@ fn dispatch() -> Result<()> {
     let (mut spec, base_dir, allow_external) = if let Some(ref s_src) = scene_src {
         let raw = read_text_or_stdin(s_src)
             .with_context(|| format!("failed to read --scene manifest: {s_src}"))?;
-        let parsed: MolNovaSceneV1 = serde_json::from_str(&raw)
-            .with_context(|| format!("invalid molnova.scene.v1 JSON in '{s_src}'"))?;
+        let parsed: MolNovaSceneV1 = if s_src.to_ascii_lowercase().ends_with(".mvsj")
+            || molnova_app::molviewspec::is_molviewspec_json(&raw)
+        {
+            molnova_app::molviewspec::parse_molviewspec_to_scene_v1(&raw)
+                .with_context(|| format!("invalid MolViewSpec (.mvsj) JSON in '{s_src}'"))?
+        } else {
+            serde_json::from_str(&raw)
+                .with_context(|| format!("invalid molnova.scene.v1 JSON in '{s_src}'"))?
+        };
         let bdir = if s_src == "-" {
             cwd.clone()
         } else {

@@ -1066,6 +1066,9 @@ pub fn capabilities_manifest_json() -> Value {
         "offscreen_ssaa_2x": true,
         "wgsl_compute_pathtracer": true,
         "parallel_marching_cubes": true,
+        "builtin_mcp_stdio": true,
+        "molviewspec_mvsj_import": true,
+        "vmd_tcl_safe_control_flow": true,
         "shading_styles": [
             "studio_pbr",
             "soft_clay",
