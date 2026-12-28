@@ -30,14 +30,15 @@ jobs:
           cargo clippy -p molnova-core -p molnova-io -p molnova-science -p molnova-compat -p molnova-render -p molnova-app -p molnova --lib -- -D warnings
           cargo clippy -p molnova-app --bin molnova -- -D warnings
           cargo clippy -p molnova-bench --lib --bins -- -D warnings
-      - name: Test pure-CPU core/io/compat/umbrella crates
-        run: cargo test -p molnova-core -p molnova-io -p molnova-compat -p molnova --lib
-      - name: Test science & render shaders/offscreen on Lavapipe (serialized Vulkan)
+      - name: Test pure-CPU core/io/umbrella crates
+        run: cargo test -p molnova-core -p molnova-io -p molnova --lib
+      - name: Test compat, science & render shaders/offscreen on Lavapipe (serialized Vulkan)
         env:
           WGPU_BACKEND: vulkan
           LIBGL_ALWAYS_SOFTWARE: "1"
           LP_NUM_THREADS: "2"
         run: |
+          cargo test -p molnova-compat --lib -- --test-threads=1
           cargo test -p molnova-science --lib -- --test-threads=1
           cargo test -p molnova-render --lib -- --test-threads=1
       - name: Build CLI binary & run scientific validation matrix (Lavapipe)
@@ -64,7 +65,8 @@ jobs:
           cargo clippy -p molnova-app --bin molnova -- -D warnings
       - name: Test core, compat, render (Apple Metal) & app crates
         run: |
-          cargo test -p molnova-core -p molnova-io -p molnova-compat --lib
+          cargo test -p molnova-core -p molnova-io --lib
+          cargo test -p molnova-compat --lib -- --test-threads=1
           cargo test -p molnova-render --lib -- --test-threads=1
           cargo test -p molnova-app --lib -- --test-threads=1
       - name: Build CLI binary & run scientific validation matrix (Metal)
@@ -92,7 +94,7 @@ jobs:
         run: |
           cargo test -p molnova-core --lib
           cargo test -p molnova-io --lib
-          cargo test -p molnova-compat --lib
+          cargo test -p molnova-compat --lib -- --test-threads=1
           cargo test -p molnova-science --lib
           cargo test -p molnova-render --lib -- --test-threads=1
           cargo test -p molnova-app --lib -- --test-threads=1
