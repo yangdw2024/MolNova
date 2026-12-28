@@ -987,6 +987,26 @@ impl AppState {
                                         dark,
                                         Some(if zh { "出图预设 & 我的风格" } else { "Presets & Custom Styles" }),
                                         |ui| {
+                                            if ui
+                                                .add_sized(
+                                                    [ui.available_width(), 28.0],
+                                                    egui::Button::new(if zh {
+                                                        "★ 顶刊 Glossy CPK + IGMH (Tachyon AO)"
+                                                    } else {
+                                                        "★ Journal Glossy CPK + IGMH"
+                                                    }),
+                                                )
+                                                .on_hover_text(if zh {
+                                                    "CPK 0.85 / 键半径 0.30 / 哑光柔焦 AOChalky / 正交投影 / SSAO 开启"
+                                                } else {
+                                                    "CPK 0.85 / Bond 0.30 / AOChalky / Orthographic / SSAO On"
+                                                })
+                                                .clicked()
+                                            {
+                                                self.use_custom_bg = false;
+                                                self.apply_preset_journal_glossy_cpk_igmh();
+                                            }
+                                            ui.add_space(4.0);
                                             ui.columns(2, |cols| {
                                                 if cols[0]
                                                     .add_sized(

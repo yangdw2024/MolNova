@@ -10,6 +10,7 @@
 
 pub mod advanced_analysis;
 pub mod dmtj;
+pub mod ecofig;
 pub mod gro_trajectory;
 pub mod imd;
 pub mod osc;
@@ -21,6 +22,12 @@ pub mod xtc;
 pub mod xvg;
 
 pub use dmtj::{DMTJ_FORMAT_V1, DMTJ_FORMAT_V2_QUANT16, DMTJ_MAGIC, DmtjFrameIndexEntry, DmtjReader};
+pub use ecofig::{
+    CLASSIC_BR_PALETTE, ECOFIG_SCHEMA_V1, EcoFigPalette, EcoFigPreset, EcoFigStyleV1,
+    EcoLineSeries, OKABE_ITO_PALETTE, export_booktabs_latex_table, export_ecofig_histogram_svg,
+    export_ecofig_line_svg, export_ecofig_rdg_scatter_svg, export_origin_csv,
+    export_word_threeline_html,
+};
 pub use gro_trajectory::{GroFrameIndexEntry, GroFrameReader, GroTrajectory};
 pub use osc::{
     AromaticRing, EndgroupAtomTemplate, EndgroupGridReport, EndgroupPairResult, EndgroupParams,

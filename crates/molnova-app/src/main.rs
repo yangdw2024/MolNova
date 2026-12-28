@@ -16,6 +16,8 @@ use molnova_app::scene_contract::{
 };
 use molnova_render::bonds::GpuBondBuffer;
 use molnova_render::colors::srgb_to_linear_rgb;
+use molnova_render::pathtracer::{PathTraceConfig, PathTraceScene, PathTracerPipeline};
+use molnova_render::renderer::ShadingStyle;
 use molnova_render::screenshot::encode_rgba8_png_with_dpi;
 use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh};
 use molnova_render::{RenderContext, SceneRenderer};
@@ -54,6 +56,12 @@ struct IpcRequest {
     rotate_x_deg: Option<f32>,
     rotate_y_deg: Option<f32>,
     rotate_z_deg: Option<f32>,
+    renderer: Option<String>,
+    pathtrace: Option<bool>,
+    spp: Option<u32>,
+    bounces: Option<u32>,
+    dof: Option<f32>,
+    style: Option<String>,
 }
 
 fn print_help() {
@@ -83,6 +91,12 @@ fn print_help() {
            --dpi <U32>                  Physical print DPI for PNG pHYs / TIFF tags (default: 300)\n\
            --transparent                Render with transparent background (Alpha=0 + SSAO preserved)\n\
            --ortho                      Use orthographic projection\n\
+           --pathtrace                  Use pure WGSL @compute BVH offline path tracer (soft shadows + GI)\n\
+           --renderer <raster|pathtrace> Select offscreen rendering engine (default: raster)\n\
+           --spp <U32>                  Path tracer samples per pixel (1..=256, default: 64)\n\
+           --bounces <U32>              Path tracer diffuse GI bounces (1..=4, default: 2)\n\
+           --dof <F32>                  Path tracer thin-lens DoF aperture radius in Angstroms (default: 0.0)\n\
+           --style <STYLE>              Shading style (studio_pbr|ao_chalky|soft_clay|glossy|toon|flat)\n\
            --allow-external-paths       Permit absolute paths outside scene.json directory\n\
            -h, --help                   Display this help message\n",
         env!("CARGO_PKG_VERSION")
@@ -160,6 +174,11 @@ fn dispatch() -> Result<()> {
     let mut allow_external_cli = false;
     let mut used_ipc_json = false;
     let mut rot_xyz = [0.0f32; 3];
+    let mut renderer_opt: Option<String> = None;
+    let mut spp_opt: Option<u32> = None;
+    let mut bounces_opt: Option<u32> = None;
+    let mut dof_opt: Option<f32> = None;
+    let mut style_opt: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -267,6 +286,41 @@ fn dispatch() -> Result<()> {
             "--ortho" => {
                 ortho_opt = Some(true);
             }
+            "--pathtrace" => {
+                renderer_opt = Some("pathtrace".to_string());
+            }
+            "--renderer" => {
+                i += 1;
+                renderer_opt = Some(
+                    args.get(i)
+                        .context("--renderer requires 'raster' or 'pathtrace'")?
+                        .clone(),
+                );
+            }
+            "--spp" => {
+                i += 1;
+                spp_opt = Some(args.get(i).context("--spp requires a u32")?.parse()?);
+            }
+            "--bounces" => {
+                i += 1;
+                bounces_opt = Some(args.get(i).context("--bounces requires a u32")?.parse()?);
+            }
+            "--dof" => {
+                i += 1;
+                let v: f32 = args.get(i).context("--dof requires a float")?.parse()?;
+                if !v.is_finite() || v < 0.0 {
+                    bail!("--dof must be a finite non-negative number, got {v}");
+                }
+                dof_opt = Some(v);
+            }
+            "--style" => {
+                i += 1;
+                style_opt = Some(
+                    args.get(i)
+                        .context("--style requires a shading style name")?
+                        .clone(),
+                );
+            }
             "--allow-external-paths" => {
                 allow_external_cli = true;
             }
@@ -361,6 +415,23 @@ fn dispatch() -> Result<()> {
         rot_xyz[0] = req.rotate_x_deg.unwrap_or(0.0);
         rot_xyz[1] = req.rotate_y_deg.unwrap_or(0.0);
         rot_xyz[2] = req.rotate_z_deg.unwrap_or(0.0);
+        if renderer_opt.is_none() {
+            renderer_opt = req
+                .renderer
+                .or_else(|| req.pathtrace.filter(|&b| b).map(|_| "pathtrace".to_string()));
+        }
+        if spp_opt.is_none() {
+            spp_opt = req.spp;
+        }
+        if bounces_opt.is_none() {
+            bounces_opt = req.bounces;
+        }
+        if dof_opt.is_none() {
+            dof_opt = req.dof;
+        }
+        if style_opt.is_none() {
+            style_opt = req.style;
+        }
     }
 
     // 单独握手探测：毫秒级返回，无需 GPU 初始化
@@ -475,6 +546,21 @@ fn dispatch() -> Result<()> {
     if ortho_opt == Some(true) {
         spec.projection = "orthographic".to_string();
     }
+    if let Some(ref r) = renderer_opt {
+        spec.lighting.renderer = r.clone();
+    }
+    if let Some(s) = spp_opt {
+        spec.lighting.spp = Some(s.clamp(1, 256));
+    }
+    if let Some(b) = bounces_opt {
+        spec.lighting.bounces = Some(b.clamp(1, 4));
+    }
+    if let Some(d) = dof_opt {
+        spec.lighting.dof_aperture = d.clamp(0.0, 5.0);
+    }
+    if let Some(ref st) = style_opt {
+        spec.lighting.style = st.clone();
+    }
     if rot_xyz.iter().any(|v| v.abs() > 1e-5) {
         spec.camera.rotate_xyz_deg[0] += rot_xyz[0];
         spec.camera.rotate_xyz_deg[1] += rot_xyz[1];
@@ -530,10 +616,7 @@ fn dispatch() -> Result<()> {
     )
 }
 
-fn build_gpu_volume_from_entries(
-    device: &wgpu::Device,
-    entries: &[LoadedVolumeEntry],
-) -> Option<GpuVolumeMesh> {
+fn build_cpu_volume_from_entries(entries: &[LoadedVolumeEntry]) -> Option<CpuVolumeMesh> {
     if entries.is_empty() {
         return None;
     }
@@ -574,8 +657,7 @@ fn build_gpu_volume_from_entries(
             cpu_meshes.push(cm);
         }
     }
-    let merged = CpuVolumeMesh::merge(&cpu_meshes)?;
-    GpuVolumeMesh::from_cpu_mesh(device, &merged)
+    CpuVolumeMesh::merge(&cpu_meshes)
 }
 
 fn execute_headless_bundle(
@@ -630,7 +712,10 @@ fn execute_headless_bundle(
         None
     };
 
-    let gpu_volume = build_gpu_volume_from_entries(&ctx.device, &bundle.loaded_volumes);
+    let cpu_volume = build_cpu_volume_from_entries(&bundle.loaded_volumes);
+    let gpu_volume = cpu_volume
+        .as_ref()
+        .and_then(|cm| GpuVolumeMesh::from_cpu_mesh(&ctx.device, cm));
 
     let bounds = if gpu_scene.atom_count > 0 {
         gpu_scene.bounds
@@ -739,24 +824,81 @@ fn execute_headless_bundle(
             .to_ascii_lowercase();
         let is_tiff = matches!(ext.as_str(), "tif" | "tiff");
 
-        let mut rgba = renderer
-            .render_scene_offscreen_rgba8_with_dpi(
-                &ctx,
-                &gpu_scene,
-                gpu_bonds.as_ref(),
-                unit_cell_box.as_ref(),
-                gpu_volume.as_ref(),
-                (width, height),
-                transparent_bg,
-                Some(dpi),
-                None,
-            )
-            .with_context(|| {
-                format!(
-                    "failed to render publication offscreen image to {}",
-                    out_path.display()
+        let mut rgba = if bundle.spec.lighting.use_pathtracer() {
+            let (pt_atoms, pt_bonds, _) = if !bundle.molecule.atoms.is_empty() {
+                molnova_app::layers::compile_layers_cpu(
+                    &bundle.molecule,
+                    &bundle.resolved_layers,
+                    &overrides,
+                    None,
+                    &empty_set,
+                    &empty_set,
+                    false,
                 )
-            })?;
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
+            let glossy_atoms = matches!(
+                bundle.shading_style,
+                ShadingStyle::GlossyMetallic | ShadingStyle::StudioPbr
+            );
+            let bg_linear = match bundle.background {
+                ResolvedBackground::Transparent => [1.0, 1.0, 1.0],
+                ResolvedBackground::SolidRgb([r, g, b]) => {
+                    let lin = srgb_to_linear_rgb(r, g, b);
+                    [lin[0], lin[1], lin[2]]
+                }
+            };
+            let pt_cfg = PathTraceConfig {
+                spp: bundle.spec.lighting.effective_spp(),
+                bounces: bundle.spec.lighting.effective_bounces(),
+                dof_aperture: bundle.spec.lighting.dof_aperture.max(0.0),
+                key_light_azimuth_deg: renderer.config.key_light_azimuth_deg,
+                key_light_elevation_deg: renderer.config.key_light_elevation_deg,
+                ambient_intensity: (bundle.ambient_ao * 1.65).clamp(0.25, 1.15),
+                direct_intensity: (bundle.specular_strength * 1.15).clamp(0.30, 1.40),
+                specular_strength: if glossy_atoms { 0.80 } else { 0.42 },
+                glossy_atoms,
+                transparent_bg,
+                background_linear_rgb: bg_linear,
+                ..PathTraceConfig::default()
+            };
+            let pt_scene = PathTraceScene::from_geometry(
+                &pt_atoms,
+                1.0,
+                &pt_bonds,
+                cpu_volume.as_ref(),
+                glossy_atoms,
+            );
+            let pipeline = PathTracerPipeline::new(&ctx.device);
+            pipeline
+                .render_rgba8(&ctx, &pt_scene, &renderer.camera, width, height, &pt_cfg)
+                .with_context(|| {
+                    format!(
+                        "failed to path-trace publication offscreen image to {}",
+                        out_path.display()
+                    )
+                })?
+        } else {
+            renderer
+                .render_scene_offscreen_rgba8_with_dpi(
+                    &ctx,
+                    &gpu_scene,
+                    gpu_bonds.as_ref(),
+                    unit_cell_box.as_ref(),
+                    gpu_volume.as_ref(),
+                    (width, height),
+                    transparent_bg,
+                    Some(dpi),
+                    None,
+                )
+                .with_context(|| {
+                    format!(
+                        "failed to render publication offscreen image to {}",
+                        out_path.display()
+                    )
+                })?
+        };
 
         let dark_canvas = matches!(
             bundle.background,
@@ -837,6 +979,12 @@ fn execute_headless_bundle(
             "layer_count": bundle.resolved_layers.len(),
             "resolution": bundle.spec.resolution,
             "dpi": bundle.spec.dpi,
+            "renderer": if bundle.spec.lighting.use_pathtracer() { "pathtrace" } else { "raster" },
+            "pathtrace_spp": if bundle.spec.lighting.use_pathtracer() {
+                json!(bundle.spec.lighting.effective_spp())
+            } else {
+                Value::Null
+            },
         });
         write_json_target(target, &scene_payload)?;
     }

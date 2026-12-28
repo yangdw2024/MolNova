@@ -12,7 +12,7 @@
 use crate::analysis::{AnalysisAction, AnalysisWorkbench, MdAtomScope};
 use crate::plotting::{
     HeatmapColorScale, PlotSeries, draw_2d_heatmap_plot, draw_histogram_plot,
-    draw_interactive_line_plot, draw_rdg_scatter_plot, export_histogram_svg, export_line_plot_svg,
+    draw_interactive_line_plot, draw_rdg_scatter_plot,
 };
 use crate::qc_studio::{QcStudioAction, QcVolumeStudio};
 use crate::theme::studio_card;
@@ -1535,18 +1535,22 @@ impl AnalysisStudioState {
                 "Publication Export Hub (Vector SVG / Origin CSV / Gaussian 16)"
             }),
             |ui| {
+                let eco_style = molnova_science::EcoFigStyleV1::for_preset(
+                    molnova_science::EcoFigPreset::AcsBold,
+                );
                 if let Some(ref rep) = self.osc_report {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(if zh { "导出取向分布直方图 (.svg)..." } else { "Export Tilt SVG..." }).clicked() {
-                            act.export_svg_content = Some(export_histogram_svg(
+                            act.export_svg_content = Some(molnova_science::export_ecofig_histogram_svg(
                                 "OSC Conjugated Core Orientation",
-                                "Tilt Angle (deg)",
+                                "Tilt Angle (°)",
                                 "Population (%)",
                                 &rep.angle_bin_centers_deg,
                                 &[
-                                    ("Donor", "#0284c7", &rep.donor_angle_hist),
-                                    ("Acceptor", "#ea580c", &rep.acceptor_angle_hist),
+                                    ("Donor", &rep.donor_angle_hist),
+                                    ("Acceptor", &rep.acceptor_angle_hist),
                                 ],
+                                &eco_style,
                             ));
                         }
                         if ui.button(if zh { "导出 OSC 统计报告 (.csv)..." } else { "Export OSC CSV..." }).clicked() {
@@ -1573,14 +1577,25 @@ impl AnalysisStudioState {
                 if let Some(ref rep) = self.rdf_cn_report {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(if zh { "导出 RDF g(r) 矢量图 (.svg)..." } else { "Export RDF SVG..." }).clicked() {
-                            act.export_svg_content = Some(export_line_plot_svg(
+                            act.export_svg_content = Some(molnova_science::export_ecofig_line_svg(
                                 &format!("RDF g(r): {}", rep.label),
-                                "r (Angstrom)",
+                                "r (Å)",
                                 "g(r) / N(r)",
                                 &[
-                                    ("g(r)", "#0284c7", &rep.r_angstrom, &rep.g_r),
-                                    ("N(r)", "#ea580c", &rep.r_angstrom, &rep.cn_r),
+                                    molnova_science::EcoLineSeries {
+                                        label: "g(r)",
+                                        color_override: None,
+                                        xs: &rep.r_angstrom,
+                                        ys: &rep.g_r,
+                                    },
+                                    molnova_science::EcoLineSeries {
+                                        label: "N(r)",
+                                        color_override: None,
+                                        xs: &rep.r_angstrom,
+                                        ys: &rep.cn_r,
+                                    },
                                 ],
+                                &eco_style,
                             ));
                         }
                         if ui.button(if zh { "导出 RDF+N(r) 表格 (.csv)..." } else { "Export RDF CSV..." }).clicked() {
@@ -1598,11 +1613,17 @@ impl AnalysisStudioState {
                 if let Some(ref msd) = self.msd_report {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(if zh { "导出 MSD(t) 矢量图 (.svg)..." } else { "Export MSD SVG..." }).clicked() {
-                            act.export_svg_content = Some(export_line_plot_svg(
-                                &format!("MSD(t) | D = {:.3e} cm2/s", msd.diffusion_cm2_per_s),
+                            act.export_svg_content = Some(molnova_science::export_ecofig_line_svg(
+                                &format!("MSD(t) | D = {:.3e} cm²/s", msd.diffusion_cm2_per_s),
                                 "Time (ps)",
-                                "MSD (A^2)",
-                                &[("MSD", "#7c3aed", &msd.times_ps, &msd.msd_ang2)],
+                                "MSD (Å²)",
+                                &[molnova_science::EcoLineSeries {
+                                    label: "MSD",
+                                    color_override: None,
+                                    xs: &msd.times_ps,
+                                    ys: &msd.msd_ang2,
+                                }],
+                                &eco_style,
                             ));
                         }
                         if ui.button(if zh { "导出 MSD 数据 (.csv)..." } else { "Export MSD CSV..." }).clicked() {
@@ -1619,14 +1640,25 @@ impl AnalysisStudioState {
                 {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(if zh { "导出轴向密度剖面 (.svg)..." } else { "Export Density SVG..." }).clicked() {
-                            act.export_svg_content = Some(export_line_plot_svg(
+                            act.export_svg_content = Some(molnova_science::export_ecofig_line_svg(
                                 "Axial Mass Density Profile",
-                                "Coordinate (Angstrom)",
-                                "Density (g/cm^3)",
+                                "z (Å)",
+                                "ρ(z) (g/cm³)",
                                 &[
-                                    (&dp.groups[0].name, "#0284c7", &dp.coords_ang, &dp.groups[0].mass_density_g_cm3),
-                                    (&dp.groups[1].name, "#ea580c", &dp.coords_ang, &dp.groups[1].mass_density_g_cm3),
+                                    molnova_science::EcoLineSeries {
+                                        label: &dp.groups[0].name,
+                                        color_override: None,
+                                        xs: &dp.coords_ang,
+                                        ys: &dp.groups[0].mass_density_g_cm3,
+                                    },
+                                    molnova_science::EcoLineSeries {
+                                        label: &dp.groups[1].name,
+                                        color_override: None,
+                                        xs: &dp.coords_ang,
+                                        ys: &dp.groups[1].mass_density_g_cm3,
+                                    },
                                 ],
+                                &eco_style,
                             ));
                         }
                     });

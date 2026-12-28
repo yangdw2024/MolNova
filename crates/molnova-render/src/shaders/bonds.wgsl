@@ -218,10 +218,19 @@ fn fs_cylinder(in: CylinderVertexOutput) -> FragmentOutput {
     } else if (shading_mode < 4.5) {
         let subtle = mix(0.88, 1.04, clamp(ndotk * 0.5 + 0.5, 0.0, 1.0));
         lit_rgb = base_color.rgb * subtle;
-    } else {
+    } else if (shading_mode < 5.5) {
         let glow = pow(1.0 - ndotv, 2.0);
         lit_rgb = base_color.rgb * (0.14 + diff_key * 0.20)
             + mix(base_color.rgb, vec3<f32>(0.85, 0.96, 1.0), 0.45) * (glow * 1.35);
+    } else {
+        // 6: Tachyon AO Chalky（与 sphere.wgsl 严格统一的哑光柔焦顶刊键圆柱）
+        let wrap = clamp((ndotk + 0.32) / 1.32, 0.0, 1.0);
+        let chalk_diff = mix(wrap, pow(max(ndotk, 0.0), 0.92), 0.42);
+        let soft_crevice = mix(0.68, 1.0, pow(ndotv, 0.38));
+        let velvet = pow(1.0 - ndotv, 2.8) * 0.04;
+        let lighting = (ambient_ao * 0.62 * hemi_env + vec3<f32>(chalk_diff * 0.52 + diff_fill * 0.14)) * soft_crevice;
+        let satin = pow(ndoth, 24.0) * (spec_strength * 0.07);
+        lit_rgb = base_color.rgb * lighting + base_color.rgb * velvet + vec3<f32>(1.0) * satin;
     }
 
     if (outline_strength > 0.01) {

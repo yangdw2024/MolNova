@@ -50,6 +50,10 @@ fn default_lighting_style() -> String {
     "ao-glossy-tachyon".to_string()
 }
 
+fn default_renderer() -> String {
+    "raster".to_string()
+}
+
 fn default_ao_samples() -> u32 {
     16
 }
@@ -147,6 +151,35 @@ pub struct SceneLighting {
     pub key_light_azimuth_deg: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_light_elevation_deg: Option<f32>,
+    /// 渲染引擎：`"raster"`（实时/SSAA 栅格化，默认）或 `"pathtrace"`（纯 WGSL Compute BVH 离线光追）
+    #[serde(default = "default_renderer")]
+    pub renderer: String,
+    /// 路径追踪采样数（1..=256，默认 64）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spp: Option<u32>,
+    /// 路径追踪漫反射弹射次数（1..=4，默认 2）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounces: Option<u32>,
+    /// 路径追踪薄透镜景深光圈半径（Å，0.0 = 无景深）
+    #[serde(default)]
+    pub dof_aperture: f32,
+}
+
+impl SceneLighting {
+    pub fn use_pathtracer(&self) -> bool {
+        matches!(
+            self.renderer.trim().to_ascii_lowercase().as_str(),
+            "pathtrace" | "path_trace" | "path-trace" | "raytrace" | "ray_trace" | "tachyon"
+        )
+    }
+
+    pub fn effective_spp(&self) -> u32 {
+        self.spp.unwrap_or(64).clamp(1, 256)
+    }
+
+    pub fn effective_bounces(&self) -> u32 {
+        self.bounces.unwrap_or(2).clamp(1, 4)
+    }
 }
 
 impl Default for SceneLighting {
@@ -160,6 +193,10 @@ impl Default for SceneLighting {
             shadows: Some("soft".to_string()),
             key_light_azimuth_deg: None,
             key_light_elevation_deg: None,
+            renderer: default_renderer(),
+            spp: None,
+            bounces: None,
+            dof_aperture: 0.0,
         }
     }
 }
@@ -393,7 +430,10 @@ pub fn parse_colormap(raw: &str) -> Result<SurfaceColorMap> {
 
 pub fn parse_shading_style(preset: Option<&str>, lighting_style: &str) -> ShadingStyle {
     let ls = lighting_style.trim().to_ascii_lowercase();
-    if ls.contains("clay") || ls.contains("chalky") {
+    if ls.contains("ao_chalky") || ls.contains("ao-chalky") || ls.contains("aochalky") || ls.contains("chalky") {
+        return ShadingStyle::AoChalky;
+    }
+    if ls.contains("clay") {
         return ShadingStyle::SoftClay;
     }
     if ls.contains("toon") || ls.contains("goodsell") {
@@ -402,11 +442,17 @@ pub fn parse_shading_style(preset: Option<&str>, lighting_style: &str) -> Shadin
     if ls.contains("flat") {
         return ShadingStyle::FlatTechnical;
     }
-    if ls.contains("glossy") || ls.contains("tachyon") {
-        return ShadingStyle::StudioPbr;
+    if ls.contains("tachyon") {
+        return ShadingStyle::AoChalky;
+    }
+    if ls.contains("glossy") {
+        return ShadingStyle::GlossyMetallic;
     }
     if let Some(p) = preset {
         let pl = p.to_ascii_lowercase();
+        if pl.contains("chalky") || pl.contains("tachyon") || pl.contains("igmh") {
+            return ShadingStyle::AoChalky;
+        }
         if pl.contains("clay") {
             return ShadingStyle::SoftClay;
         }
@@ -1018,6 +1064,17 @@ pub fn capabilities_manifest_json() -> Value {
         "transparent_ssao": true,
         "wboit_translucency": true,
         "offscreen_ssaa_2x": true,
+        "wgsl_compute_pathtracer": true,
+        "parallel_marching_cubes": true,
+        "shading_styles": [
+            "studio_pbr",
+            "soft_clay",
+            "publication_toon",
+            "glossy_metallic",
+            "flat_technical",
+            "rim_glow",
+            "ao_chalky"
+        ],
         "embedded_publication_overlays": true,
         "cartoon_layers": true,
         "gui_scene_preload": true,

@@ -186,6 +186,9 @@ class ScientificCliMatrixTest(unittest.TestCase):
         self.assertTrue(cap["transparent_ssao"])
         self.assertTrue(cap["wboit_translucency"])
         self.assertTrue(cap["offscreen_ssaa_2x"])
+        self.assertTrue(cap["wgsl_compute_pathtracer"])
+        self.assertTrue(cap["parallel_marching_cubes"])
+        self.assertIn("ao_chalky", cap["shading_styles"])
         self.assertTrue(cap["embedded_publication_overlays"])
         self.assertTrue(cap["cartoon_layers"])
         self.assertTrue(cap["gui_scene_preload"])
@@ -636,6 +639,73 @@ _atom_site_fract_z
                     self.assertNotEqual(
                         proc.returncode, 0, f"Expected non-zero exit for {name}, got 0: {proc.stdout}"
                     )
+
+    def test_wgsl_compute_pathtracer_600dpi_dual_cube_esp(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="molnova_pathtrace_") as td:
+            tdir = Path(td)
+            write_synthetic_water_dual_cubes(tdir)
+            pt_scene = {
+                "schema": "molnova.scene.v1",
+                "style_contract": "ecofig.style.v1",
+                "title": "WGSL Compute Path Tracer Dual-Cube ESP",
+                "preset": "journal-glossy-cpk",
+                "background": "transparent",
+                "projection": "orthographic",
+                "resolution": [320, 240],
+                "dpi": 600,
+                "lighting": {
+                    "style": "ao-chalky",
+                    "renderer": "pathtrace",
+                    "spp": 24,
+                    "bounces": 2,
+                    "dof_aperture": 0.0,
+                },
+                "overlays": {
+                    "show_colorbar": True,
+                    "show_scale_bar": True,
+                },
+                "inputs": {
+                    "volumetric_cubes": [
+                        {
+                            "label": "H2O ESP",
+                            "path": "density.cub",
+                            "color_cube": "totesp.cub",
+                            "mode": "mapped_surface",
+                            "isovalue": 0.03,
+                            "colormap": "bwr",
+                            "range": [-0.03, 0.03],
+                            "opacity": 0.72,
+                        }
+                    ]
+                },
+            }
+            scene_file = tdir / "pt_scene.json"
+            scene_file.write_text(json.dumps(pt_scene, indent=2), encoding="utf-8")
+            out_png = tdir / "h2o_esp_pt_600dpi.png"
+            out_meta = tdir / "pt_meta.json"
+            proc = run_cli(
+                self.binary,
+                [
+                    "render",
+                    "--scene",
+                    str(scene_file),
+                    "--render-out",
+                    str(out_png),
+                    "--scene-json",
+                    str(out_meta),
+                ],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(out_png.is_file() and out_png.stat().st_size > 2000)
+            w, h, phys = parse_png_phys_ppm(out_png.read_bytes())
+            self.assertEqual((w, h), (320, 240))
+            self.assertIsNotNone(phys)
+            self.assertEqual(phys[2], 1)
+            self.assertAlmostEqual(phys[0], round(600 / 0.0254), delta=2)
+            meta = json.loads(out_meta.read_text(encoding="utf-8"))
+            self.assertEqual(meta["renderer"], "pathtrace")
+            self.assertEqual(meta["pathtrace_spp"], 24)
+            self.assertEqual(meta["atom_count"], 3)
 
     def test_optional_live_gromacs_builtin_boxes(self) -> None:
         gmx = shutil.which("gmx")

@@ -221,13 +221,22 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
         // 4: Flat Technical（平铺学术简图）
         let subtle = mix(0.88, 1.04, clamp(ndotk * 0.5 + 0.5, 0.0, 1.0));
         rgb = in.color.rgb * subtle;
-    } else {
+    } else if (shading_mode < 5.5) {
         // 5: Rim Glow / X-Ray（荧光轮廓封面大片）
         let glow = pow(1.0 - ndotv, 2.1);
         let core = in.color.rgb * (0.14 + diff_key * 0.22);
         let edge = mix(in.color.rgb, vec3<f32>(0.85, 0.96, 1.0), 0.45) * (glow * 1.45);
         let spec = pow(ndoth, 64.0) * (spec_strength * 0.65);
         rgb = core + edge + vec3<f32>(1.0, 1.0, 1.0) * spec;
+    } else {
+        // 6: Tachyon AO Chalky（对标并超越 VMD/Tachyon 哑光柔焦顶刊 CPK 质感）
+        let wrap = clamp((ndotk + 0.32) / 1.32, 0.0, 1.0);
+        let chalk_diff = mix(wrap, pow(max(ndotk, 0.0), 0.92), 0.42);
+        let soft_crevice = mix(0.68, 1.0, pow(ndotv, 0.38));
+        let velvet = pow(1.0 - ndotv, 2.8) * 0.04;
+        let lighting = (ambient_ao * 0.62 * hemi_env + vec3<f32>(chalk_diff * 0.52 + diff_fill * 0.14)) * soft_crevice;
+        let satin = pow(ndoth, 24.0) * (spec_strength * 0.07);
+        rgb = in.color.rgb * lighting + in.color.rgb * velvet + vec3<f32>(1.0, 1.0, 1.0) * satin;
     }
 
     // 4. 解析级黑色轮廓描边（任意放大倍率下零锯齿）

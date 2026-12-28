@@ -10,6 +10,7 @@ pub mod colors;
 pub mod context;
 pub mod fast_path;
 pub mod gpu_types;
+pub mod pathtracer;
 pub mod picking;
 pub mod pipelines;
 pub mod post;
@@ -46,6 +47,9 @@ pub use fast_path::{
     min_image_delta, shade_atom_for_preset,
 };
 pub use gpu_types::{GpuAtom, GpuAtomCompact8B};
+pub use pathtracer::{
+    BvhNode, PathTraceConfig, PathTraceScene, PathTracerPipeline, PtPrimitive,
+};
 pub use picking::{PickingPipeline, PickingResources, RectPickMode, rectangle_pick};
 pub use pipelines::{
     CylinderPipeline, LinePipeline, PointsPipeline, SphereInstance, SpherePipeline,

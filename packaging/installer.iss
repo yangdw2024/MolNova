@@ -1,6 +1,6 @@
 ; Inno Setup Script for MolNova v4.2 (P8-03 Per-User Non-Admin Installer Specification)
 #define MyAppName "MolNova"
-#define MyAppVersion "4.3.3"
+#define MyAppVersion "4.3.4"
 #define MyAppPublisher "MolNova Scientific"
 #define MyAppExeName "molnova.exe"
 

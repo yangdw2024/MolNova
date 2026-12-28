@@ -724,7 +724,12 @@ fn execute_single_statement(app: &mut AppState, stmt: &str) -> bool {
                             app.tcl_console.pending_opacity =
                                 explicit_alpha.unwrap_or(0.22).clamp(0.10, 1.0);
                         }
-                        "aochalky" | "diffuse" | "softclay" => {
+                        "aochalky" | "ao_chalky" | "ao-chalky" | "tachyon" => {
+                            app.tcl_console.pending_opacity =
+                                explicit_alpha.unwrap_or(1.0).clamp(0.10, 1.0);
+                            app.shading_style = ShadingStyle::AoChalky;
+                        }
+                        "diffuse" | "softclay" => {
                             app.tcl_console.pending_opacity =
                                 explicit_alpha.unwrap_or(1.0).clamp(0.10, 1.0);
                             app.shading_style = ShadingStyle::SoftClay;
@@ -843,6 +848,9 @@ fn execute_single_statement(app: &mut AppState, stmt: &str) -> bool {
         "style" => {
             let s = tokens.get(1).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
             app.shading_style = match s.as_str() {
+                "aochalky" | "ao_chalky" | "ao-chalky" | "chalky" | "tachyon" => {
+                    ShadingStyle::AoChalky
+                }
                 "clay" | "softclay" | "chimerax" => ShadingStyle::SoftClay,
                 "toon" | "cel" => ShadingStyle::PublicationToon,
                 "glossy" | "glass" => ShadingStyle::GlossyMetallic,

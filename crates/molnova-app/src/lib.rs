@@ -1864,6 +1864,172 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 }
                             }
                         }
+                        crate::export_studio::ExportAction::RenderPathTracePng {
+                            width,
+                            height,
+                            dpi,
+                            spp,
+                            bounces,
+                            dof_aperture,
+                            transparent_bg,
+                        } => {
+                            if let (Some(mol), Some(path)) = (
+                                self.app.active_scene.clone(),
+                                crate::native_dialog::pick_save_png_file(),
+                            ) {
+                                renderer.camera = self.app.camera.clone();
+                                renderer.camera.aspect = width as f32 / height as f32;
+                                let eff_layers: Vec<crate::layers::VisualLayer> =
+                                    if self.app.multi_layer_enabled && !self.app.layers.is_empty() {
+                                        self.app.layers.clone()
+                                    } else {
+                                        let draw_mode = if self.app.licorice_mode {
+                                            crate::layers::LayerDrawMode::Licorice
+                                        } else {
+                                            match self.app.display_mode {
+                                                crate::state::DisplayMode::Vdw => {
+                                                    crate::layers::LayerDrawMode::Spacefill
+                                                }
+                                                crate::state::DisplayMode::Wireframe => {
+                                                    crate::layers::LayerDrawMode::Wireframe
+                                                }
+                                                crate::state::DisplayMode::Cartoon => {
+                                                    crate::layers::LayerDrawMode::Cartoon
+                                                }
+                                                crate::state::DisplayMode::BallAndStick => {
+                                                    crate::layers::LayerDrawMode::BallStick
+                                                }
+                                            }
+                                        };
+                                        vec![crate::layers::VisualLayer {
+                                            name: "Active".to_string(),
+                                            enabled: true,
+                                            selection_expr: "all".to_string(),
+                                            draw_mode,
+                                            palette: self.app.color_palette,
+                                            use_custom_color: false,
+                                            custom_rgb: [56, 189, 248],
+                                            atom_scale: 0.85,
+                                            bond_radius: self.app.bond_radius,
+                                            opacity: 1.0,
+                                        }]
+                                    };
+                                let (pt_atoms, pt_bonds, _) = crate::layers::compile_layers_cpu(
+                                    &mol,
+                                    &eff_layers,
+                                    &self.app.custom_colors,
+                                    Some(&self.app.selection),
+                                    &self.app.selection_panel.hidden_atoms,
+                                    &self.app.soft_deleted_atoms,
+                                    self.app.hide_hydrogens,
+                                );
+                                let cpu_vol = self.app.qc_studio.build_merged_cpu_mesh();
+                                let glossy_atoms = matches!(
+                                    self.app.shading_style,
+                                    molnova_render::renderer::ShadingStyle::GlossyMetallic
+                                        | molnova_render::renderer::ShadingStyle::StudioPbr
+                                );
+                                let bg_lin = if self.app.use_custom_bg {
+                                    let l = molnova_render::colors::srgb_to_linear_rgb(
+                                        self.app.custom_bg_rgb[0],
+                                        self.app.custom_bg_rgb[1],
+                                        self.app.custom_bg_rgb[2],
+                                    );
+                                    [l[0], l[1], l[2]]
+                                } else {
+                                    let c = self.app.backdrop.clear_color_linear();
+                                    [c.r as f32, c.g as f32, c.b as f32]
+                                };
+                                let pt_cfg = molnova_render::pathtracer::PathTraceConfig {
+                                    spp: spp.clamp(1, 256),
+                                    bounces: bounces.clamp(1, 4),
+                                    dof_aperture: dof_aperture.max(0.0),
+                                    key_light_azimuth_deg: self.app.key_light_azimuth_deg,
+                                    key_light_elevation_deg: self.app.key_light_elevation_deg,
+                                    ambient_intensity: (self.app.ambient_ao * 1.65)
+                                        .clamp(0.25, 1.15),
+                                    direct_intensity: (self.app.specular_strength * 1.15)
+                                        .clamp(0.30, 1.40),
+                                    specular_strength: if glossy_atoms { 0.80 } else { 0.42 },
+                                    glossy_atoms,
+                                    transparent_bg,
+                                    background_linear_rgb: bg_lin,
+                                    ..Default::default()
+                                };
+                                let pt_scene =
+                                    molnova_render::pathtracer::PathTraceScene::from_geometry(
+                                        &pt_atoms,
+                                        1.0,
+                                        &pt_bonds,
+                                        cpu_vol.as_ref(),
+                                        glossy_atoms,
+                                    );
+                                let pipeline =
+                                    molnova_render::pathtracer::PathTracerPipeline::new(&ctx.device);
+                                let dark_export = !transparent_bg
+                                    && if self.app.use_custom_bg {
+                                        (self.app.custom_bg_rgb[0] as u32
+                                            + self.app.custom_bg_rgb[1] as u32
+                                            + self.app.custom_bg_rgb[2] as u32)
+                                            < 360
+                                    } else {
+                                        self.app.dark_mode
+                                    };
+                                match pipeline.render_rgba8(
+                                    ctx,
+                                    &pt_scene,
+                                    &renderer.camera,
+                                    width,
+                                    height,
+                                    &pt_cfg,
+                                ) {
+                                    Ok(mut rgba) => {
+                                        let ov = crate::publication_overlay::PublicationOverlayConfig::from_qc_studio(
+                                            &self.app.qc_studio,
+                                            dark_export,
+                                        );
+                                        if ov.is_active() {
+                                            crate::publication_overlay::composite_publication_overlays(
+                                                &mut rgba,
+                                                width,
+                                                height,
+                                                &renderer.camera,
+                                                &ov,
+                                            );
+                                        }
+                                        let png_dpi = dpi.clamp(72, 2400);
+                                        match molnova_render::screenshot::encode_rgba8_png_with_dpi(
+                                            &rgba,
+                                            width,
+                                            height,
+                                            Some(png_dpi),
+                                            &path,
+                                        ) {
+                                            Ok(()) => {
+                                                let msg = format!(
+                                                    "已完成 WGSL 光追导出 ({spp} SPP, {png_dpi} DPI, {width}×{height}): {}",
+                                                    path.display()
+                                                );
+                                                self.app.export_studio.last_status =
+                                                    Some(msg.clone());
+                                                self.app.status_toast = Some(msg);
+                                            }
+                                            Err(e) => {
+                                                let msg = format!("光追 PNG 编码失败: {e}");
+                                                self.app.export_studio.last_status =
+                                                    Some(msg.clone());
+                                                self.app.status_toast = Some(msg);
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("WGSL 路径追踪失败: {e}");
+                                        self.app.export_studio.last_status = Some(msg.clone());
+                                        self.app.status_toast = Some(msg);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

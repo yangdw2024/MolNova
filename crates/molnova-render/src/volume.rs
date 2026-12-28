@@ -9,8 +9,9 @@
 use crate::renderer::DepthTarget;
 use bytemuck::{Pod, Zeroable};
 use molnova_core::volume::VolumeGrid;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wgpu::util::DeviceExt;
 
 /// 默认等值面网格显存预算（64 MiB）
@@ -440,146 +441,207 @@ pub fn extract_isosurface_chunked(
     let bytes_per_triangle =
         3 * std::mem::size_of::<VolumeMeshVertex>() + 3 * std::mem::size_of::<u32>();
 
-    let mut chunks = Vec::new();
-    let mut total_triangles = 0usize;
-    let mut total_gpu_bytes = 0usize;
-    let mut budget_reached = false;
-    let mut cancelled = false;
-
-    'outer: for cx in (range_start[0]..range_end[0]).step_by(edge) {
+    let mut chunk_bounds_list = Vec::new();
+    for cx in (range_start[0]..range_end[0]).step_by(edge) {
         let cx_end = (cx + edge).min(range_end[0]);
         for cy in (range_start[1]..range_end[1]).step_by(edge) {
             let cy_end = (cy + edge).min(range_end[1]);
             for cz in (range_start[2]..range_end[2]).step_by(edge) {
                 let cz_end = (cz + edge).min(range_end[2]);
-                if let Some(flag) = cancel
-                    && flag.load(Ordering::Relaxed)
-                {
-                    cancelled = true;
-                    break 'outer;
-                }
-
-                let bounds = VolumeChunkBounds {
+                chunk_bounds_list.push(VolumeChunkBounds {
                     start: [cx, cy, cz],
                     end: [cx_end, cy_end, cz_end],
-                };
-                let mut vertices = Vec::new();
-                let mut normals = Vec::new();
-                let mut indices = Vec::new();
+                });
+            }
+        }
+    }
 
-                for ix in cx..cx_end {
-                    for iy in cy..cy_end {
-                        for iz in cz..cz_end {
-                            let mut vals = [0.0f32; 8];
-                            let mut coords = [[0.0f64; 3]; 8];
-                            for c in 0..8 {
-                                let vx = ix + CORNER_OFFSETS[c][0];
-                                let vy = iy + CORNER_OFFSETS[c][1];
-                                let vz = iz + CORNER_OFFSETS[c][2];
-                                vals[c] = grid.get_unchecked(vx, vy, vz);
-                                coords[c] = grid.voxel_coord(vx, vy, vz);
-                            }
+    let approx_bytes = AtomicUsize::new(0);
+    let cancelled_flag = AtomicBool::new(false);
+    let isovalue = settings.isovalue;
 
-                            let mut cube_index = 0usize;
-                            for (c, &val) in vals.iter().enumerate() {
-                                if val >= settings.isovalue {
-                                    cube_index |= 1 << c;
-                                }
-                            }
-                            let edge_flags = EDGE_TABLE[cube_index];
-                            if edge_flags == 0 {
-                                continue;
-                            }
+    // Parallel Marching Cubes across chunks (and across X-slabs for single large chunks) via Rayon.
+    let extract_chunk = |bounds: VolumeChunkBounds| -> (VolumeChunkBounds, IsosurfaceMesh) {
+        let [cx, cy, cz] = bounds.start;
+        let [cx_end, cy_end, cz_end] = bounds.end;
 
-                            let mut edge_verts = [[0.0f32; 3]; 12];
-                            let mut edge_fracs = [[0.0f64; 3]; 12];
-                            for e_idx in 0..12 {
-                                if (edge_flags & (1 << e_idx)) != 0 {
-                                    let c1 = EDGE_PAIRS[e_idx][0];
-                                    let c2 = EDGE_PAIRS[e_idx][1];
-                                    let v1 = vals[c1];
-                                    let v2 = vals[c2];
-                                    let p1 = coords[c1];
-                                    let p2 = coords[c2];
-                                    let t = if (v2 - v1).abs() < 1e-12 {
-                                        0.5
-                                    } else {
-                                        ((settings.isovalue - v1) / (v2 - v1)).clamp(0.0, 1.0)
-                                            as f64
-                                    };
-                                    edge_verts[e_idx] = [
-                                        (p1[0] + t * (p2[0] - p1[0])) as f32,
-                                        (p1[1] + t * (p2[1] - p1[1])) as f32,
-                                        (p1[2] + t * (p2[2] - p1[2])) as f32,
-                                    ];
-                                    let f1 = [
-                                        (ix + CORNER_OFFSETS[c1][0]) as f64,
-                                        (iy + CORNER_OFFSETS[c1][1]) as f64,
-                                        (iz + CORNER_OFFSETS[c1][2]) as f64,
-                                    ];
-                                    let f2 = [
-                                        (ix + CORNER_OFFSETS[c2][0]) as f64,
-                                        (iy + CORNER_OFFSETS[c2][1]) as f64,
-                                        (iz + CORNER_OFFSETS[c2][2]) as f64,
-                                    ];
-                                    edge_fracs[e_idx] = [
-                                        f1[0] + t * (f2[0] - f1[0]),
-                                        f1[1] + t * (f2[1] - f1[1]),
-                                        f1[2] + t * (f2[2] - f1[2]),
-                                    ];
-                                }
-                            }
+        let extract_x_slice = |ix: usize| -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>) {
+            let mut verts = Vec::new();
+            let mut norms = Vec::new();
+            let mut idxs = Vec::new();
+            if let Some(flag) = cancel
+                && flag.load(Ordering::Relaxed)
+            {
+                cancelled_flag.store(true, Ordering::Relaxed);
+                return (verts, norms, idxs);
+            }
+            if approx_bytes.load(Ordering::Relaxed) > vram_budget_bytes {
+                return (verts, norms, idxs);
+            }
+            for iy in cy..cy_end {
+                for iz in cz..cz_end {
+                    let mut vals = [0.0f32; 8];
+                    let mut coords = [[0.0f64; 3]; 8];
+                    for c in 0..8 {
+                        let vx = ix + CORNER_OFFSETS[c][0];
+                        let vy = iy + CORNER_OFFSETS[c][1];
+                        let vz = iz + CORNER_OFFSETS[c][2];
+                        vals[c] = grid.get_unchecked(vx, vy, vz);
+                        coords[c] = grid.voxel_coord(vx, vy, vz);
+                    }
 
-                            let tri_edges = &TRI_TABLE[cube_index];
-                            let mut tri_idx = 0;
-                            while tri_idx < 16 && tri_edges[tri_idx] != -1 {
-                                if total_gpu_bytes + bytes_per_triangle > vram_budget_bytes {
-                                    budget_reached = true;
-                                    if !indices.is_empty() {
-                                        chunks.push((
-                                            bounds,
-                                            IsosurfaceMesh {
-                                                vertices,
-                                                normals,
-                                                indices,
-                                                isovalue: settings.isovalue,
-                                            },
-                                        ));
-                                    }
-                                    break 'outer;
-                                }
-
-                                let e0 = tri_edges[tri_idx] as usize;
-                                let e1 = tri_edges[tri_idx + 1] as usize;
-                                let e2 = tri_edges[tri_idx + 2] as usize;
-                                let base_idx = vertices.len() as u32;
-                                for &e in &[e0, e1, e2] {
-                                    vertices.push(edge_verts[e]);
-                                    normals.push(compute_gradient_normal_frac(grid, edge_fracs[e]));
-                                }
-                                indices.push(base_idx);
-                                indices.push(base_idx + 1);
-                                indices.push(base_idx + 2);
-                                total_triangles += 1;
-                                total_gpu_bytes += bytes_per_triangle;
-                                tri_idx += 3;
-                            }
+                    let mut cube_index = 0usize;
+                    for (c, &val) in vals.iter().enumerate() {
+                        if val >= isovalue {
+                            cube_index |= 1 << c;
                         }
                     }
-                }
+                    let edge_flags = EDGE_TABLE[cube_index];
+                    if edge_flags == 0 {
+                        continue;
+                    }
 
-                if !indices.is_empty() {
-                    chunks.push((
-                        bounds,
-                        IsosurfaceMesh {
-                            vertices,
-                            normals,
-                            indices,
-                            isovalue: settings.isovalue,
-                        },
-                    ));
+                    let mut edge_verts = [[0.0f32; 3]; 12];
+                    let mut edge_fracs = [[0.0f64; 3]; 12];
+                    for e_idx in 0..12 {
+                        if (edge_flags & (1 << e_idx)) != 0 {
+                            let c1 = EDGE_PAIRS[e_idx][0];
+                            let c2 = EDGE_PAIRS[e_idx][1];
+                            let v1 = vals[c1];
+                            let v2 = vals[c2];
+                            let p1 = coords[c1];
+                            let p2 = coords[c2];
+                            let t = if (v2 - v1).abs() < 1e-12 {
+                                0.5
+                            } else {
+                                ((isovalue - v1) / (v2 - v1)).clamp(0.0, 1.0) as f64
+                            };
+                            edge_verts[e_idx] = [
+                                (p1[0] + t * (p2[0] - p1[0])) as f32,
+                                (p1[1] + t * (p2[1] - p1[1])) as f32,
+                                (p1[2] + t * (p2[2] - p1[2])) as f32,
+                            ];
+                            let f1 = [
+                                (ix + CORNER_OFFSETS[c1][0]) as f64,
+                                (iy + CORNER_OFFSETS[c1][1]) as f64,
+                                (iz + CORNER_OFFSETS[c1][2]) as f64,
+                            ];
+                            let f2 = [
+                                (ix + CORNER_OFFSETS[c2][0]) as f64,
+                                (iy + CORNER_OFFSETS[c2][1]) as f64,
+                                (iz + CORNER_OFFSETS[c2][2]) as f64,
+                            ];
+                            edge_fracs[e_idx] = [
+                                f1[0] + t * (f2[0] - f1[0]),
+                                f1[1] + t * (f2[1] - f1[1]),
+                                f1[2] + t * (f2[2] - f1[2]),
+                            ];
+                        }
+                    }
+
+                    let tri_edges = &TRI_TABLE[cube_index];
+                    let mut tri_idx = 0;
+                    while tri_idx < 16 && tri_edges[tri_idx] != -1 {
+                        let e0 = tri_edges[tri_idx] as usize;
+                        let e1 = tri_edges[tri_idx + 1] as usize;
+                        let e2 = tri_edges[tri_idx + 2] as usize;
+                        let base_idx = verts.len() as u32;
+                        for &e in &[e0, e1, e2] {
+                            verts.push(edge_verts[e]);
+                            norms.push(compute_gradient_normal_frac(grid, edge_fracs[e]));
+                        }
+                        idxs.push(base_idx);
+                        idxs.push(base_idx + 1);
+                        idxs.push(base_idx + 2);
+                        tri_idx += 3;
+                    }
                 }
             }
+            if !idxs.is_empty() {
+                approx_bytes.fetch_add((idxs.len() / 3) * bytes_per_triangle, Ordering::Relaxed);
+            }
+            (verts, norms, idxs)
+        };
+
+        type SliceGeometry = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>);
+        let slices: Vec<SliceGeometry> =
+            if chunk_bounds_list.len() == 1 && (cx_end - cx) >= 16 {
+                (cx..cx_end).into_par_iter().map(extract_x_slice).collect()
+            } else {
+                (cx..cx_end).map(extract_x_slice).collect()
+            };
+
+        let total_v: usize = slices.iter().map(|s| s.0.len()).sum();
+        let total_i: usize = slices.iter().map(|s| s.2.len()).sum();
+        let mut vertices = Vec::with_capacity(total_v);
+        let mut normals = Vec::with_capacity(total_v);
+        let mut indices = Vec::with_capacity(total_i);
+        for (v, n, i) in slices {
+            let base = vertices.len() as u32;
+            vertices.extend_from_slice(&v);
+            normals.extend_from_slice(&n);
+            for idx in i {
+                indices.push(base + idx);
+            }
+        }
+        (
+            bounds,
+            IsosurfaceMesh {
+                vertices,
+                normals,
+                indices,
+                isovalue,
+            },
+        )
+    };
+
+    let raw_chunks: Vec<(VolumeChunkBounds, IsosurfaceMesh)> = if chunk_bounds_list.len() > 1 {
+        chunk_bounds_list
+            .par_iter()
+            .copied()
+            .map(extract_chunk)
+            .collect()
+    } else {
+        chunk_bounds_list
+            .iter()
+            .copied()
+            .map(extract_chunk)
+            .collect()
+    };
+
+    let mut chunks = Vec::new();
+    let mut total_triangles = 0usize;
+    let mut total_gpu_bytes = 0usize;
+    let mut budget_reached = false;
+    let cancelled = cancelled_flag.load(Ordering::Relaxed)
+        || cancel.is_some_and(|f| f.load(Ordering::Relaxed));
+
+    if !cancelled {
+        for (bounds, mut mesh) in raw_chunks {
+            let chunk_tris = mesh.indices.len() / 3;
+            if chunk_tris == 0 {
+                continue;
+            }
+            let remaining_bytes = vram_budget_bytes.saturating_sub(total_gpu_bytes);
+            let max_tris = remaining_bytes / bytes_per_triangle;
+            if max_tris == 0 {
+                budget_reached = true;
+                break;
+            }
+            if chunk_tris > max_tris {
+                let keep_v = max_tris * 3;
+                mesh.vertices.truncate(keep_v);
+                mesh.normals.truncate(keep_v);
+                mesh.indices.truncate(keep_v);
+                total_triangles += max_tris;
+                total_gpu_bytes += max_tris * bytes_per_triangle;
+                budget_reached = true;
+                chunks.push((bounds, mesh));
+                break;
+            }
+            total_triangles += chunk_tris;
+            total_gpu_bytes += chunk_tris * bytes_per_triangle;
+            chunks.push((bounds, mesh));
         }
     }
 

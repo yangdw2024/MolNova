@@ -86,6 +86,10 @@ pub struct ExportStudioState {
     pub img_height: u32,
     pub img_dpi: u32,
     pub transparent_bg: bool,
+    // 离线路径追踪参数 (WGSL Compute BVH)
+    pub pt_spp: u32,
+    pub pt_bounces: u32,
+    pub pt_dof: f32,
     // 量化输入参数
     pub qc_route: String,
     pub qc_nproc: u32,
@@ -110,6 +114,9 @@ impl Default for ExportStudioState {
             img_height: 1080,
             img_dpi: 300,
             transparent_bg: false,
+            pt_spp: 64,
+            pt_bounces: 2,
+            pt_dof: 0.0,
             qc_route: "#p B3LYP/6-31G(d,p) em=gd3bj".to_string(),
             qc_nproc: 16,
             qc_mem_gb: 32,
@@ -137,6 +144,16 @@ pub enum ExportAction {
         width: u32,
         height: u32,
         dpi: u32,
+        transparent_bg: bool,
+    },
+    /// 触发纯 WGSL `@compute` BVH 离线路径追踪并保存 300/600 DPI PNG
+    RenderPathTracePng {
+        width: u32,
+        height: u32,
+        dpi: u32,
+        spp: u32,
+        bounces: u32,
+        dof_aperture: f32,
         transparent_bg: bool,
     },
     /// 直接通过原生保存对话框写入文本内容
@@ -331,6 +348,52 @@ pub fn ui_export_studio_window(
                                         width: state.img_width,
                                         height: state.img_height,
                                         dpi: state.img_dpi,
+                                        transparent_bg: state.transparent_bg,
+                                    });
+                                }
+                            });
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(if zh {
+                                        "WGSL Compute BVH 离线光追 (柔和投影 + 2-Bounce GI):"
+                                    } else {
+                                        "WGSL Compute BVH Path Tracer (Soft Shadows + GI):"
+                                    })
+                                    .small()
+                                    .strong(),
+                                );
+                                ui.label("SPP:");
+                                for spp in [32u32, 64, 128] {
+                                    if ui
+                                        .selectable_label(state.pt_spp == spp, format!("{spp}"))
+                                        .clicked()
+                                    {
+                                        state.pt_spp = spp;
+                                    }
+                                }
+                                ui.label(if zh { "景深:" } else { "DoF:" });
+                                ui.add(
+                                    egui::DragValue::new(&mut state.pt_dof)
+                                        .range(0.0..=2.0)
+                                        .speed(0.02)
+                                        .suffix(" Å"),
+                                );
+                                if ui
+                                    .button(if zh {
+                                        format!("★ 路径追踪导出 PNG ({} SPP)...", state.pt_spp)
+                                    } else {
+                                        format!("★ Path Trace PNG ({} SPP)...", state.pt_spp)
+                                    })
+                                    .clicked()
+                                {
+                                    action = Some(ExportAction::RenderPathTracePng {
+                                        width: state.img_width,
+                                        height: state.img_height,
+                                        dpi: state.img_dpi,
+                                        spp: state.pt_spp,
+                                        bounces: state.pt_bounces,
+                                        dof_aperture: state.pt_dof,
                                         transparent_bg: state.transparent_bg,
                                     });
                                 }

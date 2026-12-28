@@ -59,16 +59,19 @@ pub enum ShadingStyle {
     FlatTechnical,
     /// 霓虹荧光边缘透视（封面大片特效）
     RimGlow,
+    /// VMD / Tachyon 哑光柔焦 AO Chalky（顶刊 CPK + IGMH 推荐）
+    AoChalky,
 }
 
 impl ShadingStyle {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::StudioPbr,
         Self::SoftClay,
         Self::PublicationToon,
         Self::GlossyMetallic,
         Self::FlatTechnical,
         Self::RimGlow,
+        Self::AoChalky,
     ];
 
     pub const fn to_shader_id(self) -> f32 {
@@ -79,6 +82,7 @@ impl ShadingStyle {
             Self::GlossyMetallic => 3.0,
             Self::FlatTechnical => 4.0,
             Self::RimGlow => 5.0,
+            Self::AoChalky => 6.0,
         }
     }
 
@@ -96,6 +100,8 @@ impl ShadingStyle {
             (Self::FlatTechnical, false) => "Flat Technical",
             (Self::RimGlow, true) => "霓虹轮廓发光",
             (Self::RimGlow, false) => "Rim Glow",
+            (Self::AoChalky, true) => "Tachyon AO 哑光",
+            (Self::AoChalky, false) => "AO Chalky",
         }
     }
 }

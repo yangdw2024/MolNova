@@ -335,11 +335,9 @@ fn split_keyword<'a>(lower: &str, orig: &'a str, kw: &str) -> Option<(&'a str, &
     Some((&orig[..idx], &orig[idx + kw.len()..]))
 }
 
-/// 将所有启用的可视化图层编译合并为单次超高速 GPU 渲染场景（逐原子独立半径 + 逐图层化学键/颜色）
+/// 将所有启用的可视化图层编译合并为 CPU 几何（供 GPU 栅格化与 WGSL Compute BVH 路径追踪共享，100% 保持多图层/隐氢/蒸发帧一致）
 #[allow(clippy::too_many_arguments)]
-pub fn compile_layers_to_gpu(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+pub fn compile_layers_cpu(
     mol: &Molecule,
     layers: &[VisualLayer],
     overrides: &CustomColorOverrides,
@@ -347,7 +345,7 @@ pub fn compile_layers_to_gpu(
     hidden_atoms: &std::collections::BTreeSet<AtomId>,
     soft_deleted: &std::collections::BTreeSet<AtomId>,
     hide_hydrogens: bool,
-) -> Result<(GpuScene, GpuBondBuffer), RenderError> {
+) -> (Vec<GpuAtom>, Vec<BondInstance>, Vec<LineVertex>) {
     let n = mol.atoms.len();
     let empty_sel = SelectionSet::new();
     let sel_ref = selection.unwrap_or(&empty_sel);
@@ -508,6 +506,31 @@ pub fn compile_layers_to_gpu(
         }
     }
 
+    (gpu_atoms, cyl_instances, line_vertices)
+}
+
+/// 将所有启用的可视化图层编译合并为单次超高速 GPU 渲染场景（逐原子独立半径 + 逐图层化学键/颜色）
+#[allow(clippy::too_many_arguments)]
+pub fn compile_layers_to_gpu(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mol: &Molecule,
+    layers: &[VisualLayer],
+    overrides: &CustomColorOverrides,
+    selection: Option<&SelectionSet>,
+    hidden_atoms: &std::collections::BTreeSet<AtomId>,
+    soft_deleted: &std::collections::BTreeSet<AtomId>,
+    hide_hydrogens: bool,
+) -> Result<(GpuScene, GpuBondBuffer), RenderError> {
+    let (gpu_atoms, cyl_instances, line_vertices) = compile_layers_cpu(
+        mol,
+        layers,
+        overrides,
+        selection,
+        hidden_atoms,
+        soft_deleted,
+        hide_hydrogens,
+    );
     let scene = GpuScene::upload_atoms(device, queue, &gpu_atoms)?;
     let bonds = GpuBondBuffer::from_raw_parts(device, &cyl_instances, &line_vertices);
     Ok((scene, bonds))

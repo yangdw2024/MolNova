@@ -763,6 +763,26 @@ impl AppState {
         self.pending_upload = true;
     }
 
+    /// 预设 0：顶刊 Journal Glossy CPK + IGMH（精准复现并超越 VMD/Tachyon AO：CPK 0.85 / bond 0.30 / AOChalky + 正交）
+    pub fn apply_preset_journal_glossy_cpk_igmh(&mut self) {
+        self.dark_mode = false;
+        self.backdrop = crate::theme::BackdropPreset::PaperWhite;
+        self.shading_style = molnova_render::renderer::ShadingStyle::AoChalky;
+        self.color_palette = molnova_render::colors::ColorPalette::VestaClassic;
+        self.render_panel.representation = molnova_render::renderer::RepresentationMode::BallStick;
+        self.display_mode = DisplayMode::BallAndStick;
+        self.licorice_mode = false;
+        self.render_panel.radius_scale = 0.85;
+        self.bond_radius = 0.30;
+        self.outline_strength = 0.0;
+        self.specular_strength = 0.52;
+        self.ambient_ao = 0.54;
+        self.fog_density = 0.0;
+        self.ssao_enabled = true;
+        self.camera.projection = molnova_render::camera::ProjectionMode::Orthographic;
+        self.pending_upload = true;
+    }
+
     /// 预设 1：Nature / JACS 论文白底插画（Goodsell 描边 + 马卡龙 + 正交投影 + 球棍）
     pub fn apply_preset_nature_paper(&mut self) {
         self.dark_mode = false;
@@ -1636,7 +1656,14 @@ impl AppState {
             ],
             dpi: self.export_studio.img_dpi.clamp(72, 2400),
             lighting: SceneLighting {
-                style: "ao-glossy-tachyon".to_string(),
+                style: match self.shading_style {
+                    molnova_render::renderer::ShadingStyle::AoChalky => "ao-chalky".to_string(),
+                    molnova_render::renderer::ShadingStyle::SoftClay => "soft-clay".to_string(),
+                    molnova_render::renderer::ShadingStyle::PublicationToon => "toon".to_string(),
+                    molnova_render::renderer::ShadingStyle::FlatTechnical => "flat".to_string(),
+                    molnova_render::renderer::ShadingStyle::GlossyMetallic => "glossy".to_string(),
+                    _ => "ao-glossy-tachyon".to_string(),
+                },
                 ssao: self.ssao_enabled,
                 ao_samples: 16,
                 ao_ambient: self.ambient_ao,
@@ -1644,6 +1671,7 @@ impl AppState {
                 shadows: Some("soft".to_string()),
                 key_light_azimuth_deg: Some(self.key_light_azimuth_deg),
                 key_light_elevation_deg: Some(self.key_light_elevation_deg),
+                ..SceneLighting::default()
             },
             camera: SceneCameraSpec {
                 eye: Some([self.camera.eye.x, self.camera.eye.y, self.camera.eye.z]),

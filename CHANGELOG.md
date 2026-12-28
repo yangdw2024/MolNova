@@ -2,6 +2,20 @@
 
 All notable changes to **MolNova** are documented in this file.
 
+## [v4.3.4]
+
+- **Universal WGSL `@compute` Analytical BVH Offline Path Tracer (`molnova-render::pathtracer`)**:
+  - Added a pure WebGPU compute path tracer (`pathtrace.wgsl` + `pathtracer.rs`, zero vendor RTX/OptiX dependency, runs on DX12/Vulkan/Metal/Lavapipe/WARP) traversing a `rayon`-built flat 32-byte binary BVH over analytical spheres, analytical dual-colored cylinders, and Möller–Trumbore translucent volumetric isosurface triangles.
+  - Supports soft area-light cast shadows, 2-bounce cosine-weighted diffuse GI/AO, optional thin-lens Depth of Field (`--dof`), R2 jitter anti-aliasing, chunked 8-SPP batch submission (Windows TDR safe), and exact straight-alpha transparent background output (`--pathtrace --spp 64 --dpi 600`), wired into `molnova.scene.v1` (`lighting.renderer = "pathtrace"`), CLI (`--pathtrace` / `--spp` / `--bounces` / `--dof`), and GUI Export Studio.
+- **`ShadingStyle::AoChalky` (VMD Tachyon AOChalky Parity), 1-Click Glossy CPK+IGMH Preset & `ecofig.style.v1`**:
+  - Added the 7th real-time GPU shading mode `ShadingStyle::AoChalky` across `sphere.wgsl`, `bonds.wgsl`, `vmd_tcl.rs`, and `scene_contract.rs`, plus the 1-click `"★ 顶刊 Glossy CPK + IGMH (Tachyon AO)"` preset in `SidebarTab::Style`.
+  - Added `molnova_science::ecofig` (`EcoFigStyleV1`, `ACS Bold` / `Nature Minimal` presets, Okabe-Ito colorblind-safe palette, publication SVG exports, LaTeX booktabs & Word three-line HTML table generators) wired into `AnalysisStudio`.
+- **Multi-Core `rayon` Parallel Marching Cubes & Spatial-Hash Bond Inference**:
+  - Parallelized `extract_isosurface_chunked` (`molnova-render::volume`) across chunks and X-slabs with deterministic chunk ordering, VRAM budget enforcement, and cooperative cancellation.
+  - Parallelized O(N) 3D spatial-hash bond inference (`molnova-io::bond_infer`) with full PBC wrapping parity verified against brute-force oracles.
+- **Repository Hygiene & Single-Source Convergence**:
+  - Pruned 82 unreferenced legacy PNG snapshots under `evidence/` (-13.18 MB, shrinking `evidence/` from 17.52 MB → 4.34 MB while keeping every `tests/e2e/final_delivery.rs` acceptance contract green).
+
 ## [v4.3.3]
 
 - **Post-SSAO Pass Ordering, 2×2 Linear Premultiplied SSAA & Weighted Blended OIT (`molnova-render`)**:
