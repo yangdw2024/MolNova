@@ -1,0 +1,37 @@
+name: JOSS Paper Draft PDF
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "paper/**"
+      - ".github/workflows/joss-paper.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "paper/**"
+      - ".github/workflows/joss-paper.yml"
+  workflow_dispatch:
+
+jobs:
+  build-joss-pdf:
+    name: Compile JOSS Paper PDF (openjournals/inara)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile paper/paper.md with openjournals/inara
+        run: |
+          docker run --rm \
+            --volume "$PWD/paper:/data" \
+            --user "$(id -u):$(id -g)" \
+            --env JOURNAL=joss \
+            openjournals/inara paper.md
+      - name: Verify non-empty PDF output
+        run: |
+          ls -lh paper/paper.pdf
+          head -c 5 paper/paper.pdf | grep -q "%PDF-"
+      - name: Upload JOSS draft PDF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: joss-paper-pdf
+          path: paper/paper.pdf
