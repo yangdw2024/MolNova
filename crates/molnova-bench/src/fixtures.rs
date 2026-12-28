@@ -276,8 +276,16 @@ pub fn verify_random_samples(path: &Path, sample_count: usize, rng_seed: u64) ->
     if &hdr[0..8] != STREAM_MAGIC {
         bail!("Invalid stream magic");
     }
-    let atom_count = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-    let seed = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+    let atom_count = u64::from_le_bytes(
+        hdr[8..16]
+            .try_into()
+            .context("invalid atom_count header slice")?,
+    );
+    let seed = u64::from_le_bytes(
+        hdr[16..24]
+            .try_into()
+            .context("invalid seed header slice")?,
+    );
     let expected_len = HEADER_BYTES
         .checked_add(
             atom_count
@@ -300,9 +308,9 @@ pub fn verify_random_samples(path: &Path, sample_count: usize, rng_seed: u64) ->
         reader.seek(SeekFrom::Start(offset))?;
         reader.read_exact(&mut rec)?;
 
-        let x = f64::from_le_bytes(rec[0..8].try_into().unwrap());
-        let y = f64::from_le_bytes(rec[8..16].try_into().unwrap());
-        let z = f64::from_le_bytes(rec[16..24].try_into().unwrap());
+        let x = f64::from_le_bytes(rec[0..8].try_into().context("invalid x slice")?);
+        let y = f64::from_le_bytes(rec[8..16].try_into().context("invalid y slice")?);
+        let z = f64::from_le_bytes(rec[16..24].try_into().context("invalid z slice")?);
         let el = rec[24];
 
         let (exp_pos, exp_el) = deterministic_atom(seed, id);

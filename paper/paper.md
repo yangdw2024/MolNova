@@ -43,7 +43,7 @@ Existing tools excel in specialized domains but leave a clear integration gap: V
 
 # Architecture and Key Capabilities
 
-MolNova is organized into six decoupled workspace crates (`molnova-core`, `molnova-io`, `molnova-render`, `molnova-science`, `molnova-compat`, and `molnova-app`) with zero production `.unwrap()` calls and strict fail-closed IO/security boundaries:
+MolNova is organized into six core workspace crates (`molnova-core`, `molnova-io`, `molnova-render`, `molnova-science`, `molnova-compat`, and `molnova-app`) plus the `molnova` umbrella crate and `molnova-bench` harness, with zero production `.unwrap()` calls across all `src/` modules and strict fail-closed IO/security boundaries:
 
 - **Ray-Cast Impostors & WBOIT/SSAA Pipeline (`molnova-render`)**: Atoms and bonds render via analytical screen-space ray-cast sphere and cylinder impostors across seven real-time shading styles (`StudioPbr`, `SoftClay`, `AoChalky`, `PublicationToon`, `GlossyMetallic`, `RimGlow`, `FlatTechnical`). Offscreen publication exports execute opaque geometry and 16-sample SSAO first, followed by WBOIT [@mcguire2013wboit] (`Rgba16Float` accumulation + `Rgba8Unorm` revealage) for translucent volumetric surfaces and 2×2 linear premultiplied downsampling.
 - **Pure WGSL `@compute` Analytical BVH Path Tracer (`pathtracer.rs`, `pathtrace.wgsl`)**: Builds a compact 32-byte flat binary BVH in parallel via `rayon` over analytical spheres, dual-colored cylinders, VESTA-style RGB unit-cell frames, and Möller–Trumbore volumetric triangles with smooth barycentric Phong normal/color interpolation and non-milky VMD `EdgyGlass` Fresnel transmission. Chunked 8-SPP compute dispatches prevent Windows TDR timeouts at 4K/600 DPI while preserving exact straight-alpha transparency.
@@ -56,15 +56,15 @@ MolNova is organized into six decoupled workspace crates (`molnova-core`, `molno
 
 MolNova enforces strict scientific honesty (`unit tests pass != scientific correctness`). All quantitative kernels are cross-checked against analytical oracles and external software (`MDAnalysis` [@gowers2016mdanalysis] / `libxdrfile` XTC bitstreams within $\le 0.002\text{ \AA}$, Multiwfn Module-12 ESP definitions [@lu2012multiwfn], and live GROMACS 2026.3 VMD-IMD v2 streaming). Approximate methods—including backbone heuristic secondary structure (`is_dssp = false`) and voxelized OSC interface contact proxies (`is_heuristic_proxy = true`)—are explicitly tagged in API responses and documentation.
 
-As shown in \autoref{fig:esp_pathtrace} and Table 1, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12):
+As shown in \autoref{fig:esp_pathtrace} and Table 1, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12). Reviewers can reproduce the public-domain crystallographic (`MgAl2O4`), biomolecular (`1CRN`), and `molnova mcp` workflows directly from the repository via `python paper/reproduce_joss_examples.py`:
 
 | Canonical System | Format & Scale | Task | MolNova Result | Reference / Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **PM6:NFA-C OPV Blend** | PDB (`321,554` atoms, `33.3 MB`) | Full load + RSS | **1.91 s** / **255.3 MB** | VMD 1.9.3: `3.25 s` / `484.6 MB` (**1.70× faster**, **-47.3% RSS**) |
 | **PM6:NFA-C OPV Blend** | PDB (`321,554` atoms) | OSC PCA + Dimer + Domain | **57.8 ms** | Herman $S$, $d_{\text{dom}}$, $O(N)$ dimers |
-| **TT4F NFA Dual-Cube ESP** | Dual `.cub` (`188` atoms, `179×123×80`) | 600 DPI WGSL Path Trace (64 SPP) | **0.90 s** (`1280×860`) | Embedded `kcal/mol` & `eV` colorbar + scale bar |
-| **Crambin (`1CRN`)** | PDBx/mmCIF (`327` atoms, 46 res) | Multi-layer `Cartoon` + `Spacefill` S | **0.88 s** (`1200×900`) | Native mmCIF + disulfide co-render |
-| **Spinel ($\text{MgAl}_2\text{O}_4$)** | CIF $Fd\bar{3}m$ (`80` sym. atoms) | 600 DPI WGSL Path Trace (64 SPP) | **0.98 s** (`1200×900`) | Space-group expansion + VESTA RGB cell + soft shadows |
+| **TT4F NFA Dual-Cube ESP** | Dual `.cub` (`188` atoms, `179×123×80`) | WGSL Path Trace (64 SPP, 600 DPI `pHYs`) | **0.90 s** (`1280×860`) | Embedded `kcal/mol` & `eV` colorbar + scale bar |
+| **Crambin (`1CRN`)** | PDBx/mmCIF (`327` atoms, 46 res) | Multi-layer `Cartoon` + `Spacefill` S | **0.88 s** (`1200×900`) | Native mmCIF + disulfide co-render (`paper/examples/`) |
+| **Spinel ($\text{MgAl}_2\text{O}_4$)** | CIF $Fd\bar{3}m$ (`80` sym. atoms) | WGSL Path Trace (64 SPP, 600 DPI `pHYs`) | **0.98 s** (`1200×900`) | Space-group expansion + VESTA RGB cell (`paper/examples/`) |
 
 : Real-world performance and rendering benchmarks of MolNova v4.3.5 across organic-semiconductor, quantum-chemical volumetric, biomolecular, and crystallographic systems.
 
