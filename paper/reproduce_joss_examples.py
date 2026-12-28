@@ -85,6 +85,19 @@ def verify_mcp_inspect(molnova_bin: str, examples_dir: Path) -> dict:
             "method": "tools/call",
             "params": {"name": "inspect_structure", "arguments": {"path": "MgAl2O4_spinel.cif"}},
         },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "analyze_cube_esp",
+                "arguments": {
+                    "density_cube": "CH3Cl_density.cub",
+                    "esp_cube": "CH3Cl_totesp.cub",
+                    "isovalue": 0.001,
+                },
+            },
+        },
     ]
     for r in reqs:
         proc.stdin.write(json.dumps(r) + "\n")
@@ -97,10 +110,17 @@ def verify_mcp_inspect(molnova_bin: str, examples_dir: Path) -> dict:
         if line:
             obj = json.loads(line)
             resps[obj.get("id")] = obj
-    rc = proc.wait(timeout=30)
-    if rc != 0 or resps.get(2, {}).get("result", {}).get("isError") is not False:
+    rc = proc.wait(timeout=60)
+    if (
+        rc != 0
+        or resps.get(2, {}).get("result", {}).get("isError") is not False
+        or resps.get(3, {}).get("result", {}).get("isError") is not False
+    ):
         raise RuntimeError(f"molnova mcp check failed (rc={rc}): {resps}")
-    return resps[2]["result"]["structuredContent"]
+    return {
+        "structure": resps[2]["result"]["structuredContent"],
+        "esp": resps[3]["result"]["structuredContent"],
+    }
 
 
 def main() -> None:
@@ -114,7 +134,9 @@ def main() -> None:
     examples_dir = Path(__file__).resolve().parent / "examples"
     crambin = examples_dir / "1CRN.cif"
     spinel = examples_dir / "MgAl2O4_spinel.cif"
-    if not crambin.is_file() or not spinel.is_file():
+    ch3cl_dens = examples_dir / "CH3Cl_density.cub"
+    ch3cl_esp = examples_dir / "CH3Cl_totesp.cub"
+    if not all(p.is_file() for p in (crambin, spinel, ch3cl_dens, ch3cl_esp)):
         raise SystemExit(f"Expected bundled examples in {examples_dir}")
 
     ver = subprocess.check_output([molnova_bin, "--version"], text=True).strip()
@@ -194,11 +216,68 @@ def main() -> None:
             f"{t_sp:.2f} s ({sz_sp:,} bytes)"
         )
 
-        # 3. Built-in fail-closed stdio MCP verification
-        info = verify_mcp_inspect(molnova_bin, examples_dir)
+        # 3. CH3Cl dual-Cube ESP (sigma-hole) WGSL Path Trace with embedded dual-unit colorbar
+        ch3cl_scene = out_dir / "ch3cl_esp_pathtrace.scene.v1.json"
+        shutil.copy2(ch3cl_dens, out_dir / "CH3Cl_density.cub")
+        shutil.copy2(ch3cl_esp, out_dir / "CH3Cl_totesp.cub")
+        ch3cl_scene.write_text(
+            json.dumps(
+                {
+                    "schema": "molnova.scene.v1",
+                    "title": "CH3Cl Dual-Cube ESP (sigma-hole) WGSL Path Trace",
+                    "background": "white",
+                    "projection": "orthographic",
+                    "resolution": [1200, 900],
+                    "dpi": 600,
+                    "lighting": {
+                        "style": "glossy-metallic",
+                        "renderer": "pathtrace",
+                        "spp": args.spp,
+                        "bounces": 2,
+                    },
+                    "camera": {"rotate_xyz_deg": [15.0, 30.0, 0.0]},
+                    "inputs": {
+                        "volumetric_cubes": [
+                            {
+                                "path": "CH3Cl_density.cub",
+                                "color_cube": "CH3Cl_totesp.cub",
+                                "isovalue": 0.001,
+                                "colormap": "bwr",
+                                "range": [-0.03, 0.03],
+                                "material": "edgy_glass",
+                            }
+                        ]
+                    },
+                    "overlays": {
+                        "show_colorbar": True,
+                        "show_scale_bar": True,
+                        "colorbar_unit": "kcal/mol",
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        t_esp, sz_esp = run_scene(molnova_bin, ch3cl_scene, out_dir / "ch3cl_esp_pathtrace.png")
+        print(
+            f"[PASS] CH3Cl Dual-Cube ESP WGSL Path Trace ({args.spp} SPP): "
+            f"{t_esp:.2f} s ({sz_esp:,} bytes)"
+        )
+
+        # 4. Built-in fail-closed stdio MCP verification (structure + Module-12 ESP descriptors)
+        mcp = verify_mcp_inspect(molnova_bin, examples_dir)
+        info = mcp["structure"]
+        esp = mcp["esp"]
         print(
             f"[PASS] molnova mcp inspect_structure (MgAl2O4_spinel.cif): "
-            f"atoms={info.get('atom_count')}, formula={info.get('formula')}"
+            f"atoms={info.get('atom_count')}"
+        )
+        print(
+            f"[PASS] molnova mcp analyze_cube_esp (CH3Cl): "
+            f"A_tot={esp.get('surface_area_ang2'):.2f} A^2, "
+            f"V_s_max={esp.get('v_s_max_kcal_mol'):+.2f} kcal/mol, "
+            f"V_s_min={esp.get('v_s_min_kcal_mol'):+.2f} kcal/mol, "
+            f"MPI={esp.get('mpi_kcal_mol'):.2f} kcal/mol"
         )
     finally:
         if tmp_ctx is not None:

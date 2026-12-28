@@ -56,7 +56,7 @@ MolNova is organized into six core workspace crates (`molnova-core`, `molnova-io
 
 MolNova enforces strict scientific honesty (`unit tests pass != scientific correctness`). All quantitative kernels are cross-checked against analytical oracles and external software (`MDAnalysis` [@gowers2016mdanalysis] / `libxdrfile` XTC bitstreams within $\le 0.002\text{ \AA}$, Multiwfn Module-12 ESP definitions [@lu2012multiwfn], and live GROMACS 2026.3 VMD-IMD v2 streaming). Approximate methods—including backbone heuristic secondary structure (`is_dssp = false`) and voxelized OSC interface contact proxies (`is_heuristic_proxy = true`)—are explicitly tagged in API responses and documentation.
 
-As shown in \autoref{fig:esp_pathtrace} and Table 1, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12). Reviewers can reproduce the public-domain crystallographic (`MgAl2O4`), biomolecular (`1CRN`), and `molnova mcp` workflows directly from the repository via `python paper/reproduce_joss_examples.py`:
+As shown in \autoref{fig:esp_pathtrace} and Table 1, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12). Reviewers can reproduce the public-domain crystallographic (`MgAl2O4`), biomolecular (`1CRN` [@teeter1984crambin]), dual-Cube electrostatic potential (`CH3Cl` $\sigma$-hole ESP), and `molnova mcp` workflows completely offline from the repository via `python paper/reproduce_joss_examples.py`:
 
 | Canonical System | Format & Scale | Task | MolNova Result | Reference / Notes |
 | :--- | :--- | :--- | :--- | :--- |
