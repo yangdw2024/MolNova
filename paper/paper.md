@@ -50,13 +50,13 @@ MolNova is organized into six decoupled workspace crates (`molnova-core`, `molno
 - **Parallel Volumetric & Bond Kernels (`rayon`)**: Marching Cubes isosurface extraction (`volume.rs`) parallelizes across spatial chunks and X-slabs, applies volume-preserving Taubin smoothing [@taubin1995signal] with post-smooth scalar resampling, and enforces VRAM budget guards. Covalent bond inference (`bond_infer.rs`) uses a parallel 3D spatial-hash grid with periodic boundary condition (PBC) wrapping verified against brute-force reference oracles.
 - **Interoperability & MCP Automation (`scene_contract.rs`, `molviewspec.rs`, `mcp.rs`, `vmd_tcl.rs`)**: Supports declarative `molnova.scene.v1` JSON manifests, read-only `MolViewSpec` (`.mvsj`) state trees [@midlik2025molviewspec] (offline-enforced), bounded safe VMD-Tcl control flow (`for`/`foreach`/`if`/`expr` with hard step caps), `ecofig.style.v1` ACS/Nature SVG and LaTeX/Word table exports, and a 6-tool fail-closed stdio MCP server (`molnova mcp --root-dir <DIR>`) enabling direct 600 DPI handoff from external wavefunction workspaces and AI agents.
 
-![MolNova v4.3.5 universal WGSL compute BVH path-traced render (64 SPP, 2-bounce diffuse GI, 600 DPI, 0.90 s on RTX 5060 Ti) of an authentic 188-atom non-fullerene acceptor (TT4F) dual-Cube electrostatic potential surface (179 × 123 × 80 voxels, $\rho = 0.001$ a.u.) with Taubin-smoothed `EdgyGlass` translucency, embedded dual-unit colorbar, and world-space scale bar.](fig1_pathtrace_esp.png){#fig:esp_pathtrace}
+![MolNova v4.3.5 universal WGSL compute BVH path-traced render (64 SPP, 2-bounce diffuse GI, 600 DPI, 0.90 s on RTX 5060 Ti) of an authentic 188-atom non-fullerene acceptor (TT4F) dual-Cube electrostatic potential surface (179 × 123 × 80 voxels, $\rho = 0.001$ a.u.) with Taubin-smoothed `EdgyGlass` translucency, embedded dual-unit colorbar, and world-space scale bar.](fig1_pathtrace_esp.png){#fig:esp_pathtrace width="95%"}
 
 # Verification and Benchmarks
 
 MolNova enforces strict scientific honesty (`unit tests pass != scientific correctness`). All quantitative kernels are cross-checked against analytical oracles and external software (`MDAnalysis` [@gowers2016mdanalysis] / `libxdrfile` XTC bitstreams within $\le 0.002\text{ \AA}$, Multiwfn Module-12 ESP definitions [@lu2012multiwfn], and live GROMACS 2026.3 VMD-IMD v2 streaming). Approximate methods—including backbone heuristic secondary structure (`is_dssp = false`) and voxelized OSC interface contact proxies (`is_heuristic_proxy = true`)—are explicitly tagged in API responses and documentation.
 
-As shown in \autoref{fig:esp_pathtrace} and \autoref{tbl:benchmarks}, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12):
+As shown in \autoref{fig:esp_pathtrace} and Table 1, real-world benchmarks across four canonical systems were measured on Windows 10 x64 (AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12):
 
 | Canonical System | Format & Scale | Task | MolNova Result | Reference / Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -66,7 +66,7 @@ As shown in \autoref{fig:esp_pathtrace} and \autoref{tbl:benchmarks}, real-world
 | **Crambin (`1CRN`)** | PDBx/mmCIF (`327` atoms, 46 res) | Multi-layer `Cartoon` + `Spacefill` S | **0.88 s** (`1200×900`) | Native mmCIF + disulfide co-render |
 | **Spinel ($\text{MgAl}_2\text{O}_4$)** | CIF $Fd\bar{3}m$ (`80` sym. atoms) | 600 DPI WGSL Path Trace (64 SPP) | **0.98 s** (`1200×900`) | Space-group expansion + VESTA RGB cell + soft shadows |
 
-: Real-world performance and rendering benchmarks of MolNova v4.3.5 across organic-semiconductor, quantum-chemical volumetric, biomolecular, and crystallographic systems. {#tbl:benchmarks}
+: Real-world performance and rendering benchmarks of MolNova v4.3.5 across organic-semiconductor, quantum-chemical volumetric, biomolecular, and crystallographic systems.
 
 Automated continuous integration validates MolNova on three operating systems (`ubuntu-latest` Mesa Lavapipe Vulkan, `windows-latest` D3D12 WARP, and `macos-latest` Apple Metal), executing workspace unit tests, `clippy -D warnings`, a 15-case scientific CLI validation matrix (including negative path-traversal and NaN/OOM cube guards), and `GLIBC <= 2.28` binary portability checks.
 
