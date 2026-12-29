@@ -200,12 +200,136 @@ pub struct XtcReader<R> {
     title: String,
 }
 
+const XTC_IDX_MAGIC: &[u8; 8] = b"MNXTCIDX";
+const XTC_IDX_VERSION: u32 = 1;
+const XTC_IDX_HEADER_LEN: usize = 44;
+const XTC_IDX_ENTRY_LEN: usize = 29;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn sidecar_index_path(xtc_path: &Path) -> std::path::PathBuf {
+    let mut os = xtc_path.as_os_str().to_os_string();
+    os.push(".idx");
+    std::path::PathBuf::from(os)
+}
+
+fn file_fingerprint(file: &File) -> Option<(u64, u64)> {
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((len, mtime))
+}
+
+fn load_sidecar_index(idx_path: &Path, expected_len: u64, expected_mtime: u64) -> Option<Vec<FrameIndexEntry>> {
+    let data = std::fs::read(idx_path).ok()?;
+    if data.len() < XTC_IDX_HEADER_LEN {
+        return None;
+    }
+    if &data[0..8] != XTC_IDX_MAGIC {
+        return None;
+    }
+    let ver = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let len = u64::from_le_bytes(data[12..20].try_into().ok()?);
+    let mtime = u64::from_le_bytes(data[20..28].try_into().ok()?);
+    let count = u64::from_le_bytes(data[28..36].try_into().ok()?) as usize;
+    let stored_hash = u64::from_le_bytes(data[36..44].try_into().ok()?);
+    if ver != XTC_IDX_VERSION || len != expected_len || mtime != expected_mtime {
+        return None;
+    }
+    let payload_len = count.checked_mul(XTC_IDX_ENTRY_LEN)?;
+    if data.len() != XTC_IDX_HEADER_LEN + payload_len {
+        return None;
+    }
+    let payload = &data[44..];
+    if fnv1a_64(payload) != stored_hash {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for chunk in payload.as_chunks::<XTC_IDX_ENTRY_LEN>().0 {
+        let byte_offset = u64::from_le_bytes(chunk[0..8].try_into().ok()?);
+        let step = i32::from_le_bytes(chunk[8..12].try_into().ok()?);
+        let time_ps = f64::from_le_bytes(chunk[12..20].try_into().ok()?);
+        let natoms = u64::from_le_bytes(chunk[20..28].try_into().ok()?) as usize;
+        let has_lsize_prefix = chunk[28] != 0;
+        if byte_offset >= expected_len || !time_ps.is_finite() {
+            return None;
+        }
+        out.push(FrameIndexEntry {
+            byte_offset,
+            step,
+            time_ps,
+            natoms,
+            has_lsize_prefix,
+        });
+    }
+    Some(out)
+}
+
+fn save_sidecar_index(
+    idx_path: &Path,
+    file_len: u64,
+    mtime_secs: u64,
+    entries: &[FrameIndexEntry],
+) {
+    let mut payload = Vec::with_capacity(entries.len() * XTC_IDX_ENTRY_LEN);
+    for e in entries {
+        payload.extend_from_slice(&e.byte_offset.to_le_bytes());
+        payload.extend_from_slice(&e.step.to_le_bytes());
+        payload.extend_from_slice(&e.time_ps.to_le_bytes());
+        payload.extend_from_slice(&(e.natoms as u64).to_le_bytes());
+        payload.push(u8::from(e.has_lsize_prefix));
+    }
+    let hash = fnv1a_64(&payload);
+    let mut buf = Vec::with_capacity(44 + payload.len());
+    buf.extend_from_slice(XTC_IDX_MAGIC);
+    buf.extend_from_slice(&XTC_IDX_VERSION.to_le_bytes());
+    buf.extend_from_slice(&file_len.to_le_bytes());
+    buf.extend_from_slice(&mtime_secs.to_le_bytes());
+    buf.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&hash.to_le_bytes());
+    buf.extend_from_slice(&payload);
+
+    let tmp_path = {
+        let mut os = idx_path.as_os_str().to_os_string();
+        os.push(".tmp");
+        std::path::PathBuf::from(os)
+    };
+    if std::fs::write(&tmp_path, &buf).is_ok() {
+        let _ = std::fs::rename(&tmp_path, idx_path);
+    }
+}
+
 impl XtcReader<BufReader<File>> {
-    /// 打开文件并扫描构建帧索引（F6-01 / P5-02 契约函数）
+    /// 打开文件并优先复用经过校验的磁盘侧车偏移索引 `<file>.idx`（失效/损坏自动回退全量扫描）。
     pub fn open(path: &Path) -> Result<Self, TrajectoryError> {
         let file = File::open(path).map_err(|e| TrajectoryError::Io(e.to_string()))?;
+        let fp = file_fingerprint(&file);
+        let idx_path = sidecar_index_path(path);
         let mut reader = BufReader::new(file);
-        let index = Self::scan_index(&mut reader)?;
+
+        let index = if let Some((file_len, mtime_secs)) = fp {
+            if let Some(cached) = load_sidecar_index(&idx_path, file_len, mtime_secs) {
+                cached
+            } else {
+                let scanned = Self::scan_index(&mut reader)?;
+                save_sidecar_index(&idx_path, file_len, mtime_secs, &scanned);
+                scanned
+            }
+        } else {
+            Self::scan_index(&mut reader)?
+        };
         let atom_count = index.first().map(|e| e.natoms).unwrap_or(0);
         let title = path
             .file_name()
@@ -820,6 +944,7 @@ mod p5_02_tests {
     use molnova_core::atom::{ElementIndex, PositionAngstrom};
     use molnova_core::molecule::Molecule;
     use std::io::Cursor;
+    use std::path::PathBuf;
 
     fn fixture_dir() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -993,5 +1118,37 @@ mod p5_02_tests {
         short_stream[92..96].copy_from_slice(&[0xFF, 0x00, 0x00, 0x00]);
         let mut r_short = XtcReader::new(Cursor::new(short_stream)).expect("header ok");
         assert!(r_short.read_frame(0).is_err());
+    }
+
+    #[test]
+    fn xtc_sidecar_index_cache_roundtrip_and_corruption_fallback() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/trajectory/golden_mda_libxdrfile_20atoms_4frames.xtc");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let xtc_path = dir.path().join("sample.xtc");
+        let idx_path = sidecar_index_path(&xtc_path);
+        std::fs::copy(&fixture, &xtc_path).expect("copy golden xtc");
+
+        // 1. First open scans & persists valid sidecar `.idx`
+        let mut r1 = XtcReader::open(&xtc_path).expect("first open");
+        assert_eq!(r1.frame_count(), 4);
+        assert!(idx_path.is_file(), "sidecar index should be written");
+        let f1 = r1.read_frame(1).expect("read frame 1");
+
+        // 2. Second open reuses sidecar `.idx`
+        let mut r2 = XtcReader::open(&xtc_path).expect("cached open");
+        assert_eq!(r2.frame_count(), 4);
+        let f1_cached = r2.read_frame(1).expect("cached read frame 1");
+        assert!((f1_cached.time_ps - f1.time_ps).abs() < 1e-6);
+        assert_eq!(f1_cached.positions.len(), 20);
+
+        // 3. Corrupt sidecar bytes -> transparent fallback to full scan (never fails!)
+        let mut corrupt = std::fs::read(&idx_path).expect("read idx");
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xFF;
+        std::fs::write(&idx_path, &corrupt).expect("corrupt idx");
+        let mut r3 = XtcReader::open(&xtc_path).expect("fallback open after corrupt idx");
+        assert_eq!(r3.frame_count(), 4);
+        assert!((r3.read_frame(1).expect("f1").time_ps - f1.time_ps).abs() < 1e-6);
     }
 }

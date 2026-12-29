@@ -153,6 +153,48 @@ pub fn unwrap_molecule_atoms(
         .collect()
 }
 
+/// Unwrap all atoms of every canonical molecule in-place so cross-box PBC bonds
+/// never stretch visually during interactive MD trajectory playback.
+/// Safe no-op when `cell` is absent or singular.
+pub fn unwrap_frame_positions_pbc_whole(
+    mol: &Molecule,
+    positions: &mut [[f32; 3]],
+    cell: Option<&UnitCell>,
+) {
+    let Some(c) = cell else {
+        return;
+    };
+    let n = mol.atoms.len();
+    if n == 0 || positions.len() != n {
+        return;
+    }
+    let groups = group_canonical_molecules(mol);
+    for g in groups {
+        if g.atoms.len() <= 1 {
+            continue;
+        }
+        let anchor_idx = g.atoms[0];
+        let anchor = [
+            positions[anchor_idx][0] as f64,
+            positions[anchor_idx][1] as f64,
+            positions[anchor_idx][2] as f64,
+        ];
+        for &idx in &g.atoms[1..] {
+            let p = [
+                positions[idx][0] as f64,
+                positions[idx][1] as f64,
+                positions[idx][2] as f64,
+            ];
+            let d = min_image_delta(anchor, p, Some(c), true);
+            positions[idx] = [
+                (anchor[0] + d[0]) as f32,
+                (anchor[1] + d[1]) as f32,
+                (anchor[2] + d[2]) as f32,
+            ];
+        }
+    }
+}
+
 // ============================================================================
 // Canonical Molecule Grouping (Merges Packmol split tail residues like DON+DO)
 // ============================================================================
@@ -506,5 +548,30 @@ mod tests {
         assert!(osc_ms < 3000.0);
         assert!(nc.elapsed_ms < 3000.0);
         assert!(rdf.elapsed_ms < 3000.0);
+    }
+
+    #[test]
+    fn pbc_whole_unwraps_cross_box_bond_without_stretching() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "ETH");
+        let cell =
+            UnitCell::from_pdb_cryst1(50.0, 50.0, 50.0, 90.0, 90.0, 90.0).expect("valid box");
+        mol.cell = Some(cell);
+        for (name, pos) in [("C1", [0.2, 10.0, 10.0]), ("C2", [49.8, 10.0, 10.0])] {
+            let nm = mol.atom_names.intern(name);
+            mol.atoms.positions.extend_from_slice(&pos);
+            mol.atoms.elements.push(molnova_core::atom::ElementIndex(6));
+            mol.atoms.name_indices.push(nm);
+            mol.atoms.residue_indices.push(rs);
+            mol.atoms.chain_indices.push(ch);
+        }
+        let mut frame_pos = vec![[0.2f32, 10.0, 10.0], [49.8f32, 10.0, 10.0]];
+        unwrap_frame_positions_pbc_whole(&mol, &mut frame_pos, mol.cell.as_ref());
+        let dx = (frame_pos[1][0] - frame_pos[0][0]).abs();
+        assert!(
+            (dx - 0.4).abs() < 1e-3,
+            "expected unwrapped delta 0.4 A, got {dx}"
+        );
     }
 }

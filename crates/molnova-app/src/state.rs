@@ -159,9 +159,12 @@ pub struct AppState {
     pub pending_native_open_xvg: bool,
     pub pending_export_dimer: Option<(usize, crate::analysis::DimerExportFormat)>,
     pub pending_export_csv: Option<String>,
-    /// VESTA 超胞扩展倍率 (`a × b × c`) 与透明底出版导出开关
+    /// VESTA 超胞扩展倍率 (`a × b × c`)、实时 PBC 整分子去跨盒拉丝与透明底出版导出开关
     pub supercell: [u8; 3],
+    pub pbc_unwrap_playback: bool,
     pub export_transparent_bg: bool,
+    /// Multi-model scene container & Kabsch superimposition registry (`v4.3.7`).
+    pub models: crate::models::ModelManager,
     /// VMD + VESTA 分子类别分组显隐管理器与片段扩选器
     pub components: crate::components::ComponentManager,
     /// Multiwfn + VMD GPU 体数据等值面（轨道 / ESP / RDG）与量子化学联动工作台
@@ -297,7 +300,9 @@ impl AppState {
             pending_export_dimer: None,
             pending_export_csv: None,
             supercell: [1, 1, 1],
+            pbc_unwrap_playback: true,
             export_transparent_bg: false,
+            models: crate::models::ModelManager::new(),
             components: crate::components::ComponentManager::default(),
             qc_studio: crate::qc_studio::QcVolumeStudio::default(),
             pending_volume_rebuild: false,
@@ -843,21 +848,35 @@ impl AppState {
         self.apply_trajectory_frame();
     }
 
-    /// 应用当前轨迹帧坐标到权威 active_scene
+    /// 应用当前轨迹帧坐标到权威 active_scene（可选实时 PBC whole/unwrap 去跨盒拉丝）
     pub fn apply_trajectory_frame(&mut self) {
         if let Some(traj) = &self.trajectory
             && let Some(frame) = traj.current_frame()
             && let Some(scene) = &mut self.active_scene
         {
             let mol = Arc::make_mut(scene);
-            let atom_count = mol.atoms.len().min(frame.positions.len());
-            for i in 0..atom_count {
-                mol.atoms.positions[i * 3] = frame.positions[i][0] as f64;
-                mol.atoms.positions[i * 3 + 1] = frame.positions[i][1] as f64;
-                mol.atoms.positions[i * 3 + 2] = frame.positions[i][2] as f64;
-            }
             if let Some(cell) = frame.cell {
                 mol.cell = Some(cell);
+            }
+            let atom_count = mol.atoms.len().min(frame.positions.len());
+            if self.pbc_unwrap_playback && atom_count == mol.atoms.len() && mol.cell.is_some() {
+                let mut unwrapped = frame.positions.clone();
+                molnova_science::advanced_analysis::unwrap_frame_positions_pbc_whole(
+                    mol,
+                    &mut unwrapped,
+                    mol.cell.as_ref(),
+                );
+                for (i, p) in unwrapped.iter().enumerate() {
+                    mol.atoms.positions[i * 3] = p[0] as f64;
+                    mol.atoms.positions[i * 3 + 1] = p[1] as f64;
+                    mol.atoms.positions[i * 3 + 2] = p[2] as f64;
+                }
+            } else {
+                for i in 0..atom_count {
+                    mol.atoms.positions[i * 3] = frame.positions[i][0] as f64;
+                    mol.atoms.positions[i * 3 + 1] = frame.positions[i][1] as f64;
+                    mol.atoms.positions[i * 3 + 2] = frame.positions[i][2] as f64;
+                }
             }
             self.pending_upload = true;
         }

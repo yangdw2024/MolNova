@@ -28,6 +28,7 @@ pub mod input;
 pub mod layers;
 pub mod load_job;
 pub mod mcp;
+pub mod models;
 pub mod molviewspec;
 pub mod native_dialog;
 pub mod panels;
