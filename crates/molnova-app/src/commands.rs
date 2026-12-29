@@ -89,6 +89,33 @@ pub enum UndoableAction {
         before: bool,
         after: bool,
     },
+    LayersChanged {
+        before_enabled: bool,
+        after_enabled: bool,
+        before: Vec<crate::layers::VisualLayer>,
+        after: Vec<crate::layers::VisualLayer>,
+    },
+    StyleChanged {
+        before_palette: molnova_render::colors::ColorPalette,
+        after_palette: molnova_render::colors::ColorPalette,
+        before_shading: molnova_render::renderer::ShadingStyle,
+        after_shading: molnova_render::renderer::ShadingStyle,
+    },
+    IsosurfaceChanged {
+        slot_index: usize,
+        before_iso: f32,
+        after_iso: f32,
+        before_color_min: f32,
+        after_color_min: f32,
+        before_color_max: f32,
+        after_color_max: f32,
+        before_colormap: molnova_render::volume::SurfaceColorMap,
+        after_colormap: molnova_render::volume::SurfaceColorMap,
+    },
+    MeasurementsChanged {
+        before: Vec<crate::panels::measurement::MeasurementRecord>,
+        after: Vec<crate::panels::measurement::MeasurementRecord>,
+    },
 }
 
 /// 命令执行结果

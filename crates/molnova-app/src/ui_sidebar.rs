@@ -136,6 +136,148 @@ impl AppState {
 
                                     ui.add_space(8.0);
 
+                                    // 多模型对比与 Kabsch 刚体叠合卡片（v4.3.7）
+                                    if self.active_scene.is_some() {
+                                        self.sync_active_model_into_registry();
+                                        let mut set_active_id: Option<u64> = None;
+                                        let mut toggle_vis_id: Option<(u64, bool)> = None;
+                                        let mut remove_id: Option<u64> = None;
+                                        let mut align_id: Option<u64> = None;
+                                        let active_ref_id = self.models.active_model().map(|m| m.id);
+                                        crate::theme::studio_card(
+                                            ui,
+                                            dark,
+                                            Some(if zh {
+                                                "多模型对比 · Kabsch 叠合"
+                                            } else {
+                                                "Multi-Model · Kabsch Align"
+                                            }),
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .small_button(if zh {
+                                                            "+ 添加模型"
+                                                        } else {
+                                                            "+ Add Model"
+                                                        })
+                                                        .clicked()
+                                                    {
+                                                        self.pending_native_open_additional_model =
+                                                            true;
+                                                    }
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{} {}",
+                                                            self.models.len(),
+                                                            if zh { "个模型" } else { "models" }
+                                                        ))
+                                                        .small()
+                                                        .color(muted),
+                                                    );
+                                                });
+                                                ui.add_space(4.0);
+                                                for m in &self.models.models {
+                                                    let is_ref = active_ref_id == Some(m.id);
+                                                    ui.horizontal(|ui| {
+                                                        let mut vis = m.visible;
+                                                        if ui.checkbox(&mut vis, "").changed() {
+                                                            toggle_vis_id = Some((m.id, vis));
+                                                        }
+                                                        if ui
+                                                            .selectable_label(
+                                                                is_ref,
+                                                                format!(
+                                                                    "{} ({})",
+                                                                    m.name,
+                                                                    m.molecule.atom_count()
+                                                                ),
+                                                            )
+                                                            .on_hover_text(if zh {
+                                                                "设为参考模型 (Reference)"
+                                                            } else {
+                                                                "Set as active reference model"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            set_active_id = Some(m.id);
+                                                        }
+                                                        if !is_ref
+                                                            && let Some(_ref_id) = active_ref_id
+                                                        {
+                                                            if ui
+                                                                .small_button(if zh {
+                                                                    "叠合"
+                                                                } else {
+                                                                    "Align"
+                                                                })
+                                                                .on_hover_text(if zh {
+                                                                    "Kabsch 刚体叠合到当前参考模型"
+                                                                } else {
+                                                                    "Kabsch align onto reference model"
+                                                                })
+                                                                .clicked()
+                                                            {
+                                                                align_id = Some(m.id);
+                                                            }
+                                                            if ui.small_button("×").clicked() {
+                                                                remove_id = Some(m.id);
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                        );
+                                        if let Some((id, vis)) = toggle_vis_id {
+                                            self.models.set_visible(id, vis);
+                                            self.pending_upload = true;
+                                        }
+                                        if let Some(id) = set_active_id
+                                            && let Some(pos) =
+                                                self.models.models.iter().position(|m| m.id == id)
+                                        {
+                                            self.models.active_index = Some(pos);
+                                            self.active_scene = Some(std::sync::Arc::clone(
+                                                &self.models.models[pos].molecule,
+                                            ));
+                                            self.pending_upload = true;
+                                        }
+                                        if let Some(id) = remove_id {
+                                            self.models.remove_model(id);
+                                            self.pending_upload = true;
+                                        }
+                                        if let Some(mob_id) = align_id
+                                            && let Some(ref_id) =
+                                                self.models.active_model().map(|m| m.id)
+                                        {
+                                            match self.models.superimpose_onto_reference(
+                                                mob_id, ref_id, None, None,
+                                            ) {
+                                                Ok(res) => {
+                                                    self.status_toast = Some(if zh {
+                                                        format!(
+                                                            "Kabsch 叠合完成: RMSD = {:.4} Å",
+                                                            res.rmsd_angstrom
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Kabsch aligned: RMSD = {:.4} Å",
+                                                            res.rmsd_angstrom
+                                                        )
+                                                    });
+                                                    self.pending_upload = true;
+                                                }
+                                                Err(e) => {
+                                                    self.status_toast = Some(if zh {
+                                                        format!("叠合失败: {e}")
+                                                    } else {
+                                                        format!("Alignment failed: {e}")
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        ui.add_space(8.0);
+                                    }
+
                                     // 分子类别分组显隐 / 孤立 / 分层 + VESTA 超胞（对标 VMD + VESTA）
                                     if self.active_scene.is_some() {
                                         let mol_arc_c = self.active_scene.clone();
@@ -428,24 +570,61 @@ impl AppState {
                                                 });
 
                                                 ui.add_space(4.0);
+                                                let before_layers_enabled = self.multi_layer_enabled;
+                                                let before_layers_snapshot = self.layers.clone();
+                                                let layer_count = self.layers.len();
                                                 let mut remove_layer: Option<usize> = None;
+                                                let mut move_layer: Option<(usize, usize)> = None;
                                                 let mut layer_changed = false;
+                                                let mut layer_rects: Vec<egui::Rect> = Vec::with_capacity(layer_count);
                                                 for (idx, layer) in self.layers.iter_mut().enumerate() {
                                                     ui.push_id(idx, |ui| {
-                                                        egui::Frame::NONE
+                                                        let frame_resp = egui::Frame::NONE
                                                             .fill(if dark { egui::Color32::from_rgb(16, 21, 31) } else { egui::Color32::from_rgb(241, 245, 250) })
-                                                            .stroke(egui::Stroke::new(1.0, if dark { egui::Color32::from_rgb(44, 58, 82) } else { egui::Color32::from_rgb(203, 213, 225) }))
+                                                            .stroke(egui::Stroke::new(
+                                                                if self.dragging_layer_idx == Some(idx) { 1.6 } else { 1.0 },
+                                                                if self.dragging_layer_idx == Some(idx) {
+                                                                    accent
+                                                                } else if dark {
+                                                                    egui::Color32::from_rgb(44, 58, 82)
+                                                                } else {
+                                                                    egui::Color32::from_rgb(203, 213, 225)
+                                                                },
+                                                            ))
                                                             .corner_radius(egui::CornerRadius::same(6))
                                                             .inner_margin(egui::Margin::same(6))
                                                             .show(ui, |ui| {
                                                                 ui.horizontal(|ui| {
+                                                                    let handle = ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new("⋮⋮").monospace().color(muted),
+                                                                        )
+                                                                        .sense(egui::Sense::drag()),
+                                                                    ).on_hover_text(if zh { "拖拽调整图层顺序" } else { "Drag to reorder layer" });
+                                                                    if handle.drag_started() {
+                                                                        self.dragging_layer_idx = Some(idx);
+                                                                    }
                                                                     if ui.checkbox(&mut layer.enabled, "").changed() {
                                                                         layer_changed = true;
                                                                     }
-                                                                    ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(110.0));
+                                                                    ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(92.0));
                                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                                         if ui.small_button("×").clicked() {
                                                                             remove_layer = Some(idx);
+                                                                        }
+                                                                        if ui
+                                                                            .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
+                                                                            .on_hover_text(if zh { "下移图层" } else { "Move down" })
+                                                                            .clicked()
+                                                                        {
+                                                                            move_layer = Some((idx, idx + 1));
+                                                                        }
+                                                                        if ui
+                                                                            .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                                                            .on_hover_text(if zh { "上移图层" } else { "Move up" })
+                                                                            .clicked()
+                                                                        {
+                                                                            move_layer = Some((idx, idx - 1));
                                                                         }
                                                                     });
                                                                 });
@@ -506,8 +685,28 @@ impl AppState {
                                                                     layer_changed = true;
                                                                 }
                                                             });
+                                                        layer_rects.push(frame_resp.response.rect);
                                                     });
                                                     ui.add_space(4.0);
+                                                }
+                                                if let Some(drag_from) = self.dragging_layer_idx
+                                                    && ui.input(|i| i.pointer.any_released())
+                                                {
+                                                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                                                        && let Some(drop_to) = layer_rects.iter().position(|r| pos.y <= r.center().y)
+                                                    {
+                                                        move_layer = Some((drag_from, drop_to.min(layer_count.saturating_sub(1))));
+                                                    } else if ui.input(|i| i.pointer.interact_pos()).is_some()
+                                                        && layer_count > 1
+                                                    {
+                                                        move_layer = Some((drag_from, layer_count - 1));
+                                                    }
+                                                    self.dragging_layer_idx = None;
+                                                }
+                                                if let Some((from, to)) = move_layer
+                                                    && crate::layers::reorder_layer(&mut self.layers, from, to)
+                                                {
+                                                    layer_changed = true;
                                                 }
                                                 if let Some(i) = remove_layer
                                                     && self.layers.len() > 1
@@ -516,6 +715,7 @@ impl AppState {
                                                     layer_changed = true;
                                                 }
                                                 if layer_changed {
+                                                    self.record_layers_change(before_layers_enabled, before_layers_snapshot);
                                                     self.pending_upload = true;
                                                 }
                                             } else {

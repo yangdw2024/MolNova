@@ -391,6 +391,138 @@ impl MolNovaWindowApp {
                 }
 
                 // 处理导出高清 PNG 请求（支持 1x/2x/3x 超清、透明底 Alpha=0、晶胞框、ESP/轨道等值面与 SSAO）
+                if self.app.pending_export_gif || self.app.pending_export_mp4 {
+                    let export_mp4 = self.app.pending_export_mp4;
+                    self.app.pending_export_gif = false;
+                    self.app.pending_export_mp4 = false;
+                    let dialog_res = if export_mp4 {
+                        crate::native_dialog::pick_save_file_with_ext(
+                            "导出轨迹 MP4 动画 - MolNova",
+                            "MP4 Video",
+                            "mp4",
+                        )
+                    } else {
+                        crate::native_dialog::pick_save_file_with_ext(
+                            "导出轨迹 GIF 动画 - MolNova",
+                            "GIF Animation",
+                            "gif",
+                        )
+                    };
+                    if let (Some(path), Some(total_frames)) = (
+                        dialog_res,
+                        self.app.trajectory.as_ref().map(|t| t.frame_count()),
+                    )
+                        && total_frames > 1
+                    {
+                        let orig_idx = self.app.timeline_panel.current_frame;
+                        let max_frames = 120usize;
+                        let step = total_frames.div_ceil(max_frames).max(1);
+                        let (out_w, out_h) = if export_mp4 { (960u32, 540u32) } else { (640u32, 360u32) };
+                        let mut frames_rgba: Vec<Vec<u8>> = Vec::new();
+                        renderer.camera = self.app.camera.clone();
+                        renderer.camera.aspect = out_w as f32 / out_h as f32;
+                        renderer.ssao_enabled = self.app.ssao_enabled;
+                        let cell_exp = if self.app.show_unit_cell {
+                            self.gpu_unit_cell.as_ref()
+                        } else {
+                            None
+                        };
+                        let mut fi = 0usize;
+                        while fi < total_frames {
+                            if let Some(traj) = &mut self.app.trajectory
+                                && traj.seek(fi).is_err()
+                            {
+                                fi += step;
+                                continue;
+                            }
+                            self.app.apply_trajectory_frame();
+                            if let Some(mol) = &self.app.active_scene {
+                                let (pt_atoms, pt_bonds, _) = crate::layers::compile_layers_cpu(
+                                    mol,
+                                    &[crate::layers::VisualLayer {
+                                        name: "Anim".to_string(),
+                                        enabled: true,
+                                        selection_expr: "all".to_string(),
+                                        draw_mode: crate::layers::LayerDrawMode::BallStick,
+                                        palette: self.app.color_palette,
+                                        use_custom_color: false,
+                                        custom_rgb: [56, 189, 248],
+                                        atom_scale: 0.9,
+                                        bond_radius: self.app.bond_radius,
+                                        opacity: 1.0,
+                                    }],
+                                    &self.app.custom_colors,
+                                    Some(&self.app.selection),
+                                    &self.app.selection_panel.hidden_atoms,
+                                    &self.app.soft_deleted_atoms,
+                                    self.app.hide_hydrogens,
+                                );
+                                if let Ok(frame_scene) =
+                                    GpuScene::upload_atoms(&ctx.device, &ctx.queue, &pt_atoms)
+                                {
+                                    let frame_bonds =
+                                        molnova_render::bonds::GpuBondBuffer::from_raw_parts(
+                                            &ctx.device,
+                                            &pt_bonds,
+                                            &[],
+                                        );
+                                    if let Ok(rgba) = renderer.render_scene_offscreen_rgba8_with_dpi(
+                                        ctx,
+                                        &frame_scene,
+                                        Some(&frame_bonds),
+                                        cell_exp,
+                                        self.gpu_volume.as_ref(),
+                                        (out_w, out_h),
+                                        false,
+                                        None,
+                                        None,
+                                    ) {
+                                        frames_rgba.push(rgba);
+                                    }
+                                }
+                            }
+                            fi += step;
+                        }
+                        if let Some(traj) = &mut self.app.trajectory {
+                            let _ = traj.seek(orig_idx);
+                        }
+                        self.app.apply_trajectory_frame();
+                        self.app.pending_upload = true;
+
+                        let fps = (self.app.timeline_panel.playback_speed * 12.0).clamp(4.0, 30.0);
+                        let res = if export_mp4 {
+                            crate::video_export::export_mp4_via_ffmpeg(
+                                &frames_rgba,
+                                out_w,
+                                out_h,
+                                fps,
+                                &path,
+                            )
+                            .map(|()| format!("已导出 MP4 ({} 帧): {}", frames_rgba.len(), path.display()))
+                        } else {
+                            crate::video_export::export_gif89a_file(
+                                &frames_rgba,
+                                out_w as u16,
+                                out_h as u16,
+                                fps,
+                                &path,
+                            )
+                            .map(|bytes| {
+                                format!(
+                                    "已导出 GIF ({} 帧, {:.1} KB): {}",
+                                    frames_rgba.len(),
+                                    bytes as f64 / 1024.0,
+                                    path.display()
+                                )
+                            })
+                        };
+                        match res {
+                            Ok(msg) => self.app.status_toast = Some(msg),
+                            Err(e) => self.app.status_toast = Some(format!("动画导出失败: {e}")),
+                        }
+                    }
+                }
+
                 if self.app.pending_native_export_png {
                     self.app.pending_native_export_png = false;
                     if let (Some(scene), Some(path)) = (

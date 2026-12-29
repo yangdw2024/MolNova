@@ -165,6 +165,10 @@ pub struct AppState {
     pub export_transparent_bg: bool,
     /// Multi-model scene container & Kabsch superimposition registry (`v4.3.7`).
     pub models: crate::models::ModelManager,
+    pub pending_native_open_additional_model: bool,
+    pub pending_export_gif: bool,
+    pub pending_export_mp4: bool,
+    pub dragging_layer_idx: Option<usize>,
     /// VMD + VESTA 分子类别分组显隐管理器与片段扩选器
     pub components: crate::components::ComponentManager,
     /// Multiwfn + VMD GPU 体数据等值面（轨道 / ESP / RDG）与量子化学联动工作台
@@ -303,6 +307,10 @@ impl AppState {
             pbc_unwrap_playback: true,
             export_transparent_bg: false,
             models: crate::models::ModelManager::new(),
+            pending_native_open_additional_model: false,
+            pending_export_gif: false,
+            pending_export_mp4: false,
+            dragging_layer_idx: None,
             components: crate::components::ComponentManager::default(),
             qc_studio: crate::qc_studio::QcVolumeStudio::default(),
             pending_volume_rebuild: false,
@@ -799,6 +807,49 @@ impl AppState {
             UndoableAction::SsaoToggled { before, .. } => {
                 self.ssao_enabled = *before;
             }
+            UndoableAction::LayersChanged {
+                before_enabled,
+                before,
+                ..
+            } => {
+                self.multi_layer_enabled = *before_enabled;
+                self.layers = before.clone();
+                self.pending_upload = true;
+            }
+            UndoableAction::StyleChanged {
+                before_palette,
+                before_shading,
+                ..
+            } => {
+                self.color_palette = *before_palette;
+                self.shading_style = *before_shading;
+                self.pending_upload = true;
+            }
+            UndoableAction::IsosurfaceChanged {
+                slot_index,
+                before_iso,
+                before_color_min,
+                before_color_max,
+                before_colormap,
+                ..
+            } => {
+                if let Some(slot) = self.qc_studio.slots.get_mut(*slot_index) {
+                    slot.isovalue = *before_iso;
+                    slot.color_min_au = *before_color_min;
+                    slot.color_max_au = *before_color_max;
+                    slot.colormap = *before_colormap;
+                }
+                if self.qc_studio.active_slot_idx == *slot_index {
+                    self.qc_studio.isovalue = *before_iso;
+                    self.qc_studio.color_min_au = *before_color_min;
+                    self.qc_studio.color_max_au = *before_color_max;
+                    self.qc_studio.colormap = *before_colormap;
+                }
+                self.pending_volume_rebuild = true;
+            }
+            UndoableAction::MeasurementsChanged { before, .. } => {
+                self.measurement_panel.records = before.clone();
+            }
         }
         self.commands.redo_stack.push(action);
         true
@@ -835,6 +886,49 @@ impl AppState {
             }
             UndoableAction::SsaoToggled { after, .. } => {
                 self.ssao_enabled = *after;
+            }
+            UndoableAction::LayersChanged {
+                after_enabled,
+                after,
+                ..
+            } => {
+                self.multi_layer_enabled = *after_enabled;
+                self.layers = after.clone();
+                self.pending_upload = true;
+            }
+            UndoableAction::StyleChanged {
+                after_palette,
+                after_shading,
+                ..
+            } => {
+                self.color_palette = *after_palette;
+                self.shading_style = *after_shading;
+                self.pending_upload = true;
+            }
+            UndoableAction::IsosurfaceChanged {
+                slot_index,
+                after_iso,
+                after_color_min,
+                after_color_max,
+                after_colormap,
+                ..
+            } => {
+                if let Some(slot) = self.qc_studio.slots.get_mut(*slot_index) {
+                    slot.isovalue = *after_iso;
+                    slot.color_min_au = *after_color_min;
+                    slot.color_max_au = *after_color_max;
+                    slot.colormap = *after_colormap;
+                }
+                if self.qc_studio.active_slot_idx == *slot_index {
+                    self.qc_studio.isovalue = *after_iso;
+                    self.qc_studio.color_min_au = *after_color_min;
+                    self.qc_studio.color_max_au = *after_color_max;
+                    self.qc_studio.colormap = *after_colormap;
+                }
+                self.pending_volume_rebuild = true;
+            }
+            UndoableAction::MeasurementsChanged { after, .. } => {
+                self.measurement_panel.records = after.clone();
             }
         }
         self.commands.undo_stack.push(action);
@@ -1247,6 +1341,63 @@ impl AppState {
         Ok(())
     }
 
+    /// Ensure the active molecule is registered in `self.models` for multi-model comparison/alignment.
+    pub fn sync_active_model_into_registry(&mut self) {
+        if self.models.is_empty()
+            && let Some(mol) = self.active_scene.clone()
+        {
+            let name = self.molecule_name().to_string();
+            let src_path = self.last_attempted_path.clone();
+            self.models.replace_active(name, mol, src_path);
+        }
+    }
+
+    /// Record a layer stack edit onto the undo stack.
+    pub fn record_layers_change(
+        &mut self,
+        before_enabled: bool,
+        before: Vec<crate::layers::VisualLayer>,
+    ) {
+        if before_enabled != self.multi_layer_enabled || before != self.layers {
+            self.commands.push_undoable(UndoableAction::LayersChanged {
+                before_enabled,
+                after_enabled: self.multi_layer_enabled,
+                before,
+                after: self.layers.clone(),
+            });
+        }
+    }
+
+    /// Record a color palette / shading style edit onto the undo stack.
+    pub fn record_style_change(
+        &mut self,
+        before_palette: molnova_render::colors::ColorPalette,
+        before_shading: molnova_render::renderer::ShadingStyle,
+    ) {
+        if before_palette != self.color_palette || before_shading != self.shading_style {
+            self.commands.push_undoable(UndoableAction::StyleChanged {
+                before_palette,
+                after_palette: self.color_palette,
+                before_shading,
+                after_shading: self.shading_style,
+            });
+        }
+    }
+
+    /// Record a measurements list edit onto the undo stack.
+    pub fn record_measurements_change(
+        &mut self,
+        before: Vec<crate::panels::measurement::MeasurementRecord>,
+    ) {
+        if before != self.measurement_panel.records {
+            self.commands
+                .push_undoable(UndoableAction::MeasurementsChanged {
+                    before,
+                    after: self.measurement_panel.records.clone(),
+                });
+        }
+    }
+
     /// 端到端同步加载真实 GRO 并初始化相机 fit bounds（供 E2E 测试与首帧验证）
     pub fn e2e_open_gro_real(&mut self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         let path = path.as_ref();
@@ -1261,5 +1412,85 @@ impl AppState {
         let max_f32 = [max_b[0] as f32, max_b[1] as f32, max_b[2] as f32];
         self.camera.fit_bounds(min_f32, max_f32);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod undo_ext_tests {
+    use super::*;
+    use crate::panels::measurement::{MeasureKind, MeasurementRecord};
+    use molnova_render::colors::ColorPalette;
+    use molnova_render::renderer::ShadingStyle;
+    use molnova_render::volume::SurfaceColorMap;
+
+    #[test]
+    fn undo_redo_covers_layers_style_isosurface_and_measurements() {
+        let mut app = AppState::new();
+
+        // 1. Layers undo/redo
+        let before_en = app.multi_layer_enabled;
+        let before_layers = app.layers.clone();
+        app.multi_layer_enabled = true;
+        app.layers.push(crate::layers::VisualLayer {
+            name: "Halogens".into(),
+            ..Default::default()
+        });
+        app.record_layers_change(before_en, before_layers.clone());
+        assert!(app.undo_action());
+        assert_eq!(app.multi_layer_enabled, before_en);
+        assert_eq!(app.layers, before_layers);
+        assert!(app.redo_action());
+        assert!(app.multi_layer_enabled);
+        assert_eq!(app.layers.len(), before_layers.len() + 1);
+
+        // 2. Style (palette + shading) undo/redo
+        let b_pal = app.color_palette;
+        let b_shd = app.shading_style;
+        app.color_palette = ColorPalette::ClassicJmol;
+        app.shading_style = ShadingStyle::GlossyMetallic;
+        app.record_style_change(b_pal, b_shd);
+        assert!(app.undo_action());
+        assert_eq!(app.color_palette, b_pal);
+        assert_eq!(app.shading_style, b_shd);
+        assert!(app.redo_action());
+        assert_eq!(app.color_palette, ColorPalette::ClassicJmol);
+        assert_eq!(app.shading_style, ShadingStyle::GlossyMetallic);
+
+        // 3. Isosurface undo/redo
+        app.qc_studio.isovalue = 0.05;
+        app.qc_studio.colormap = SurfaceColorMap::BwrEsp;
+        app.commands.push_undoable(UndoableAction::IsosurfaceChanged {
+            slot_index: 0,
+            before_iso: 0.02,
+            after_iso: 0.05,
+            before_color_min: -0.05,
+            after_color_min: -0.08,
+            before_color_max: 0.05,
+            after_color_max: 0.08,
+            before_colormap: SurfaceColorMap::Viridis,
+            after_colormap: SurfaceColorMap::BwrEsp,
+        });
+        assert!(app.undo_action());
+        assert!((app.qc_studio.isovalue - 0.02).abs() < 1e-6);
+        assert_eq!(app.qc_studio.colormap, SurfaceColorMap::Viridis);
+        assert!(app.redo_action());
+        assert!((app.qc_studio.isovalue - 0.05).abs() < 1e-6);
+        assert_eq!(app.qc_studio.colormap, SurfaceColorMap::BwrEsp);
+
+        // 4. Measurements undo/redo
+        let before_meas = app.measurement_panel.records.clone();
+        app.measurement_panel.records.push(MeasurementRecord {
+            kind: MeasureKind::Distance,
+            atom_ids: vec![0, 1],
+            value: 1.54,
+            unit: "Å".into(),
+            use_pbc: false,
+            source_sha256: "test".into(),
+        });
+        app.record_measurements_change(before_meas);
+        assert!(app.undo_action());
+        assert!(app.measurement_panel.records.is_empty());
+        assert!(app.redo_action());
+        assert_eq!(app.measurement_panel.records.len(), 1);
     }
 }

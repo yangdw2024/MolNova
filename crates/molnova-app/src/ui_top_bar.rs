@@ -634,6 +634,67 @@ impl AppState {
             egui::Panel::bottom("timeline_dock").show(ui, |ui| {
                 let action = self.timeline_panel.ui(ui);
                 self.handle_timeline_action(action);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.pbc_unwrap_playback,
+                            if zh {
+                                "实时 PBC 整分子去跨盒 (Whole)"
+                            } else {
+                                "Live PBC Unwrap (Whole)"
+                            },
+                        )
+                        .on_hover_text(if zh {
+                            "播放 GROMACS/XTC 轨迹时自动修复跨周期性边界的化学键拉丝"
+                        } else {
+                            "Keep molecules whole across periodic box boundaries during playback"
+                        })
+                        .changed()
+                    {
+                        self.apply_trajectory_frame();
+                        self.pending_upload = true;
+                    }
+                    ui.separator();
+                    let has_traj = self
+                        .trajectory
+                        .as_ref()
+                        .is_some_and(|t| t.frame_count() > 1);
+                    if ui
+                        .add_enabled(
+                            has_traj,
+                            egui::Button::new(if zh { "导出 GIF" } else { "Export GIF" }).small(),
+                        )
+                        .on_hover_text(if zh {
+                            "使用内置纯 Rust GIF89a 编码器导出轨迹动画（零外部依赖）"
+                        } else {
+                            "Export trajectory animation with built-in pure-Rust GIF89a encoder"
+                        })
+                        .clicked()
+                    {
+                        self.pending_export_gif = true;
+                    }
+                    let has_ffmpeg = crate::video_export::ffmpeg_available();
+                    if ui
+                        .add_enabled(
+                            has_traj && has_ffmpeg,
+                            egui::Button::new(if zh { "导出 MP4" } else { "Export MP4" }).small(),
+                        )
+                        .on_hover_text(if has_ffmpeg {
+                            if zh {
+                                "调用系统 ffmpeg 导出 H.264 MP4 动画"
+                            } else {
+                                "Export H.264 MP4 animation via system ffmpeg"
+                            }
+                        } else if zh {
+                            "未检测到系统 ffmpeg，请先安装或使用 GIF 导出"
+                        } else {
+                            "ffmpeg not detected on PATH; use GIF export or install ffmpeg"
+                        })
+                        .clicked()
+                    {
+                        self.pending_export_mp4 = true;
+                    }
+                });
             });
         }
 

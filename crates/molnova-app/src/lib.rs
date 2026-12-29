@@ -44,6 +44,7 @@ pub mod render_job;
 pub mod scene_contract;
 pub mod state;
 pub mod theme;
+pub mod video_export;
 pub mod vmd_tcl;
 pub mod vmd_tcl_flow;
 pub mod workflows;

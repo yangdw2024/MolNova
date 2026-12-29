@@ -97,8 +97,8 @@ impl AppState {
             ]);
         }
 
-        // 6.5 3D 视口浮动原子/测量标签叠加（精准投影到 central_rect，零偏移）
-        if self.show_3d_labels
+        // 6.5 3D 视口浮动原子/持久化测量虚线叠加（测量虚线与数值铭牌在有记录时始终可见）
+        if (self.show_3d_labels || !self.measurement_panel.records.is_empty())
             && central_rect.width() > 80.0
             && central_rect.height() > 80.0
             && let Some(mol) = &self.active_scene
@@ -133,7 +133,8 @@ impl AppState {
             ));
 
             // 选中原子浮动铭牌
-            if let Some(sel) = &self.selected_atom
+            if self.show_3d_labels
+                && let Some(sel) = &self.selected_atom
                 && let Some(sp) = project_3d(sel.position)
             {
                 let label_text = format!(
@@ -169,7 +170,7 @@ impl AppState {
                 painter.galley(pill_pos, galley, egui::Color32::WHITE);
             }
 
-            // 几何测量连线与中点读数徽章
+            // 持久化几何测量虚线与中点读数徽章（距离/键角/二面角）
             for item in &self.measurement_panel.records {
                 let label_val = format!("{:.2} {}", item.value, item.unit);
                 let mut pts = Vec::new();
@@ -188,15 +189,24 @@ impl AppState {
                 }
                 if pts.len() >= 2 {
                     for w in pts.windows(2) {
-                        painter.line_segment(
-                            [w[0], w[1]],
-                            egui::Stroke::new(1.8, egui::Color32::from_rgb(250, 204, 21)),
-                        );
+                        painter.add(egui::Shape::dashed_line(
+                            &[w[0], w[1]],
+                            egui::Stroke::new(2.0, egui::Color32::from_rgb(250, 204, 21)),
+                            6.0,
+                            4.0,
+                        ));
                     }
-                    let mid = egui::Pos2::new(
-                        pts.iter().map(|p| p.x).sum::<f32>() / pts.len() as f32,
-                        pts.iter().map(|p| p.y).sum::<f32>() / pts.len() as f32,
-                    );
+                    for &pt in &pts {
+                        painter.circle_filled(pt, 3.0, egui::Color32::from_rgb(250, 204, 21));
+                    }
+                    let mid = if pts.len() == 3 {
+                        pts[1]
+                    } else {
+                        egui::Pos2::new(
+                            pts.iter().map(|p| p.x).sum::<f32>() / pts.len() as f32,
+                            pts.iter().map(|p| p.y).sum::<f32>() / pts.len() as f32,
+                        )
+                    };
                     let galley = painter.layout_no_wrap(
                         label_val,
                         egui::FontId::monospace(11.0),
@@ -219,7 +229,8 @@ impl AppState {
             }
 
             // 非共价作用（氢键/卤键/硫属锁）3D 彩色虚线叠加
-            if self.analysis_studio.show_noncovalent_3d
+            if self.show_3d_labels
+                && self.analysis_studio.show_noncovalent_3d
                 && let Some(ref rep) = self.analysis_studio.noncovalent_report
             {
                 use molnova_science::advanced_analysis::NonCovalentKind;

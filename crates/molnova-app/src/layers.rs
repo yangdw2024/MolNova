@@ -712,3 +712,38 @@ pub fn compile_cartoon_layers_to_gpu(
         Some(mesh)
     }
 }
+
+/// Reorder a visual layer from `from` index to `to` index safely (for drag-and-drop and ↑/↓ controls).
+pub fn reorder_layer(layers: &mut Vec<VisualLayer>, from: usize, to: usize) -> bool {
+    if from == to || from >= layers.len() || to >= layers.len() {
+        return false;
+    }
+    let item = layers.remove(from);
+    layers.insert(to, item);
+    true
+}
+
+#[cfg(test)]
+mod layer_reorder_tests {
+    use super::*;
+
+    #[test]
+    fn reorder_layer_moves_elements_and_guards_bounds() {
+        let mut layers = vec![
+            VisualLayer { name: "A".into(), ..Default::default() },
+            VisualLayer { name: "B".into(), ..Default::default() },
+            VisualLayer { name: "C".into(), ..Default::default() },
+        ];
+        assert!(reorder_layer(&mut layers, 0, 2));
+        let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["B", "C", "A"]);
+
+        assert!(reorder_layer(&mut layers, 2, 0));
+        let names2: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names2, vec!["A", "B", "C"]);
+
+        assert!(!reorder_layer(&mut layers, 1, 1));
+        assert!(!reorder_layer(&mut layers, 5, 0));
+        assert!(!reorder_layer(&mut layers, 0, 5));
+    }
+}

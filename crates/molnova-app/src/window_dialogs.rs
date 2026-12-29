@@ -160,6 +160,34 @@ impl MolNovaWindowApp {
                         self.app.open_file(path);
                     }
                 }
+                if self.app.pending_native_open_additional_model {
+                    self.app.pending_native_open_additional_model = false;
+                    if let Some(path) = crate::native_dialog::pick_open_molecular_file() {
+                        self.app.sync_active_model_into_registry();
+                        match molnova_io::load::load_file(&path) {
+                            Ok(mol) => {
+                                let label = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("model")
+                                    .to_string();
+                                let atom_count = mol.atom_count();
+                                self.app.models.push_model(
+                                    label.clone(),
+                                    std::sync::Arc::new(mol),
+                                    Some(path.clone()),
+                                );
+                                self.app.status_toast = Some(format!(
+                                    "已加载对比模型: {label} ({atom_count} 原子)"
+                                ));
+                                self.app.pending_upload = true;
+                            }
+                            Err(e) => {
+                                self.app.status_toast = Some(format!("加载对比模型失败: {e}"));
+                            }
+                        }
+                    }
+                }
                 if self.app.pending_native_save_project {
                     self.app.pending_native_save_project = false;
                     if let Some(path) = crate::native_dialog::pick_save_project_file() {
