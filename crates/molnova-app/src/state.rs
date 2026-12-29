@@ -290,7 +290,7 @@ impl AppState {
             pending_native_open_font: false,
             ui_font_scale: 1.0,
             ui_corner_radius: 6,
-            show_3d_labels: true,
+            show_3d_labels: false,
             analysis: crate::analysis::AnalysisWorkbench::default(),
             pending_native_open_trajectory: false,
             pending_native_open_xvg: false,

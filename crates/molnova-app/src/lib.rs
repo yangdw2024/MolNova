@@ -154,6 +154,8 @@ pub struct MolNovaWindowApp {
     pub last_imd_frame_seq: u64,
     pub last_applied_preset_mode: u32,
     pub last_synced_generation: u64,
+    /// Cached WGSL compute path-tracer pipeline (avoids shader recompilation on repeat GUI exports).
+    pub pathtracer_pipeline: Option<molnova_render::pathtracer::PathTracerPipeline>,
 }
 
 impl Default for MolNovaWindowApp {
@@ -194,6 +196,7 @@ impl Default for MolNovaWindowApp {
             last_imd_frame_seq: 0,
             last_applied_preset_mode: 0,
             last_synced_generation: 0,
+            pathtracer_pipeline: None,
         }
     }
 }

@@ -96,7 +96,8 @@ molnova --open blend.gro --traj evap.dmtj --frame 42 --cube density.cub --color-
 
 ## Honest Performance & Method Boundaries
 
-- **Hardware & CI coverage**: Physical Windows 10 + NVIDIA RTX 5060 Ti (DX12/Vulkan) verified; GitHub Actions CI covers 3 operating systems — `ubuntu-latest` (Mesa Lavapipe software Vulkan), `windows-latest` (D3D12 WARP), and `macos-15` (Apple Metal) — plus manylinux_2_28 (`GLIBC <= 2.28`) HPC release binaries. See [docs/qa/windows_matrix.md](docs/qa/windows_matrix.md).
+- **Hardware & CI coverage**: Physical Windows 10 + NVIDIA RTX 5060 Ti (DX12/Vulkan) verified; GitHub Actions CI covers 3 operating systems — `ubuntu-latest` (Mesa Lavapipe software Vulkan), `windows-latest` (D3D12 WARP), and `macos-latest` (Apple Metal) — plus manylinux_2_28 (`GLIBC <= 2.28`) HPC release binaries. See [docs/qa/windows_matrix.md](docs/qa/windows_matrix.md).
+- **Benchmark caveat**: In `scripts/reproduce_benchmarks.py`, MolNova runs `--open --scene-json` (parse + metadata without GPU upload/render) while VMD runs `-dispdev text -e` (including Tcl runtime startup), and RSS uses 15 ms `psutil` polling. Use `--download-public` (`1AON`, `4V5D`) or `paper/reproduce_joss_examples.py` for fully public reproduction.
 - **Large-scale LOD disclosure**: Interactive 10M/100M scenes use tiled `.mnov` streaming and proxy LOD (`> 250k` visible instance budget triggers the explicit `PROXY_VIEW` indicator); proxy LOD is **not** full-precision per-atom rendering of 100M spheres simultaneously.
 - **Scientific approximations**: Secondary structure uses PDB headers or an explicit backbone heuristic (`is_dssp = false`); OSC interface contact area is explicitly marked `is_heuristic_proxy = true`. See [docs/qa/science_validation.md](docs/qa/science_validation.md) for tolerances and oracle details.
 

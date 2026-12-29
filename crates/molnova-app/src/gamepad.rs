@@ -1,7 +1,7 @@
 //! Desktop-only non-blocking gamepad input powered by `gilrs` (pure Rust).
 //! Zero overhead and zero errors when no gamepad is connected or on hot-unplug.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "gamepad"))]
 use gilrs::{Axis, Button, EventType, Gilrs};
 
 /// Default analog stick deadzone.
@@ -49,22 +49,42 @@ pub struct GamepadSnapshot {
     pub active_name: Option<String>,
 }
 
-/// Non-blocking desktop gamepad poller wrapping `gilrs::Gilrs`.
-#[cfg(not(target_arch = "wasm32"))]
+/// Non-blocking desktop gamepad poller wrapping `gilrs::Gilrs` (enabled via `--features gamepad`).
+#[cfg(all(not(target_arch = "wasm32"), feature = "gamepad"))]
 pub struct GamepadInput {
     gilrs: Option<Gilrs>,
     active_id: Option<gilrs::GamepadId>,
     deadzone: f32,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// Zero-cost no-op gamepad poller when built without the optional `gamepad` feature.
+#[cfg(any(target_arch = "wasm32", not(feature = "gamepad")))]
+#[derive(Debug, Clone, Default)]
+pub struct GamepadInput;
+
+#[cfg(any(target_arch = "wasm32", not(feature = "gamepad")))]
+impl GamepadInput {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn is_available(&self) -> bool {
+        false
+    }
+
+    pub fn poll(&mut self) -> GamepadSnapshot {
+        GamepadSnapshot::default()
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "gamepad"))]
 impl Default for GamepadInput {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "gamepad"))]
 impl GamepadInput {
     pub fn new() -> Self {
         let gilrs = match Gilrs::new() {

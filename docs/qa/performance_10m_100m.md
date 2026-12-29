@@ -1,6 +1,8 @@
-# Reproducible GPU / Memory / IO Performance Report (F5-05)
+# Reproducible GPU / Memory / IO Performance Report (321k Real Blend)
 
-- **Scene**: ydw-PM6-NFA-C.pdb (321,554 atoms)
+> **Scope note**: This historical report measures a real **321,554-atom** PDB (`PM6-NFA-C.pdb`), **not** 10M/100M atoms. Interactive 10M/100M claims refer exclusively to tiled `.mnov` streaming and proxy LOD budgets (`> 250k` visible instance budget triggers `PROXY_VIEW`).
+
+- **Scene**: PM6-NFA-C.pdb (321,554 atoms)
 - **Resolution**: 1920x1080
 - **GPU Adapter**: NVIDIA GeForce RTX 5060 Ti (Vulkan)
 - **Run 1**: p50=0.467 ms, p95=0.953 ms, 1747.70 FPS

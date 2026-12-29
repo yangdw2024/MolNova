@@ -34,8 +34,12 @@ winit.workspace = true
 nalgebra.workspace = true
 ab_glyph = "0.2.32"
 
+[features]
+default = []
+gamepad = ["dep:gilrs"]
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-gilrs = "0.11"
+gilrs = { version = "0.11", optional = true }
 
 [dev-dependencies]
 molnova-bench = { path = "../molnova-bench" }

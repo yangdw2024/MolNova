@@ -320,8 +320,9 @@ impl MolNovaWindowApp {
                                         cpu_vol.as_ref(),
                                         glossy_atoms,
                                     );
-                                let pipeline =
-                                    molnova_render::pathtracer::PathTracerPipeline::new(&ctx.device);
+                                let pipeline = self.pathtracer_pipeline.get_or_insert_with(|| {
+                                    molnova_render::pathtracer::PathTracerPipeline::new(&ctx.device)
+                                });
                                 let dark_export = !transparent_bg
                                     && if self.app.use_custom_bg {
                                         (self.app.custom_bg_rgb[0] as u32

@@ -47,7 +47,7 @@ cargo install molnova-app
 - **多核 `rayon` 并行体数据提取与建键 + 原生 `.cif`/`.mmcif` + 蛋白 `Cartoon` 多图层共绘**：并行 Marching Cubes 网格提取、并行空间哈希 PBC 建键、空间群对称展开与多槽位 `QcVolumeStudio` (`#1..#4`)。
 - **内置零依赖 MCP 服务器 (`molnova mcp`) + `MolViewSpec` (`.mvsj`) 导入 + 增强 VMD-Tcl 安全控制流**：支持 6 大科研工具（结构解析、OSC 形貌、轨迹 RMSD/Rg、双 Cube ESP、600 DPI 渲染与三线表导出）、离线 `.mvsj` 声明式场景导入及防死循环 `for`/`foreach`/`if`/`expr` 脚本执行。
 - **`ecofig.style.v1` 顶刊图表协议**：一键导出 ACS Bold / Nature Minimal Okabe-Ito 无障碍配色 SVG 及 LaTeX Booktabs / Word 三线表。
-- **第一人称 OPV 游戏探索模式（`Shift + F`）**：`F6`–`F9` 预设、手柄支持、PBC 环绕与 **VMD-IMD v2** 实时交互（对接 GROMACS `-imdport`）。
+- **第一人称探索模式（`Shift + F`）**：`F6`–`F9` 视角预设、可选 `--features gamepad` 手柄支持、PBC 环绕与 **VMD-IMD v2** 实时交互（对接 GROMACS `-imdport`）。
 - **Multiwfn 隔离沙箱与异步联动**：自动传递 `Multiwfnpath` / `settings.ini`，RAII 自动回收子进程与临时目录，带 `2026+` 菜单契约告警。
 - **原生 `molnova.scene.v1` 全生态跨仓契约 + DynaMol `.dmtj` v1/v2 轨迹流式解码**：一键支持 GUI 首帧零闪烁预加载与 600 DPI 透明底 SSAO 出版级 PNG (`pHYs`) / 无损 TIFF 批渲染（兼容 `WaveCraft` 双 Cube ESP/IGMH、`DynaMol`、`MolForge` 与 `GROMACS-Studio`）。
 - **统一 17 格式导出（含反向导出 `molnova.scene.v1`）+ 离线单文件交互 3D HTML**（零外链、严格 CSP、防 XSS）。

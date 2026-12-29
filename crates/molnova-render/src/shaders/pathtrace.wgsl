@@ -300,9 +300,29 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_min: f32, t_max: f32, skip_transl
     return best;
 }
 
-fn trace_shadow_occluded(ro: vec3<f32>, rd: vec3<f32>) -> bool {
-    let hit = trace_scene(ro, rd, 0.002, 1e20, true);
-    return hit.hit;
+fn trace_shadow_transmittance(ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
+    // Beer-Lambert-inspired tinted transmittance across up to 4 translucent shells
+    // (ESP / IGMH / orbitals cast subtle colored shadows onto the interior CPK skeleton).
+    var trans = vec3<f32>(1.0);
+    var cur_ro = ro;
+    for (var layer: u32 = 0u; layer < 4u; layer = layer + 1u) {
+        let hit = trace_scene(cur_ro, rd, 0.002, 1e20, false);
+        if (!hit.hit) {
+            break;
+        }
+        if (hit.alpha >= 0.96) {
+            return vec3<f32>(0.0);
+        }
+        let tint_alpha = clamp(hit.alpha * 0.38, 0.06, 0.42);
+        let glass_tint = mix(vec3<f32>(1.0), clamp(hit.color * 1.18, vec3<f32>(0.22), vec3<f32>(1.0)), tint_alpha);
+        let atten = 1.0 - tint_alpha * 0.42;
+        trans = trans * glass_tint * atten;
+        if (max(trans.r, max(trans.g, trans.b)) < 0.03) {
+            return vec3<f32>(0.0);
+        }
+        cur_ro = hit.pos + rd * 0.008;
+    }
+    return trans;
 }
 
 // Studio 3-panel photographic softbox HDR environment dome
@@ -459,8 +479,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let shadow_dir = normalize(key_l + key_onb[0] * disk.x + key_onb[1] * disk.y);
                 let ndotl = max(dot(b_n, shadow_dir), 0.0);
                 if (ndotl > 0.0) {
-                    let occluded = trace_shadow_occluded(b_pos + b_n * 0.004, shadow_dir);
-                    if (!occluded) {
+                    let shadow_trans = trace_shadow_transmittance(b_pos + b_n * 0.004, shadow_dir);
+                    if (max(shadow_trans.r, max(shadow_trans.g, shadow_trans.b)) > 0.01) {
                         let hv = normalize(shadow_dir + b_view);
                         let ndoth = max(dot(b_n, hv), 0.0);
                         let ndotv_b = max(dot(b_n, b_view), 0.0);
@@ -475,7 +495,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         }
                         let diffuse_term = b_albedo * (ndotl * direct_power * (1.0 - 0.12 * f_schlick));
                         sample_radiance = sample_radiance
-                            + throughput * (diffuse_term + vec3<f32>(spec * direct_power));
+                            + throughput * shadow_trans * (diffuse_term + vec3<f32>(spec * direct_power));
                     }
                 }
 

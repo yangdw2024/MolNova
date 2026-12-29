@@ -30,9 +30,14 @@ if (-not (Test-Path $exePath)) {
     throw "MolNova.exe missing after portable extraction"
 }
 
-$dataDir = "E:\YDW\Trae_VMD\v5_blueprint\MolNova_完整核验_全产品无人值守重建包_20261029\90_原始进度快照_只读\04_测试数据"
-$pdbPath = Join-Path $dataDir "ydw-PM6-NFA-C.pdb"
-$groPath = Join-Path $dataDir "NFA-C_md2.gro"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$dataDir = if ($env:MOLNOVA_SMOKE_DATA_DIR) {
+    $env:MOLNOVA_SMOKE_DATA_DIR
+} else {
+    Join-Path $repoRoot "tests\fixtures"
+}
+$pdbPath = if ($env:MOLNOVA_SMOKE_PDB) { $env:MOLNOVA_SMOKE_PDB } else { Join-Path $dataDir "minimal.pdb" }
+$groPath = if ($env:MOLNOVA_SMOKE_GRO) { $env:MOLNOVA_SMOKE_GRO } else { Join-Path $dataDir "minimal.gro" }
 
 $pdbDiag = Join-Path $OutDir "pdb_diag.json"
 $pdbScene = Join-Path $OutDir "pdb_scene.json"
@@ -67,7 +72,7 @@ $report = [ordered]@{
     gpu_driver = "$($diagJson.gpu.driver) $($diagJson.gpu.driver_info)"
     portable_smoke = "PASS"
     installer_smoke = $installerStatus
-    pdb_file = "ydw-PM6-NFA-C.pdb"
+    pdb_file = (Split-Path -Leaf $pdbPath)
     pdb_sha256 = $pdbJson.sha256
     pdb_atoms = [int64]$pdbJson.atom_count
     pdb_png_bytes = [int64](Get-Item $pdbPng).Length
