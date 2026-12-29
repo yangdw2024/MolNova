@@ -10,21 +10,17 @@
 //! 5. `render_scene_v1` — Publication 600 DPI GPU raster or WGSL `@compute` BVH path-traced PNG/TIFF
 //! 6. `export_table` — `ecofig.style.v1` LaTeX booktabs, Word three-line HTML, or Origin CSV
 
-use crate::layers::compile_layers_cpu;
-use crate::publication_overlay::{PublicationOverlayConfig, composite_publication_overlays};
-use crate::qc_studio::{QcSurfaceMode, load_cube_from_file};
-use crate::scene_contract::{
-    LoadedVolumeEntry, MolNovaSceneV1, PreparedSceneBundle, ResolvedBackground,
-    resolve_contract_path,
+use crate::qc_studio::load_cube_from_file;
+use crate::render_job::{
+    PreparedRenderInputs, build_cpu_volume_from_entries, configure_publication_camera,
+    encode_rgba8_to_path, render_prepared_scene_rgba8,
 };
+use crate::scene_contract::{MolNovaSceneV1, PreparedSceneBundle, resolve_contract_path};
 use anyhow::{Context, Result, bail};
 use molnova_core::sha256::sha256_file;
 use molnova_render::bonds::GpuBondBuffer;
 use molnova_render::colors::srgb_to_linear_rgb;
-use molnova_render::pathtracer::{PathTraceConfig, PathTraceScene, PathTracerPipeline};
-use molnova_render::renderer::ShadingStyle;
-use molnova_render::screenshot::encode_rgba8_png_with_dpi;
-use molnova_render::volume::{CpuVolumeMesh, GpuVolumeMesh, verify_dual_cube_overlap};
+use molnova_render::volume::{GpuVolumeMesh, verify_dual_cube_overlap};
 use molnova_render::{RenderContext, SceneRenderer};
 use molnova_science::advanced_analysis::{
     analyze_esp_surface, compute_osc_morphology, compute_rg_series,
@@ -567,47 +563,6 @@ fn tool_analyze_cube_esp(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
     }))
 }
 
-fn build_cpu_volume_mcp(entries: &[LoadedVolumeEntry]) -> Option<CpuVolumeMesh> {
-    let mut meshes = Vec::new();
-    for entry in entries {
-        let m = match entry.qc_mode {
-            QcSurfaceMode::DualLobeOrbital => CpuVolumeMesh::from_dual_lobe_orbitals(
-                &entry.surface_grid,
-                entry.spec.isovalue,
-                entry.pos_lobe_rgb,
-                entry.neg_lobe_rgb,
-                entry.opacity,
-            ),
-            QcSurfaceMode::EspMappedSurface | QcSurfaceMode::RdgWeakInteraction => {
-                CpuVolumeMesh::from_mapped_surface(
-                    &entry.surface_grid,
-                    entry.color_grid.as_ref(),
-                    entry.spec.isovalue,
-                    entry.range_au[0],
-                    entry.range_au[1],
-                    entry.colormap,
-                    entry.solid_rgb,
-                    entry.opacity,
-                )
-            }
-            QcSurfaceMode::SingleIsosurface => CpuVolumeMesh::from_mapped_surface(
-                &entry.surface_grid,
-                None,
-                entry.spec.isovalue,
-                entry.range_au[0],
-                entry.range_au[1],
-                entry.colormap,
-                entry.solid_rgb,
-                entry.opacity,
-            ),
-        };
-        if let Some(cm) = m {
-            meshes.push(cm);
-        }
-    }
-    CpuVolumeMesh::merge(&meshes)
-}
-
 fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
     let scene_raw = require_str(args, "scene_path")?;
     let out_raw = require_str(args, "output_path")?;
@@ -668,7 +623,7 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
         let sc = molnova_render::GpuScene::upload(&ctx.device, &ctx.queue, &bundle.molecule)?;
         (sc, None, None)
     };
-    let cpu_vol = build_cpu_volume_mcp(&bundle.loaded_volumes);
+    let cpu_vol = build_cpu_volume_from_entries(&bundle.loaded_volumes);
     let gpu_vol = cpu_vol
         .as_ref()
         .and_then(|cm| GpuVolumeMesh::from_cpu_mesh(&ctx.device, cm));
@@ -686,7 +641,6 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
 
     let [width, height] = bundle.spec.resolution;
     let dpi = bundle.spec.dpi;
-    let has_scene_data = !bundle.molecule.atoms.is_empty() || !bundle.loaded_volumes.is_empty();
     let bounds = if gpu_scene.atom_count > 0 {
         gpu_scene.bounds
     } else if let Some((mn, mx)) = bundle.molecule.bounding_box() {
@@ -720,228 +674,31 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
     renderer
         .ssao_pass
         .set_sample_count(bundle.spec.lighting.ao_samples);
-    renderer.camera.projection = bundle.projection;
-    renderer.camera.aspect = width as f32 / height as f32;
-    if let Some(fov) = bundle.spec.camera.fov_y_deg {
-        renderer.camera.fov_y = fov.clamp(15.0, 80.0).to_radians();
-    }
-    if has_scene_data {
-        renderer.camera.fit_bounds(bounds.0, bounds.1);
-    }
-    if let (Some(eye), Some(tgt)) = (bundle.spec.camera.eye, bundle.spec.camera.target) {
-        renderer.camera.eye = nalgebra::Point3::new(eye[0], eye[1], eye[2]);
-        renderer.camera.target = nalgebra::Point3::new(tgt[0], tgt[1], tgt[2]);
-        if let Some(up) = bundle.spec.camera.up {
-            renderer.camera.up = nalgebra::Vector3::new(up[0], up[1], up[2]);
-        }
-    }
-    let rot = bundle.spec.camera.rotate_xyz_deg;
-    if rot[0].abs() > 1e-4 {
-        renderer.camera.rotate_around_axis_deg([1.0, 0.0, 0.0], rot[0]);
-    }
-    if rot[1].abs() > 1e-4 {
-        renderer.camera.rotate_around_axis_deg([0.0, 1.0, 0.0], rot[1]);
-    }
-    if rot[2].abs() > 1e-4 {
-        renderer.camera.rotate_around_axis_deg([0.0, 0.0, 1.0], rot[2]);
-    }
-    // Tight publication framing after rotations (unions molecule, volumetric mesh & unit cell AABB)
-    if has_scene_data && bundle.spec.camera.eye.is_none() && bundle.spec.camera.target.is_none() {
-        let mut fit_min = bounds.0;
-        let mut fit_max = bounds.1;
-        if let Some((mmn, mmx)) = bundle.molecule.bounding_box() {
-            for k in 0..3 {
-                fit_min[k] = fit_min[k].min(mmn[k] as f32);
-                fit_max[k] = fit_max[k].max(mmx[k] as f32);
-            }
-        }
-        if let Some((vmn, vmx)) = cpu_vol.as_ref().and_then(|vm| vm.bounds()) {
-            for k in 0..3 {
-                fit_min[k] = fit_min[k].min(vmn[k]);
-                fit_max[k] = fit_max[k].max(vmx[k]);
-            }
-        }
-        if bundle.spec.overlays.show_unit_cell
-            && let Some(ref cell) = bundle.molecule.cell
-        {
-            let m = cell.matrix_angstrom;
-            for ix in [0.0f32, 1.0] {
-                for iy in [0.0f32, 1.0] {
-                    for iz in [0.0f32, 1.0] {
-                        let px = ix * m[0][0] as f32 + iy * m[1][0] as f32 + iz * m[2][0] as f32;
-                        let py = ix * m[0][1] as f32 + iy * m[1][1] as f32 + iz * m[2][1] as f32;
-                        let pz = ix * m[0][2] as f32 + iy * m[1][2] as f32 + iz * m[2][2] as f32;
-                        fit_min[0] = fit_min[0].min(px);
-                        fit_min[1] = fit_min[1].min(py);
-                        fit_min[2] = fit_min[2].min(pz);
-                        fit_max[0] = fit_max[0].max(px);
-                        fit_max[1] = fit_max[1].max(py);
-                        fit_max[2] = fit_max[2].max(pz);
-                    }
-                }
-            }
-        }
-        let left_reserve =
-            if bundle.spec.overlays.show_colorbar && !bundle.loaded_volumes.is_empty() {
-                0.15
-            } else {
-                0.0
-            };
-        renderer
-            .camera
-            .fit_bounds_tight(fit_min, fit_max, 0.80, left_reserve);
-    }
-    if let Some(z) = bundle.spec.camera.zoom_scale {
-        renderer.camera.scale_view_by(z);
-    }
 
-    let transparent_bg = match bundle.background {
-        ResolvedBackground::Transparent => true,
-        ResolvedBackground::SolidRgb([r, g, b]) => {
-            let lin = srgb_to_linear_rgb(r, g, b);
-            renderer.config.clear_color = wgpu::Color {
-                r: lin[0] as f64,
-                g: lin[1] as f64,
-                b: lin[2] as f64,
-                a: 1.0,
-            };
-            false
-        }
-    };
+    configure_publication_camera(
+        &mut renderer,
+        &bundle,
+        bounds,
+        cpu_vol.as_ref(),
+        width,
+        height,
+    );
 
     let use_pt = bundle.spec.lighting.use_pathtracer();
-    let mut rgba = if use_pt {
-        let (pt_atoms, mut pt_bonds, _) = if !bundle.molecule.atoms.is_empty() {
-            compile_layers_cpu(
-                &bundle.molecule,
-                &bundle.resolved_layers,
-                &overrides,
-                None,
-                &empty_set,
-                &empty_set,
-                false,
-            )
-        } else {
-            (Vec::new(), Vec::new(), Vec::new())
-        };
-        if bundle.spec.overlays.show_unit_cell
-            && let Some(ref cell) = bundle.molecule.cell
-        {
-            let m = cell.matrix_angstrom;
-            let v1 = [m[0][0] as f32, m[0][1] as f32, m[0][2] as f32];
-            let v2 = [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32];
-            let v3 = [m[2][0] as f32, m[2][1] as f32, m[2][2] as f32];
-            let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-            let p000 = [0.0, 0.0, 0.0];
-            let p110 = add(v1, v2);
-            let p101 = add(v1, v3);
-            let p011 = add(v2, v3);
-            let p111 = add(p110, v3);
-            let gray = srgb_to_linear_rgb(100, 116, 139);
-            let red_a = [0.85, 0.08, 0.08, 1.0];
-            let grn_b = [0.06, 0.65, 0.16, 1.0];
-            let blu_c = [0.08, 0.30, 0.90, 1.0];
-            let cell_r = (radius * 0.0055).clamp(0.025, 0.10);
-            for (p0, p1, col) in [
-                (p000, v1, red_a),
-                (p000, v2, grn_b),
-                (p000, v3, blu_c),
-                (v1, p110, gray),
-                (v1, p101, gray),
-                (v2, p110, gray),
-                (v2, p011, gray),
-                (v3, p101, gray),
-                (v3, p011, gray),
-                (p110, p111, gray),
-                (p101, p111, gray),
-                (p011, p111, gray),
-            ] {
-                pt_bonds.push(molnova_render::bonds::BondInstance {
-                    p0,
-                    radius: cell_r,
-                    p1,
-                    flags: 0,
-                    color0: col,
-                    color1: col,
-                });
-            }
-        }
-        let glossy = matches!(
-            bundle.shading_style,
-            ShadingStyle::GlossyMetallic | ShadingStyle::StudioPbr
-        );
-        let bg_lin = match bundle.background {
-            ResolvedBackground::Transparent => [1.0, 1.0, 1.0],
-            ResolvedBackground::SolidRgb([r, g, b]) => {
-                let l = srgb_to_linear_rgb(r, g, b);
-                [l[0], l[1], l[2]]
-            }
-        };
-        let pt_cfg = PathTraceConfig {
-            spp: bundle.spec.lighting.effective_spp(),
-            bounces: bundle.spec.lighting.effective_bounces(),
-            dof_aperture: bundle.spec.lighting.dof_aperture.max(0.0),
-            glossy_atoms: glossy,
-            transparent_bg,
-            background_linear_rgb: bg_lin,
-            ..PathTraceConfig::default()
-        };
-        let pt_scene =
-            PathTraceScene::from_geometry(&pt_atoms, 1.0, &pt_bonds, cpu_vol.as_ref(), glossy);
-        PathTracerPipeline::new(&ctx.device).render_rgba8(
-            &ctx,
-            &pt_scene,
-            &renderer.camera,
-            width,
-            height,
-            &pt_cfg,
-        )?
-    } else {
-        renderer.render_scene_offscreen_rgba8_with_dpi(
-            &ctx,
-            &gpu_scene,
-            gpu_bonds.as_ref(),
-            cell_box.as_ref(),
-            gpu_vol.as_ref(),
-            (width, height),
-            transparent_bg,
-            Some(dpi),
-            None,
-        )?
-    };
-
-    let dark_canvas = matches!(
-        bundle.background,
-        ResolvedBackground::SolidRgb([r, g, b]) if (r as u32 + g as u32 + b as u32) < 360
-    );
-    let ov = PublicationOverlayConfig::from_headless_bundle(
-        bundle.spec.overlays.show_colorbar,
-        bundle.spec.overlays.show_scale_bar,
-        bundle.spec.overlays.colorbar_unit.as_deref(),
-        &bundle.loaded_volumes,
-        dark_canvas,
-    );
-    if ov.is_active() {
-        composite_publication_overlays(&mut rgba, width, height, &renderer.camera, &ov);
-    }
-
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let is_tiff = out_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "tif" | "tiff"));
-    if is_tiff {
-        let bytes = crate::export_studio::encode_rgba8_tiff(&rgba, width, height, dpi)
-            .map_err(|e| anyhow::anyhow!("TIFF error: {e}"))?;
-        std::fs::write(&out_path, bytes)?;
-    } else {
-        encode_rgba8_png_with_dpi(&rgba, width, height, Some(dpi), &out_path)
-            .map_err(|e| anyhow::anyhow!("PNG error: {e}"))?;
-    }
+    let rgba = render_prepared_scene_rgba8(
+        &ctx,
+        &mut renderer,
+        &bundle,
+        &PreparedRenderInputs {
+            gpu_scene: &gpu_scene,
+            gpu_bonds: gpu_bonds.as_ref(),
+            unit_cell_box: cell_box.as_ref(),
+            cpu_volume: cpu_vol.as_ref(),
+            gpu_volume: gpu_vol.as_ref(),
+            scene_radius: radius,
+        },
+    )?;
+    encode_rgba8_to_path(&rgba, width, height, dpi, &out_path)?;
 
     Ok(json!({
         "output_path": out_path.display().to_string(),

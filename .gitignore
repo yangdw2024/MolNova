@@ -25,8 +25,9 @@ build/
 *.log
 logs/
 
-# Evidence (regenerated)
-evidence/**/*.log
+# Sprint evidence & task state (never track generated logs/artifacts in Git)
+evidence/
+state/
 
 # Temp
 *.tmp

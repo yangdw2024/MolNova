@@ -39,6 +39,7 @@ pub mod publication_overlay;
 pub mod qc_multiwfn;
 pub mod qc_studio;
 pub mod recent;
+pub mod render_job;
 pub mod scene_contract;
 pub mod state;
 pub mod theme;

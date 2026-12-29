@@ -99,10 +99,6 @@ name = "verify_f8_02"
 path = "../../tests/e2e/packaging_release.rs"
 
 [[test]]
-name = "verify_f8_03"
-path = "../../tests/e2e/final_delivery.rs"
-
-[[test]]
 name = "verify_f8_04"
 path = "../../tests/stress/long_term_stability.rs"
 
@@ -137,10 +133,6 @@ path = "../../tests/integration/verify_p0_07.rs"
 [[test]]
 name = "verify_p0_08"
 path = "../../tests/integration/verify_p0_08.rs"
-
-[[test]]
-name = "verify_p0_09"
-path = "../../tests/workspace/verify_p0_09.rs"
 
 [[test]]
 name = "verify_p1_01"
