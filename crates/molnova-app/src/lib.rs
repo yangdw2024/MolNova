@@ -1045,12 +1045,16 @@ impl ApplicationHandler for MolNovaWindowApp {
                         self.gpu_bonds = None;
                         self.gpu_unit_cell = None;
                     }
+                    if self.app.show_crystal_polyhedra || self.app.show_miller_plane {
+                        self.app.pending_volume_rebuild = true;
+                    }
                 }
 
-                // 重建 GPU 体数据等值面网格（双瓣轨道 / ESP 蓝白红 / RDG 蓝绿红）
+                // 重建 GPU 体数据等值面与晶体学叠加网格（轨道/ESP/RDG + 配位多面体 + 密勒晶面）
                 if self.app.pending_volume_rebuild {
                     self.app.pending_volume_rebuild = false;
-                    self.gpu_volume = self.app.qc_studio.build_gpu_mesh(&ctx.device);
+                    self.gpu_volume = crate::window_export::build_overlay_cpu_mesh(&mut self.app, None)
+                        .and_then(|m| molnova_render::volume::GpuVolumeMesh::from_cpu_mesh(&ctx.device, &m));
                 }
 
                 // 处理 3D 视口左键点击 GPU 原子拾取（选中后自动展开右侧属性检视器）

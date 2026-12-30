@@ -57,6 +57,52 @@ fn len3(v: [f64; 3]) -> f64 {
     dot3(v, v).sqrt()
 }
 
+/// Shift `target` to the minimum-image position nearest to `center` under `cell`.
+/// Supports both orthogonal and triclinic boxes using row-vector basis `[v1, v2, v3]`.
+#[inline]
+fn min_image_pos(center: [f64; 3], target: [f64; 3], cell: Option<&UnitCell>) -> [f64; 3] {
+    let Some(c) = cell else {
+        return target;
+    };
+    let [v1, v2, v3] = c.matrix_angstrom;
+    let dx = target[0] - center[0];
+    let dy = target[1] - center[1];
+    let dz = target[2] - center[2];
+    let is_ortho = v1[1].abs() < 1e-6
+        && v1[2].abs() < 1e-6
+        && v2[0].abs() < 1e-6
+        && v2[2].abs() < 1e-6
+        && v3[0].abs() < 1e-6
+        && v3[1].abs() < 1e-6;
+    if is_ortho {
+        let wx = if v1[0] > 1e-5 { dx - (dx / v1[0]).round() * v1[0] } else { dx };
+        let wy = if v2[1] > 1e-5 { dy - (dy / v2[1]).round() * v2[1] } else { dy };
+        let wz = if v3[2] > 1e-5 { dz - (dz / v3[2]).round() * v3[2] } else { dz };
+        return [center[0] + wx, center[1] + wy, center[2] + wz];
+    }
+    // Columns of lattice matrix A are v1, v2, v3; solve A * f = d via scalar triple products.
+    let c23 = cross3(v2, v3);
+    let det = dot3(v1, c23);
+    if det.abs() < 1e-9 {
+        return target;
+    }
+    let inv_det = 1.0 / det;
+    let c31 = cross3(v3, v1);
+    let c12 = cross3(v1, v2);
+    let d = [dx, dy, dz];
+    let fu = dot3(d, c23) * inv_det;
+    let fv = dot3(d, c31) * inv_det;
+    let fw = dot3(d, c12) * inv_det;
+    let wu = fu - fu.round();
+    let wv = fv - fv.round();
+    let ww = fw - fw.round();
+    [
+        center[0] + wu * v1[0] + wv * v2[0] + ww * v3[0],
+        center[1] + wu * v1[1] + wv * v2[1] + ww * v3[1],
+        center[2] + wu * v1[2] + wv * v2[2] + ww * v3[2],
+    ]
+}
+
 /// Build convex coordination polyhedron triangular faces for a single center + neighbor shell.
 /// Uses exact half-space verification (`O(k^4)` for small coordination shells `k <= 24`).
 fn append_convex_polyhedron(
@@ -162,7 +208,7 @@ pub fn build_coordination_polyhedra(mol: &Molecule, cfg: &PolyhedronConfig) -> C
             {
                 continue;
             }
-            let pj = pos_at(j);
+            let pj = min_image_pos(center, pos_at(j), mol.cell.as_ref());
             let d = sub3(pj, center);
             let d2 = dot3(d, d);
             if d2 > 1e-4 && d2 <= max_d2 {
@@ -379,5 +425,110 @@ mod tests {
             .expect("(111) plane");
         assert_eq!(m111.vertices.len(), 3);
         assert_eq!(m111.indices.len(), 3);
+    }
+
+    #[test]
+    fn boundary_octahedron_finds_all_6_ligands_across_pbc() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "PBC");
+        mol.cell = Some(
+            UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0).expect("cubic cell"),
+        );
+        let push = |m: &mut Molecule, z: u8, name: &str, p: [f64; 3]| {
+            let nm = m.atom_names.intern(name);
+            m.atoms.positions.extend_from_slice(&p);
+            m.atoms.elements.push(ElementIndex(z));
+            m.atoms.name_indices.push(nm);
+            m.atoms.residue_indices.push(rs);
+            m.atoms.chain_indices.push(ch);
+        };
+        let center = [0.1, 0.1, 0.1];
+        push(&mut mol, 26, "FE", center);
+        for (idx, p) in [
+            [2.1, 0.1, 0.1],
+            [8.1, 0.1, 0.1],
+            [0.1, 2.1, 0.1],
+            [0.1, 8.1, 0.1],
+            [0.1, 0.1, 2.1],
+            [0.1, 0.1, 8.1],
+        ]
+        .iter()
+        .enumerate()
+        {
+            push(&mut mol, 8, &format!("O{idx}"), *p);
+        }
+
+        let mesh = build_coordination_polyhedra(&mol, &PolyhedronConfig::default());
+        assert_eq!(
+            mesh.indices.len() / 3,
+            8,
+            "boundary octahedron must recover all 6 PBC ligands and emit 8 faces"
+        );
+        for v in &mesh.vertices {
+            let dx = v.position[0] as f64 - center[0];
+            let dy = v.position[1] as f64 - center[1];
+            let dz = v.position[2] as f64 - center[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            assert!(
+                dist < 2.05,
+                "vertex must lie in minimum-image shell around center, got dist={dist}"
+            );
+        }
+    }
+
+    #[test]
+    fn triclinic_boundary_octahedron_wraps_across_skewed_cell() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "TRI");
+        let cell =
+            UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 120.0).expect("triclinic cell");
+        let [v1, v2, v3] = cell.matrix_angstrom;
+        mol.cell = Some(cell);
+        let push = |m: &mut Molecule, z: u8, name: &str, p: [f64; 3]| {
+            let nm = m.atom_names.intern(name);
+            m.atoms.positions.extend_from_slice(&p);
+            m.atoms.elements.push(ElementIndex(z));
+            m.atoms.name_indices.push(nm);
+            m.atoms.residue_indices.push(rs);
+            m.atoms.chain_indices.push(ch);
+        };
+        let center = [0.1, 0.1, 0.1];
+        push(&mut mol, 26, "FE", center);
+        let offsets = [
+            [2.0, 0.0, 0.0],
+            [-2.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, -2.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 0.0, -2.0],
+        ];
+        let det = dot3(v1, cross3(v2, v3));
+        let c23 = cross3(v2, v3);
+        let c31 = cross3(v3, v1);
+        let c12 = cross3(v1, v2);
+        for (idx, off) in offsets.iter().enumerate() {
+            let p = [center[0] + off[0], center[1] + off[1], center[2] + off[2]];
+            let fu = (dot3(p, c23) / det).rem_euclid(1.0);
+            let fv = (dot3(p, c31) / det).rem_euclid(1.0);
+            let fw = (dot3(p, c12) / det).rem_euclid(1.0);
+            let wrapped = [
+                fu * v1[0] + fv * v2[0] + fw * v3[0],
+                fu * v1[1] + fv * v2[1] + fw * v3[1],
+                fu * v1[2] + fv * v2[2] + fw * v3[2],
+            ];
+            push(&mut mol, 8, &format!("O{idx}"), wrapped);
+        }
+
+        let mesh = build_coordination_polyhedra(&mol, &PolyhedronConfig::default());
+        assert_eq!(mesh.indices.len() / 3, 8, "triclinic boundary octahedron must emit 8 faces");
+        for v in &mesh.vertices {
+            let dx = v.position[0] as f64 - center[0];
+            let dy = v.position[1] as f64 - center[1];
+            let dz = v.position[2] as f64 - center[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            assert!(dist < 2.05, "triclinic vertex out of shell: dist={dist}");
+        }
     }
 }

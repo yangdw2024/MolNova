@@ -837,39 +837,59 @@ impl AppState {
                                             {
                                                 ui.add_space(4.0);
                                                 ui.horizontal_wrapped(|ui| {
-                                                    ui.checkbox(
-                                                        &mut self.show_crystal_polyhedra,
-                                                        if zh {
-                                                            "光追配位多面体 (Polyhedra)"
-                                                        } else {
-                                                            "Coordination Polyhedra"
-                                                        },
-                                                    );
-                                                    ui.checkbox(
-                                                        &mut self.show_miller_plane,
-                                                        if zh {
-                                                            "光追密勒晶面 (hkl)"
-                                                        } else {
-                                                            "Miller Plane (hkl)"
-                                                        },
-                                                    );
+                                                    if ui
+                                                        .checkbox(
+                                                            &mut self.show_crystal_polyhedra,
+                                                            if zh {
+                                                                "配位多面体 (Polyhedra)"
+                                                            } else {
+                                                                "Coordination Polyhedra"
+                                                            },
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        self.pending_volume_rebuild = true;
+                                                    }
+                                                    if ui
+                                                        .checkbox(
+                                                            &mut self.show_miller_plane,
+                                                            if zh {
+                                                                "密勒晶面 (hkl)"
+                                                            } else {
+                                                                "Miller Plane (hkl)"
+                                                            },
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        self.pending_volume_rebuild = true;
+                                                    }
                                                 });
                                                 if self.show_miller_plane {
                                                     ui.horizontal(|ui| {
                                                         ui.label("hkl:");
                                                         for val in &mut self.miller_hkl {
-                                                            ui.add(
-                                                                egui::DragValue::new(val)
-                                                                    .range(-6..=6),
-                                                            );
+                                                            if ui
+                                                                .add(
+                                                                    egui::DragValue::new(val)
+                                                                        .range(-6..=6),
+                                                                )
+                                                                .changed()
+                                                            {
+                                                                self.pending_volume_rebuild = true;
+                                                            }
                                                         }
-                                                        ui.add(
-                                                            egui::Slider::new(
-                                                                &mut self.miller_offset,
-                                                                -1.0..=3.0,
+                                                        if ui
+                                                            .add(
+                                                                egui::Slider::new(
+                                                                    &mut self.miller_offset,
+                                                                    -1.0..=3.0,
+                                                                )
+                                                                .text("d"),
                                                             )
-                                                            .text("d"),
-                                                        );
+                                                            .changed()
+                                                        {
+                                                            self.pending_volume_rebuild = true;
+                                                        }
                                                     });
                                                 }
                                             }

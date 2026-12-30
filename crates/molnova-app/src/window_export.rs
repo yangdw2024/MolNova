@@ -279,35 +279,10 @@ impl MolNovaWindowApp {
                                     &self.app.soft_deleted_atoms,
                                     self.app.hide_hydrogens,
                                 );
-                                let mut extra_meshes: Vec<molnova_render::volume::CpuVolumeMesh> =
-                                    Vec::new();
-                                if let Some(vm) = self.app.qc_studio.build_merged_cpu_mesh() {
-                                    extra_meshes.push(vm);
-                                }
-                                if self.app.show_crystal_polyhedra && mol.cell.is_some() {
-                                    let poly = molnova_render::crystal::build_coordination_polyhedra(
-                                        &mol,
-                                        &molnova_render::crystal::PolyhedronConfig::default(),
-                                    );
-                                    if !poly.indices.is_empty() {
-                                        extra_meshes.push(poly);
-                                    }
-                                }
-                                if self.app.show_miller_plane
-                                    && let Some(ref cell) = mol.cell
-                                    && let Some(plane) =
-                                        molnova_render::crystal::build_miller_plane_mesh(
-                                            cell,
-                                            self.app.miller_hkl[0],
-                                            self.app.miller_hkl[1],
-                                            self.app.miller_hkl[2],
-                                            self.app.miller_offset as f64,
-                                            [0.98, 0.72, 0.18, 0.45],
-                                        )
-                                {
-                                    extra_meshes.push(plane);
-                                }
-                                let cpu_vol = molnova_render::volume::CpuVolumeMesh::merge(&extra_meshes);
+                                let cpu_vol = crate::window_export::build_overlay_cpu_mesh(
+                                    &mut self.app,
+                                    Some(&mol),
+                                );
                                 let glossy_atoms = matches!(
                                     self.app.shading_style,
                                     molnova_render::renderer::ShadingStyle::GlossyMetallic
@@ -1041,3 +1016,41 @@ pub fn render_composite_offscreen(
     Ok(color_tex)
 }
 
+
+/// Merge QC isosurfaces with optional crystallographic coordination polyhedra and Miller planes
+/// so both the live WBOIT raster viewport and offline path-tracer export display identical geometry.
+pub(crate) fn build_overlay_cpu_mesh(
+    app: &mut crate::state::AppState,
+    mol_override: Option<&molnova_core::molecule::Molecule>,
+) -> Option<molnova_render::volume::CpuVolumeMesh> {
+    let mut extra_meshes: Vec<molnova_render::volume::CpuVolumeMesh> = Vec::new();
+    if let Some(vm) = app.qc_studio.build_merged_cpu_mesh() {
+        extra_meshes.push(vm);
+    }
+    let mol_ref = mol_override.or(app.active_scene.as_deref());
+    if let Some(mol) = mol_ref {
+        if app.show_crystal_polyhedra && mol.cell.is_some() {
+            let poly = molnova_render::crystal::build_coordination_polyhedra(
+                mol,
+                &molnova_render::crystal::PolyhedronConfig::default(),
+            );
+            if !poly.indices.is_empty() {
+                extra_meshes.push(poly);
+            }
+        }
+        if app.show_miller_plane
+            && let Some(ref cell) = mol.cell
+            && let Some(plane) = molnova_render::crystal::build_miller_plane_mesh(
+                cell,
+                app.miller_hkl[0],
+                app.miller_hkl[1],
+                app.miller_hkl[2],
+                app.miller_offset as f64,
+                [0.98, 0.72, 0.18, 0.45],
+            )
+        {
+            extra_meshes.push(plane);
+        }
+    }
+    molnova_render::volume::CpuVolumeMesh::merge(&extra_meshes)
+}

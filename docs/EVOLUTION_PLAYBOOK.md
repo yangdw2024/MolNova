@@ -55,3 +55,25 @@
   - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and keep `state.rs` modular.
   - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and enable in 3-OS CI.
   - **T9**: Sync `docs/VALIDATION.md` and `paper/paper.md` to current version and honest algorithm boundaries.
+
+## Run 2026-12-30 — Phase 1 Wrap-Up (T4): Crystal Polyhedra PBC & Live Viewport Overlay
+
+- **Base commit**: `7d80565` (Phase 1 T3/T5/T6 on `master`)
+- **Diagnosis**:
+  - `build_coordination_polyhedra` (`crates/molnova-render/src/crystal.rs:128-178`) used raw Euclidean deltas without PBC minimum-image wrapping, leaving boundary metal centers with incomplete polyhedra.
+  - Coordination polyhedra and Miller planes `(hkl)` were only built inside offline path-tracer export (`crates/molnova-app/src/window_export.rs:287-309`) and never uploaded to the interactive WBOIT raster viewport (`lib.rs:1053`).
+- **Changes** (`4 files changed, 246 insertions(+), 58 deletions(-)`):
+  - `crates/molnova-render/src/crystal.rs`: Added zero-dependency `min_image_pos(center, target, cell)` supporting both orthogonal and triclinic boxes (using row-vector lattice basis `[v1, v2, v3]` and scalar triple products); wired into `build_coordination_polyhedra`; added `boundary_octahedron_finds_all_6_ligands_across_pbc` (cubic center at `(0.1, 0.1, 0.1)`) and `triclinic_boundary_octahedron_wraps_across_skewed_cell`.
+  - `crates/molnova-app/src/window_export.rs`: Extracted shared `pub(crate) fn build_overlay_cpu_mesh(app, mol_override)` merging QC isosurfaces, coordination polyhedra, and Miller planes so raster preview and path-tracer export share identical geometry; kept `state.rs` untouched.
+  - `crates/molnova-app/src/lib.rs`: Wired `build_overlay_cpu_mesh` into `pending_volume_rebuild` (`lib.rs:1053`) and marked `pending_volume_rebuild = true` on scene upload when crystal overlays are active.
+  - `crates/molnova-app/src/ui_sidebar.rs`: Triggered `pending_volume_rebuild = true` on `show_crystal_polyhedra`, `show_miller_plane`, `miller_hkl`, and `miller_offset` changes, and updated labels to reflect live viewport rendering.
+- **Gate results**:
+  - `cargo clippy -p molnova-render -p molnova-app --lib --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `5.96s`)
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1 crystal` -> **PASS** (`4 passed; 0 failed; 0 ignored`, `0.00s`)
+  - `cargo test -p molnova-app --lib --jobs 2 -- --test-threads=1` -> **PASS** (`60 passed; 0 failed; 0 ignored`, `8.52s`)
+- **Pattern learned**:
+  - Using a pure scalar-triple-product 3x3 inverse for triclinic minimum-image wrapping in `molnova-render` avoids adding `nalgebra` as a new crate dependency while matching `fractional_to_cartesian` basis conventions exactly.
+- **Next milestone candidate (Phase 2 — Architecture & CI)**:
+  - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and keep `state.rs` modular (`< 1500` lines).
+  - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and wire into 3-OS CI.
+  - **T9**: Sync `docs/VALIDATION.md` and `paper/paper.md` to current version and honest algorithm boundaries.
