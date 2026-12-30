@@ -15,11 +15,11 @@ name = "molnova"
 path = "src/main.rs"
 
 [dependencies]
-molnova-core = { path = "../molnova-core", version = "4.3.5" }
-molnova-io = { path = "../molnova-io", version = "4.3.5" }
-molnova-render = { path = "../molnova-render", version = "4.3.5" }
-molnova-science = { path = "../molnova-science", version = "4.3.5" }
-molnova-compat = { path = "../molnova-compat", version = "4.3.5" }
+molnova-core = { path = "../molnova-core", version = "4.3.6" }
+molnova-io = { path = "../molnova-io", version = "4.3.6" }
+molnova-render = { path = "../molnova-render", version = "4.3.6" }
+molnova-science = { path = "../molnova-science", version = "4.3.6" }
+molnova-compat = { path = "../molnova-compat", version = "4.3.6" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

@@ -6,13 +6,13 @@
 
 ![MolNova Demo](docs/assets/molnova_demo.gif)
 
-![MolNova v4.3.5 Desktop GUI](docs/assets/gui_main_window.png)
+![MolNova v4.3.6 Desktop GUI](docs/assets/gui_main_window.png)
 
 | 科学分析面板（OSC 形貌 / 渗流 / MD / 量化） | 全 118 号元素周期表 & 专业色彩定制工作室 |
 | :---: | :---: |
 | ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
 
-**MolNova v4.3.5** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux (`GLIBC <= 2.28` 超算兼容) / macOS** 三大桌面平台。
+**MolNova v4.3.6** 是一款纯原生 Rust（`wgpu` + `egui` + `winit`）打造的 GPU 加速分子、轨迹与体数据桌面可视化软件，零 Python / Conda / Electron 运行时依赖，覆盖 **Windows / Linux (`GLIBC <= 2.28` 超算兼容) / macOS** 三大桌面平台。
 
 ## 真实体系渲染与性能实测
 
@@ -39,7 +39,7 @@ npx molnova
 cargo install molnova-app
 ```
 
-预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.5](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.5)（另附 Homebrew / conda-forge 配方及 JOSS 论文初稿 `paper/paper.md`）。
+预编译四平台资产（`windows-x86_64`、`linux-x86_64`、`macos-arm64`、`macos-x86_64`）见 [GitHub Releases v4.3.6](https://github.com/yangdw2024/MolNova/releases/tag/v4.3.6)（另附 Homebrew / conda-forge 配方及 JOSS 论文初稿 `paper/paper.md`）。
 
 ## 核心亮点
 

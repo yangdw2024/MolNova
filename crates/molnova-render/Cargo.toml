@@ -11,7 +11,7 @@ keywords = ["wgpu", "molecular-viz", "graphics", "impostor"]
 categories = ["science", "rendering"]
 
 [dependencies]
-molnova-core = { path = "../molnova-core", version = "4.3.5" }
+molnova-core = { path = "../molnova-core", version = "4.3.6" }
 thiserror.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
