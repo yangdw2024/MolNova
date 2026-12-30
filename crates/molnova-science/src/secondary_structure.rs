@@ -788,6 +788,77 @@ pub fn assign_secondary_structure_with_annotations(
 ///
 /// Assigns `3_10`, `α`, and `π` helices via consecutive `n`-turns (`n = 3, 4, 5`) and
 /// parallel/antiparallel `β`-bridges/sheets via paired H-bond ladders.
+/// Apply mkdssp assignment precedence: H (4-helix) > B/E (beta-bridge) > G (3_10) > I (pi).
+fn apply_dssp_precedence<F>(
+    complete: &[bool],
+    turn3: &[bool],
+    turn4: &[bool],
+    turn5: &[bool],
+    is_hb: F,
+    sec: &mut [SecondaryStructureType],
+    conf: &mut [f32],
+) where
+    F: Fn(isize, isize) -> bool,
+{
+    let m = complete.len();
+    // 1. Lowest priority: 5-helix (pi, I).
+    for i in 1..m {
+        if turn5[i - 1] && turn5[i] {
+            for k in i..(i + 5).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.96;
+                }
+            }
+        }
+    }
+    // 2. 3_10-helix (G) overrides pi-helix.
+    for i in 1..m {
+        if turn3[i - 1] && turn3[i] {
+            for k in i..(i + 3).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.97;
+                }
+            }
+        }
+    }
+    // 3. Parallel / antiparallel beta-bridges (B/E) override 3_10 and pi helices.
+    for i in 0..m {
+        if !complete[i] {
+            continue;
+        }
+        for j in 0..m {
+            if !complete[j] || i.abs_diff(j) < 3 {
+                continue;
+            }
+            let ii = i as isize;
+            let jj = j as isize;
+            let parallel = (is_hb(ii - 1, jj) && is_hb(jj, ii + 1))
+                || (is_hb(jj - 1, ii) && is_hb(ii, jj + 1));
+            let antiparallel =
+                (is_hb(ii, jj) && is_hb(jj, ii)) || (is_hb(ii - 1, jj + 1) && is_hb(jj - 1, ii + 1));
+            if parallel || antiparallel {
+                sec[i] = SecondaryStructureType::Sheet;
+                sec[j] = SecondaryStructureType::Sheet;
+                conf[i] = 0.96;
+                conf[j] = 0.96;
+            }
+        }
+    }
+    // 4. Highest priority: 4-helix (alpha, H) overrides beta-bridges, 3_10, and pi helices.
+    for i in 1..m {
+        if turn4[i - 1] && turn4[i] {
+            for k in i..(i + 4).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.99;
+                }
+            }
+        }
+    }
+}
+
 pub fn assign_dssp_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
     let atom_count = mol.atoms.len();
     if atom_count == 0 {
@@ -965,61 +1036,7 @@ pub fn assign_dssp_secondary_structure(mol: &Molecule) -> SecondaryStructureRepo
         }
     }
 
-    // Parallel / antiparallel beta-bridges (Kabsch & Sander 1983).
-    for i in 0..m {
-        if !complete[i] {
-            continue;
-        }
-        for j in 0..m {
-            if !complete[j] || i.abs_diff(j) < 3 {
-                continue;
-            }
-            let ii = i as isize;
-            let jj = j as isize;
-            let parallel = (is_hb(ii - 1, jj) && is_hb(jj, ii + 1))
-                || (is_hb(jj - 1, ii) && is_hb(ii, jj + 1));
-            let antiparallel =
-                (is_hb(ii, jj) && is_hb(jj, ii)) || (is_hb(ii - 1, jj + 1) && is_hb(jj - 1, ii + 1));
-            if parallel || antiparallel {
-                sec[i] = SecondaryStructureType::Sheet;
-                sec[j] = SecondaryStructureType::Sheet;
-                conf[i] = 0.96;
-                conf[j] = 0.96;
-            }
-        }
-    }
-
-    // Helix precedence: 4-helix (alpha) > 3_10-helix > 5-helix (pi).
-    for i in 1..m {
-        if turn5[i - 1] && turn5[i] {
-            for k in i..(i + 5).min(m) {
-                if complete[k] {
-                    sec[k] = SecondaryStructureType::Helix;
-                    conf[k] = 0.96;
-                }
-            }
-        }
-    }
-    for i in 1..m {
-        if turn3[i - 1] && turn3[i] {
-            for k in i..(i + 3).min(m) {
-                if complete[k] {
-                    sec[k] = SecondaryStructureType::Helix;
-                    conf[k] = 0.97;
-                }
-            }
-        }
-    }
-    for i in 1..m {
-        if turn4[i - 1] && turn4[i] {
-            for k in i..(i + 4).min(m) {
-                if complete[k] {
-                    sec[k] = SecondaryStructureType::Helix;
-                    conf[k] = 0.99;
-                }
-            }
-        }
-    }
+    apply_dssp_precedence(&complete, &turn3, &turn4, &turn5, is_hb, &mut sec, &mut conf);
 
     let mut helix_count = 0usize;
     let mut sheet_count = 0usize;
@@ -1509,5 +1526,41 @@ mod verify_p5_06_tests {
             rep.helix_count > 0 || rep.sheet_count > 0 || rep.coil_count > 0,
             "expected assigned residues in DSSP report"
         );
+    }
+
+    #[test]
+    fn dssp_precedence_sheet_beats_3_10_and_pi_but_loses_to_alpha() {
+        let m = 10;
+        let complete = vec![true; m];
+        let mut turn3 = vec![false; m];
+        let mut turn4 = vec![false; m];
+        let mut turn5 = vec![false; m];
+
+        // Pi-helix covers 1..6; 3_10 covers 1..4.
+        turn5[0] = true;
+        turn5[1] = true;
+        turn3[0] = true;
+        turn3[1] = true;
+
+        // Antiparallel beta-bridge between residue 2 and residue 7 (inside turn3/turn5 window).
+        let is_hb = |i: isize, j: isize| (i == 2 && j == 7) || (i == 7 && j == 2);
+
+        let mut sec = vec![SecondaryStructureType::Coil; m];
+        let mut conf = vec![0.92_f32; m];
+        apply_dssp_precedence(&complete, &turn3, &turn4, &turn5, is_hb, &mut sec, &mut conf);
+        assert_eq!(sec[2], SecondaryStructureType::Sheet, "Sheet must not be overwritten by 3_10 or pi helix");
+        assert_eq!(sec[7], SecondaryStructureType::Sheet, "Partner Sheet residue must stay Sheet");
+        assert_eq!(sec[1], SecondaryStructureType::Helix, "Non-sheet residue in turn3 window stays Helix");
+        assert!((conf[1] - 0.97).abs() < 1e-5, "3_10 confidence should override pi");
+
+        // Now add alpha-helix (turn4) covering 2..6: must override Sheet at residue 2, leave partner 7 as Sheet.
+        turn4[1] = true;
+        turn4[2] = true;
+        let mut sec2 = vec![SecondaryStructureType::Coil; m];
+        let mut conf2 = vec![0.92_f32; m];
+        apply_dssp_precedence(&complete, &turn3, &turn4, &turn5, is_hb, &mut sec2, &mut conf2);
+        assert_eq!(sec2[2], SecondaryStructureType::Helix, "4-helix (alpha) must take priority over Sheet");
+        assert!((conf2[2] - 0.99).abs() < 1e-5, "alpha-helix confidence should be 0.99");
+        assert_eq!(sec2[7], SecondaryStructureType::Sheet, "Unaffected Sheet residue remains Sheet");
     }
 }

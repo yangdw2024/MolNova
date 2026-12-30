@@ -33,3 +33,25 @@
   - **T4**: Add PBC minimum-image neighbor collection to `build_coordination_polyhedra` (`crates/molnova-render/src/crystal.rs:128-178`) and wire crystal polyhedra + Miller planes into live raster viewport preview.
   - **T5**: Add optional `Option<&UnitCell>` PBC support to `shrake_rupley_sasa` / `compute_interface_sasa_angstrom2` (`crates/molnova-science/src/osc/phase.rs:450-581`).
   - **T6**: Enforce `mkdssp` precedence (`H > B/E > G > I`) in `assign_dssp_secondary_structure` (`crates/molnova-science/src/secondary_structure.rs:969-1022`).
+
+## Run 2026-12-30 — Phase 1 (P1): Scientific Boundaries (T3 PBC BFS, T5 SASA PBC, T6 DSSP Precedence)
+
+- **Base commit**: `9a5a1c7` (Phase 0 P0 on `master`)
+- **Diagnosis**:
+  - **T3 (`advanced_analysis/mod.rs:159-196`)**: `unwrap_frame_positions_pbc_whole` anchored every atom directly to `g.atoms[0]`, wrapping bonded chains longer than `L/2` to the wrong periodic image.
+  - **T5 (`osc/phase.rs:437-581`)**: `shrake_rupley_sasa` lacked PBC minimum-image wrapping in both spatial-hash neighbor lookup and sphere-point occlusion checks, miscomputing cross-box buried interface area.
+  - **T6 (`secondary_structure.rs:969-1022`)**: `turn5` (`pi`) and `turn3` (`3_10`) helix loops unconditionally overwrote beta-bridge `Sheet` assignments.
+- **Changes**:
+  - `crates/molnova-science/src/advanced_analysis/mod.rs`: Replaced single-anchor unwrap with intra-molecule bond-graph BFS using `min_image_delta(positions[u], positions[v], Some(c), true)`, keeping disconnected fragments anchored to root; added `pbc_whole_bfs_unwraps_long_chain_over_box_length` (>0.7L) and `pbc_whole_bfs_unwraps_triclinic_cell_chain` (<1e-4 A error).
+  - `crates/molnova-science/src/osc/phase.rs`: Passed `mol.cell.as_ref()` into `shrake_rupley_sasa`, using an exact periodic orthogonal spatial hash grid (`nx * cs == L`) with direct minimum-image fallback for triclinic/small cells, and shifted neighbor vectors with `min_image_delta` in occlusion checks; added `shrake_rupley_sasa_pbc_cross_box_matches_non_wrapping_pair` (<1% rel error).
+  - `crates/molnova-science/src/secondary_structure.rs`: Extracted `apply_dssp_precedence` enforcing `mkdssp` order `H (4-helix) > B/E (beta-bridge) > G (3_10) > I (pi)`; added `dssp_precedence_sheet_beats_3_10_and_pi_but_loses_to_alpha`.
+- **Gate results**:
+  - `cargo clippy -p molnova-science --lib --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `24.75s`)
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`33 passed; 0 failed; 0 ignored`, `3.95s` exec after compilation)
+- **Pattern learned**:
+  - When the shared Local Agent Bridge queue has long-running jobs for unrelated repos, inspect active `cargo.exe`/`rustc.exe` PIDs before retrying so duplicate lock waiters never pile up on the same `target/` directory.
+- **Next milestone candidate (Phase 1 remaining + Phase 2)**:
+  - **T4**: Add PBC minimum-image neighbor collection to `build_coordination_polyhedra` (`crates/molnova-render/src/crystal.rs:128-178`) and wire crystal polyhedra + Miller planes into live raster viewport preview (`window_export.rs`).
+  - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and keep `state.rs` modular.
+  - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and enable in 3-OS CI.
+  - **T9**: Sync `docs/VALIDATION.md` and `paper/paper.md` to current version and honest algorithm boundaries.

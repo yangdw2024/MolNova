@@ -153,9 +153,10 @@ pub fn unwrap_molecule_atoms(
         .collect()
 }
 
-/// Unwrap all atoms of every canonical molecule in-place so cross-box PBC bonds
-/// never stretch visually during interactive MD trajectory playback.
-/// Safe no-op when `cell` is absent or singular.
+/// Unwrap all atoms of every canonical molecule in-place using bond-graph BFS
+/// so cross-box PBC bonds and chains longer than L/2 never stretch visually during
+/// interactive MD trajectory playback. Disconnected fragments anchor via minimum
+/// image to the molecule's root atom. Safe no-op when `cell` is absent or singular.
 pub fn unwrap_frame_positions_pbc_whole(
     mol: &Molecule,
     positions: &mut [[f32; 3]],
@@ -169,28 +170,108 @@ pub fn unwrap_frame_positions_pbc_whole(
         return;
     }
     let groups = group_canonical_molecules(mol);
+    let mut mol_id_of_atom = vec![usize::MAX; n];
+    for (g_idx, g) in groups.iter().enumerate() {
+        for &idx in &g.atoms {
+            if idx < n {
+                mol_id_of_atom[idx] = g_idx;
+            }
+        }
+    }
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..mol.bonds.len() {
+        let a = mol.bonds.atom_a[i].0 as usize;
+        let b = mol.bonds.atom_b[i].0 as usize;
+        if a < n && b < n && a != b && mol_id_of_atom[a] != usize::MAX && mol_id_of_atom[a] == mol_id_of_atom[b] {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+
+    let mut visited = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
     for g in groups {
         if g.atoms.len() <= 1 {
             continue;
         }
-        let anchor_idx = g.atoms[0];
-        let anchor = [
-            positions[anchor_idx][0] as f64,
-            positions[anchor_idx][1] as f64,
-            positions[anchor_idx][2] as f64,
+        let root = g.atoms[0];
+        let root_pos = [
+            positions[root][0] as f64,
+            positions[root][1] as f64,
+            positions[root][2] as f64,
         ];
+        visited[root] = true;
+        queue.clear();
+        queue.push_back(root);
+        while let Some(u) = queue.pop_front() {
+            let pu = [
+                positions[u][0] as f64,
+                positions[u][1] as f64,
+                positions[u][2] as f64,
+            ];
+            for &v in &adj[u] {
+                if visited[v] {
+                    continue;
+                }
+                visited[v] = true;
+                let pv = [
+                    positions[v][0] as f64,
+                    positions[v][1] as f64,
+                    positions[v][2] as f64,
+                ];
+                let d = min_image_delta(pu, pv, Some(c), true);
+                positions[v] = [
+                    (pu[0] + d[0]) as f32,
+                    (pu[1] + d[1]) as f32,
+                    (pu[2] + d[2]) as f32,
+                ];
+                queue.push_back(v);
+            }
+        }
+        // Fallback for disconnected fragments or molecules without explicit bonds.
         for &idx in &g.atoms[1..] {
-            let p = [
+            if visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            let pv = [
                 positions[idx][0] as f64,
                 positions[idx][1] as f64,
                 positions[idx][2] as f64,
             ];
-            let d = min_image_delta(anchor, p, Some(c), true);
+            let d = min_image_delta(root_pos, pv, Some(c), true);
             positions[idx] = [
-                (anchor[0] + d[0]) as f32,
-                (anchor[1] + d[1]) as f32,
-                (anchor[2] + d[2]) as f32,
+                (root_pos[0] + d[0]) as f32,
+                (root_pos[1] + d[1]) as f32,
+                (root_pos[2] + d[2]) as f32,
             ];
+            queue.push_back(idx);
+            while let Some(u) = queue.pop_front() {
+                let pu = [
+                    positions[u][0] as f64,
+                    positions[u][1] as f64,
+                    positions[u][2] as f64,
+                ];
+                for &v in &adj[u] {
+                    if visited[v] {
+                        continue;
+                    }
+                    visited[v] = true;
+                    let pw = [
+                        positions[v][0] as f64,
+                        positions[v][1] as f64,
+                        positions[v][2] as f64,
+                    ];
+                    let dv = min_image_delta(pu, pw, Some(c), true);
+                    positions[v] = [
+                        (pu[0] + dv[0]) as f32,
+                        (pu[1] + dv[1]) as f32,
+                        (pu[2] + dv[2]) as f32,
+                    ];
+                    queue.push_back(v);
+                }
+            }
         }
     }
 }
@@ -573,5 +654,131 @@ mod tests {
             (dx - 0.4).abs() < 1e-3,
             "expected unwrapped delta 0.4 A, got {dx}"
         );
+    }
+
+    #[test]
+    fn pbc_whole_bfs_unwraps_long_chain_over_box_length() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "POL");
+        let box_l = 30.0_f64;
+        let cell = UnitCell::from_pdb_cryst1(box_l, box_l, box_l, 90.0, 90.0, 90.0)
+            .expect("valid orthogonal box");
+        mol.cell = Some(cell);
+
+        // 20-atom linear chain, bond length 1.5 A, span 28.5 A (> 0.7 * L = 21 A).
+        let n_atoms = 20usize;
+        let bond_len = 1.5_f64;
+        let mut frame_pos = Vec::with_capacity(n_atoms);
+        for i in 0..n_atoms {
+            let x_true = 25.0 + i as f64 * bond_len;
+            let x_wrap = x_true.rem_euclid(box_l);
+            let nm = mol.atom_names.intern(&format!("C{i}"));
+            mol.atoms.positions.extend_from_slice(&[x_wrap, 10.0, 10.0]);
+            mol.atoms.elements.push(molnova_core::atom::ElementIndex(6));
+            mol.atoms.name_indices.push(nm);
+            mol.atoms.residue_indices.push(rs);
+            mol.atoms.chain_indices.push(ch);
+            frame_pos.push([x_wrap as f32, 10.0, 10.0]);
+            if i > 0 {
+                mol.bonds
+                    .push(
+                        molnova_core::atom::AtomId((i - 1) as u32),
+                        molnova_core::atom::AtomId(i as u32),
+                        molnova_core::bond::BondOrder::Single,
+                        molnova_core::bond::BondOrigin::SourceUnambiguous,
+                    )
+                    .expect("valid bond");
+            }
+        }
+        unwrap_frame_positions_pbc_whole(&mol, &mut frame_pos, mol.cell.as_ref());
+        for i in 1..n_atoms {
+            let dx = frame_pos[i][0] as f64 - frame_pos[i - 1][0] as f64;
+            let dy = frame_pos[i][1] as f64 - frame_pos[i - 1][1] as f64;
+            let dz = frame_pos[i][2] as f64 - frame_pos[i - 1][2] as f64;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            assert!(
+                (dist - bond_len).abs() < 1e-4,
+                "bond {}-{} length error: got {dist}, expected {bond_len}",
+                i - 1,
+                i
+            );
+        }
+    }
+
+    #[test]
+    fn pbc_whole_bfs_unwraps_triclinic_cell_chain() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "TRI");
+        let cell = UnitCell::from_pdb_cryst1(25.0, 25.0, 25.0, 90.0, 90.0, 120.0)
+            .expect("valid triclinic box");
+        let m = cell.matrix_angstrom;
+        mol.cell = Some(cell.clone());
+
+        // Build a chain running along the skewed lattice direction crossing periodic faces.
+        let true_coords: Vec<[f64; 3]> = (0..12)
+            .map(|i| {
+                let t = i as f64 * 0.08 + 0.72;
+                [
+                    t * (m[0][0] + 0.5 * m[1][0]),
+                    t * (m[0][1] + 0.5 * m[1][1]) + 2.0,
+                    t * (m[0][2] + 0.5 * m[1][2]) + 3.0,
+                ]
+            })
+            .collect();
+        let mat = nalgebra::Matrix3::new(
+            m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2],
+        );
+        let inv = mat.try_inverse().expect("invertible triclinic matrix");
+
+        let mut frame_pos = Vec::with_capacity(true_coords.len());
+        for (i, tc) in true_coords.iter().enumerate() {
+            let f = inv * nalgebra::Vector3::new(tc[0], tc[1], tc[2]);
+            let fw = nalgebra::Vector3::new(
+                f.x.rem_euclid(1.0),
+                f.y.rem_euclid(1.0),
+                f.z.rem_euclid(1.0),
+            );
+            let pw = mat * fw;
+            let nm = mol.atom_names.intern(&format!("C{i}"));
+            mol.atoms.positions.extend_from_slice(&[pw.x, pw.y, pw.z]);
+            mol.atoms.elements.push(molnova_core::atom::ElementIndex(6));
+            mol.atoms.name_indices.push(nm);
+            mol.atoms.residue_indices.push(rs);
+            mol.atoms.chain_indices.push(ch);
+            frame_pos.push([pw.x as f32, pw.y as f32, pw.z as f32]);
+            if i > 0 {
+                mol.bonds
+                    .push(
+                        molnova_core::atom::AtomId((i - 1) as u32),
+                        molnova_core::atom::AtomId(i as u32),
+                        molnova_core::bond::BondOrder::Single,
+                        molnova_core::bond::BondOrigin::SourceUnambiguous,
+                    )
+                    .expect("valid bond");
+            }
+        }
+        unwrap_frame_positions_pbc_whole(&mol, &mut frame_pos, mol.cell.as_ref());
+        for i in 1..true_coords.len() {
+            let expected = (
+                (true_coords[i][0] - true_coords[i - 1][0]).powi(2)
+                    + (true_coords[i][1] - true_coords[i - 1][1]).powi(2)
+                    + (true_coords[i][2] - true_coords[i - 1][2]).powi(2)
+            )
+            .sqrt();
+            let got = (
+                (frame_pos[i][0] as f64 - frame_pos[i - 1][0] as f64).powi(2)
+                    + (frame_pos[i][1] as f64 - frame_pos[i - 1][1] as f64).powi(2)
+                    + (frame_pos[i][2] as f64 - frame_pos[i - 1][2] as f64).powi(2)
+            )
+            .sqrt();
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "triclinic bond {}-{} length error: got {got}, expected {expected}",
+                i - 1,
+                i
+            );
+        }
     }
 }

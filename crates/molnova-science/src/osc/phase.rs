@@ -434,11 +434,14 @@ fn fibonacci_sphere_points(n_points: usize) -> Vec<[f64; 3]> {
 }
 
 /// Compute Shrake-Rupley solvent-accessible surface area for a subset of atoms in Å².
+/// When `cell` is provided, minimum-image distances are applied for both neighbor
+/// lookup and sphere-point occlusion so interfaces crossing periodic boundaries remain exact.
 fn shrake_rupley_sasa(
     positions: &[[f64; 3]],
     radii: &[f64],
     subset: &[usize],
     sphere_pts: &[[f64; 3]],
+    cell: Option<&molnova_core::molecule::UnitCell>,
 ) -> f64 {
     if subset.is_empty() {
         return 0.0;
@@ -446,45 +449,119 @@ fn shrake_rupley_sasa(
     let inv_n = 1.0 / sphere_pts.len() as f64;
     let four_pi = 4.0 * std::f64::consts::PI;
 
-    // Simple spatial hash grid keyed by max possible neighbor reach to avoid O(N^2) blowups.
     let max_r = subset.iter().fold(1.5_f64, |acc, &i| acc.max(radii[i]));
-    let cell_size = (2.0 * max_r).max(1.0);
+    let min_cell_size = (2.0 * max_r).max(1.0);
+
+    // Determine whether we can use a periodic orthogonal spatial hash grid (fast path).
+    // For triclinic or very small boxes (L < 2 * min_cell_size), fall back to direct
+    // minimum-image scanning so no periodic neighbor across a skewed face is missed.
+    let ortho_pbc = cell.and_then(|c| {
+        let m = c.matrix_angstrom;
+        let is_ortho = m[0][1].abs() < 1e-6
+            && m[0][2].abs() < 1e-6
+            && m[1][0].abs() < 1e-6
+            && m[1][2].abs() < 1e-6
+            && m[2][0].abs() < 1e-6
+            && m[2][1].abs() < 1e-6;
+        if is_ortho
+            && m[0][0] >= 2.0 * min_cell_size
+            && m[1][1] >= 2.0 * min_cell_size
+            && m[2][2] >= 2.0 * min_cell_size
+        {
+            let nx = (m[0][0] / min_cell_size).floor().max(1.0) as i32;
+            let ny = (m[1][1] / min_cell_size).floor().max(1.0) as i32;
+            let nz = (m[2][2] / min_cell_size).floor().max(1.0) as i32;
+            Some((
+                [m[0][0], m[1][1], m[2][2]],
+                [nx, ny, nz],
+                [m[0][0] / nx as f64, m[1][1] / ny as f64, m[2][2] / nz as f64],
+            ))
+        } else {
+            None
+        }
+    });
+    let use_direct_pbc = cell.is_some() && ortho_pbc.is_none();
+
     let mut grid: std::collections::HashMap<(i32, i32, i32), Vec<usize>> =
         std::collections::HashMap::new();
-    for &i in subset {
-        let p = positions[i];
-        let key = (
-            (p[0] / cell_size).floor() as i32,
-            (p[1] / cell_size).floor() as i32,
-            (p[2] / cell_size).floor() as i32,
-        );
-        grid.entry(key).or_default().push(i);
+    if !use_direct_pbc {
+        for &i in subset {
+            let p = positions[i];
+            let key = if let Some((lens, nbins, cs)) = ortho_pbc {
+                (
+                    ((p[0].rem_euclid(lens[0])) / cs[0]).floor().clamp(0.0, (nbins[0] - 1) as f64) as i32,
+                    ((p[1].rem_euclid(lens[1])) / cs[1]).floor().clamp(0.0, (nbins[1] - 1) as f64) as i32,
+                    ((p[2].rem_euclid(lens[2])) / cs[2]).floor().clamp(0.0, (nbins[2] - 1) as f64) as i32,
+                )
+            } else {
+                (
+                    (p[0] / min_cell_size).floor() as i32,
+                    (p[1] / min_cell_size).floor() as i32,
+                    (p[2] / min_cell_size).floor() as i32,
+                )
+            };
+            grid.entry(key).or_default().push(i);
+        }
     }
 
     let mut total_area = 0.0_f64;
-    let mut neighbors = Vec::new();
+    let mut neighbors: Vec<([f64; 3], f64)> = Vec::new();
     for &i in subset {
         let pi = positions[i];
         let ri = radii[i];
-        let cx = (pi[0] / cell_size).floor() as i32;
-        let cy = (pi[1] / cell_size).floor() as i32;
-        let cz = (pi[2] / cell_size).floor() as i32;
         neighbors.clear();
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                        for &j in bucket {
-                            if j == i {
-                                continue;
-                            }
-                            let pj = positions[j];
-                            let ddx = pj[0] - pi[0];
-                            let ddy = pj[1] - pi[1];
-                            let ddz = pj[2] - pi[2];
-                            let rsum = ri + radii[j];
-                            if ddx * ddx + ddy * ddy + ddz * ddz < rsum * rsum {
-                                neighbors.push((pj, radii[j] * radii[j]));
+        if use_direct_pbc {
+            for &j in subset {
+                if j == i {
+                    continue;
+                }
+                let rel = crate::advanced_analysis::min_image_delta(pi, positions[j], cell, true);
+                let rsum = ri + radii[j];
+                if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] < rsum * rsum {
+                    neighbors.push((rel, radii[j] * radii[j]));
+                }
+            }
+        } else {
+            let (cx, cy, cz) = if let Some((lens, nbins, cs)) = ortho_pbc {
+                (
+                    ((pi[0].rem_euclid(lens[0])) / cs[0]).floor().clamp(0.0, (nbins[0] - 1) as f64) as i32,
+                    ((pi[1].rem_euclid(lens[1])) / cs[1]).floor().clamp(0.0, (nbins[1] - 1) as f64) as i32,
+                    ((pi[2].rem_euclid(lens[2])) / cs[2]).floor().clamp(0.0, (nbins[2] - 1) as f64) as i32,
+                )
+            } else {
+                (
+                    (pi[0] / min_cell_size).floor() as i32,
+                    (pi[1] / min_cell_size).floor() as i32,
+                    (pi[2] / min_cell_size).floor() as i32,
+                )
+            };
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let key = if let Some((_, nbins, _)) = ortho_pbc {
+                            (
+                                (cx + dx).rem_euclid(nbins[0]),
+                                (cy + dy).rem_euclid(nbins[1]),
+                                (cz + dz).rem_euclid(nbins[2]),
+                            )
+                        } else {
+                            (cx + dx, cy + dy, cz + dz)
+                        };
+                        if let Some(bucket) = grid.get(&key) {
+                            for &j in bucket {
+                                if j == i {
+                                    continue;
+                                }
+                                let rel = crate::advanced_analysis::min_image_delta(
+                                    pi,
+                                    positions[j],
+                                    cell,
+                                    cell.is_some(),
+                                );
+                                let rsum = ri + radii[j];
+                                if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] < rsum * rsum {
+                                    neighbors.push((rel, radii[j] * radii[j]));
+                                }
                             }
                         }
                     }
@@ -493,14 +570,14 @@ fn shrake_rupley_sasa(
         }
         let mut exposed = 0usize;
         for &sp in sphere_pts {
-            let sx = pi[0] + sp[0] * ri;
-            let sy = pi[1] + sp[1] * ri;
-            let sz = pi[2] + sp[2] * ri;
+            let sx = sp[0] * ri;
+            let sy = sp[1] * ri;
+            let sz = sp[2] * ri;
             let mut occluded = false;
-            for &(pj, rj2) in &neighbors {
-                let ddx = sx - pj[0];
-                let ddy = sy - pj[1];
-                let ddz = sz - pj[2];
+            for &(rel, rj2) in &neighbors {
+                let ddx = sx - rel[0];
+                let ddy = sy - rel[1];
+                let ddz = sz - rel[2];
                 if ddx * ddx + ddy * ddy + ddz * ddz < rj2 {
                     occluded = true;
                     break;
@@ -563,9 +640,10 @@ pub fn compute_interface_sasa_angstrom2(
         }
     }
 
-    let donor_sasa = shrake_rupley_sasa(&positions, &radii, &donor_idx, &sphere_pts);
-    let acceptor_sasa = shrake_rupley_sasa(&positions, &radii, &acceptor_idx, &sphere_pts);
-    let complex_sasa = shrake_rupley_sasa(&positions, &radii, &complex_idx, &sphere_pts);
+    let cell = mol.cell.as_ref();
+    let donor_sasa = shrake_rupley_sasa(&positions, &radii, &donor_idx, &sphere_pts, cell);
+    let acceptor_sasa = shrake_rupley_sasa(&positions, &radii, &acceptor_idx, &sphere_pts, cell);
+    let complex_sasa = shrake_rupley_sasa(&positions, &radii, &complex_idx, &sphere_pts, cell);
     let buried = (0.5 * (donor_sasa + acceptor_sasa - complex_sasa)).max(0.0);
 
     Ok(InterfaceSasaReport {
@@ -617,6 +695,43 @@ mod sasa_unit_tests {
         assert!(
             rep.buried_interface_area_angstrom2 > 1.0,
             "overlapping donor/acceptor spheres must have positive buried area"
+        );
+    }
+
+    #[test]
+    fn shrake_rupley_sasa_pbc_cross_box_matches_non_wrapping_pair() {
+        let make_pair = |p0: [f64; 3], p1: [f64; 3]| {
+            let mut mol = Molecule::new();
+            let ch = mol.chains.intern("A");
+            let rs = mol.residues.intern(ch, 1, ' ', "TST");
+            mol.cell = Some(
+                molnova_core::molecule::UnitCell::from_pdb_cryst1(50.0, 50.0, 50.0, 90.0, 90.0, 90.0)
+                    .expect("valid box"),
+            );
+            for pos in [p0, p1] {
+                let nm = mol.atom_names.intern("C");
+                mol.atoms.positions.extend_from_slice(&pos);
+                mol.atoms.elements.push(ElementIndex(6));
+                mol.atoms.name_indices.push(nm);
+                mol.atoms.residue_indices.push(rs);
+                mol.atoms.chain_indices.push(ch);
+            }
+            mol
+        };
+        let inside = make_pair([10.0, 10.0, 10.0], [13.0, 10.0, 10.0]);
+        let across = make_pair([48.5, 10.0, 10.0], [1.5, 10.0, 10.0]);
+        let r_in = compute_interface_sasa_angstrom2(&inside, &[true, false], &[false, true], 1.4, 256)
+            .expect("inside SASA succeeds");
+        let r_ac = compute_interface_sasa_angstrom2(&across, &[true, false], &[false, true], 1.4, 256)
+            .expect("cross-PBC SASA succeeds");
+        let rel_err = (r_ac.buried_interface_area_angstrom2 - r_in.buried_interface_area_angstrom2).abs()
+            / r_in.buried_interface_area_angstrom2.max(1e-6);
+        assert!(
+            rel_err < 0.01,
+            "cross-PBC buried area mismatch: inside={}, across={}, rel_err={}",
+            r_in.buried_interface_area_angstrom2,
+            r_ac.buried_interface_area_angstrom2,
+            rel_err
         );
     }
 }
