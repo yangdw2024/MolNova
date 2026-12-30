@@ -111,3 +111,21 @@
   - Extracting `#[cfg(test)]` submodules via `#[path = "..._tests.rs"]` keeps oversized state modules below line budgets with zero API churn and zero test changes.
 - **Next milestone candidate (Phase 2 remaining)**:
   - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` (47 `[[test]]` entries) and wire key suites into 3-OS CI (`.github/workflows/ci.yml`).
+
+## Run 2026-12-30 — Phase 2 (T8): Wire Core Integration & Security Suites Across All 3-OS CI Jobs
+
+- **Base commit**: `3920df8` (T7 on `master`)
+- **Diagnosis**:
+  - `crates/molnova-app/Cargo.toml` defines 47 `[[test]]` targets, while `.github/workflows/ci.yml` only ran `verify_p2_02` and `verify_security` on `windows-latest` — leaving `ubuntu-latest` (Lavapipe) and `macos-latest` (Metal) without integration/security test coverage and omitting `verify_p1_14` (parser roundtrip & core isolation) on all platforms.
+  - `verify_f3_05_measurement` writes screenshots to `evidence/F3-05/scene.png`, so only headless zero-bloat suites were wired into 3-OS CI.
+- **Changes**:
+  - `.github/workflows/ci.yml`: Added `verify_p1_14`, `verify_p2_02`, and `verify_security` (all serialized `--test-threads=1`) to `linux-core-and-lavapipe`, `macos-metal-check`, and `windows-workspace-check`.
+- **Gate results**:
+  - `yaml.safe_load('.github/workflows/ci.yml')` -> **PASS** (3 jobs parsed cleanly)
+  - `verify_p1_14` -> **PASS** (`3 passed; 0 failed; 0 ignored`, `0.01s`, freshly built)
+  - `verify_p2_02` -> **PASS** (`3 passed; 0 failed; 0 ignored`, `0.00s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Always inspect whether `tests/integration/*.rs` targets emit `evidence/` artifacts before adding them to cross-platform CI jobs.
+- **Next milestone candidate (Post-Phase 2 Backlog)**:
+  - All planned Phase 0 (T1-T2), Phase 1 (T3-T6), and Phase 2 (T7-T9) milestones are now complete locally (`6` atomic commits ahead of `v4.3.6`). Next runs should target high-ROI UX/scientific backlog items (e.g., adding regression coverage for `window_export::build_overlay_cpu_mesh` and `render_job::build_pathtrace_unit_cell_bonds`, consolidating truly redundant `verify_p*` harnesses carefully, or checking for any remaining unwired GUI actions).
