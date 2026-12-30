@@ -100,11 +100,11 @@ impl MolNovaWindowApp {
                                                 &ov,
                                             );
                                         }
-                                        match molnova_render::screenshot::encode_rgba8_png_with_dpi(
+                                        match crate::render_job::encode_rgba8_to_path(
                                             &rgba,
                                             width,
                                             height,
-                                            Some(png_dpi),
+                                            png_dpi,
                                             &path,
                                         ) {
                                             Ok(()) => {
@@ -270,7 +270,7 @@ impl MolNovaWindowApp {
                                             opacity: 1.0,
                                         }]
                                     };
-                                let (pt_atoms, pt_bonds, _) = crate::layers::compile_layers_cpu(
+                                let (pt_atoms, mut pt_bonds, _) = crate::layers::compile_layers_cpu(
                                     &mol,
                                     &eff_layers,
                                     &self.app.custom_colors,
@@ -279,6 +279,26 @@ impl MolNovaWindowApp {
                                     &self.app.soft_deleted_atoms,
                                     self.app.hide_hydrogens,
                                 );
+                                if self.app.show_unit_cell
+                                    && let Some(ref cell) = mol.cell
+                                {
+                                    let scene_radius = mol
+                                        .bounding_box()
+                                        .map(|(lo, hi)| {
+                                            let dx = (hi[0] - lo[0]) as f32;
+                                            let dy = (hi[1] - lo[1]) as f32;
+                                            let dz = (hi[2] - lo[2]) as f32;
+                                            0.5 * (dx * dx + dy * dy + dz * dz).sqrt()
+                                        })
+                                        .unwrap_or(10.0)
+                                        .max(1.0);
+                                    pt_bonds.extend(
+                                        crate::render_job::build_pathtrace_unit_cell_bonds(
+                                            cell,
+                                            scene_radius,
+                                        ),
+                                    );
+                                }
                                 let cpu_vol = crate::window_export::build_overlay_cpu_mesh(
                                     &mut self.app,
                                     Some(&mol),
@@ -359,11 +379,11 @@ impl MolNovaWindowApp {
                                             );
                                         }
                                         let png_dpi = dpi.clamp(72, 2400);
-                                        match molnova_render::screenshot::encode_rgba8_png_with_dpi(
+                                        match crate::render_job::encode_rgba8_to_path(
                                             &rgba,
                                             width,
                                             height,
-                                            Some(png_dpi),
+                                            png_dpi,
                                             &path,
                                         ) {
                                             Ok(()) => {

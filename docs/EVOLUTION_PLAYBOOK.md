@@ -94,3 +94,20 @@
 - **Next milestone candidate (Phase 2 remaining)**:
   - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and trim `state.rs` below `1,500` lines.
   - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and wire into 3-OS CI.
+
+## Run 2026-12-30 — Phase 2 (T7): Reuse render_job Helpers in window_export & Trim state.rs Below 1,500 Lines
+
+- **Base commit**: `246fc0a` (T9 on `master`)
+- **Diagnosis**:
+  - `crates/molnova-app/src/window_export.rs` duplicated `encode_rgba8_png_with_dpi` calls (lines 103, 362) instead of reusing `render_job::encode_rgba8_to_path` (which also handles lossless TIFF) and omitted `render_job::build_pathtrace_unit_cell_bonds`, causing GUI path-traced crystal exports to drop VESTA RGB unit-cell frames.
+  - `crates/molnova-app/src/state.rs` had grown to `1,566` lines (above the `1,500`-line modularity budget).
+- **Changes**:
+  - `crates/molnova-app/src/window_export.rs`: Wired `render_job::build_pathtrace_unit_cell_bonds(cell, scene_radius)` when `self.app.show_unit_cell` is enabled and replaced both direct `encode_rgba8_png_with_dpi` calls with `render_job::encode_rgba8_to_path`.
+  - `crates/molnova-app/src/state.rs` + `crates/molnova-app/src/state_tests.rs`: Extracted `undo_ext_tests` verbatim into `state_tests.rs` via `#[path = "state_tests.rs"]`, reducing `state.rs` from `1,566` to `1,489` lines (all `molnova-app/src/*.rs` modules now `< 1,500` lines).
+- **Gate results**:
+  - `cargo clippy -p molnova-app --lib --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `41.08s`)
+  - `cargo test -p molnova-app --lib --jobs 2 -- --test-threads=1` -> **PASS** (`60 passed; 0 failed; 0 ignored`, `9.86s`)
+- **Pattern learned**:
+  - Extracting `#[cfg(test)]` submodules via `#[path = "..._tests.rs"]` keeps oversized state modules below line budgets with zero API churn and zero test changes.
+- **Next milestone candidate (Phase 2 remaining)**:
+  - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` (47 `[[test]]` entries) and wire key suites into 3-OS CI (`.github/workflows/ci.yml`).
