@@ -4,12 +4,27 @@
 //! assigning distinct display tints, and aligning mobile structures onto a reference model
 //! using exact right-handed Kabsch SVD (`det(R) = +1`).
 
+use crate::layers::{VisualLayer, compile_layers_cpu};
+use molnova_core::atom::AtomId;
 use molnova_core::molecule::Molecule;
+use molnova_core::selection::SelectionSet;
+use molnova_render::bonds::{BondInstance, LineVertex};
+use molnova_render::colors::{CustomColorOverrides, srgb_to_linear_rgb};
+use molnova_render::gpu_types::GpuAtom;
 use molnova_science::trajectory_analysis::{
     KabschAlignment, TrajectoryAnalysisError, kabsch_align,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Distinct sRGB tints automatically assigned to secondary models for side-by-side comparison.
+pub const MODEL_COMPARISON_TINTS: [[u8; 3]; 4] = [
+    [56, 189, 248],  // Cyan
+    [251, 146, 60],  // Amber
+    [167, 139, 250], // Violet
+    [52, 211, 153],  // Emerald
+];
 
 /// A single molecular/crystal structure loaded into the multi-model workspace.
 #[derive(Debug, Clone)]
@@ -45,13 +60,20 @@ impl ModelManager {
     ) -> u64 {
         let id = self.next_id + 1;
         self.next_id = id;
+        // Keep the first (reference) model in natural CPK/palette colors; tint additional models.
+        let tint_rgb = if self.models.is_empty() {
+            None
+        } else {
+            let slot = (self.models.len() - 1) % MODEL_COMPARISON_TINTS.len();
+            Some(MODEL_COMPARISON_TINTS[slot])
+        };
         self.models.push(LoadedModel {
             id,
             name: name.into(),
             molecule,
             source_path,
             visible: true,
-            tint_rgb: None,
+            tint_rgb,
         });
         self.active_index = Some(self.models.len() - 1);
         id
@@ -195,8 +217,76 @@ impl ModelManager {
         }
         if let Some(slot) = self.get_mut(mobile_id) {
             slot.molecule = Arc::new(updated);
+            if slot.tint_rgb.is_none() {
+                slot.tint_rgb = Some(MODEL_COMPARISON_TINTS[0]);
+            }
         }
         Ok(alignment)
+    }
+
+    /// Compile ALL `visible == true` models into a single batched CPU atom/bond/line scene
+    /// so multiple structures (e.g. reference + Kabsch-aligned mobile) render simultaneously.
+    ///
+    /// Non-active models ignore the active model's atom selection and hidden/deleted ID sets so
+    /// picking or hiding atoms in one structure never corrupts another structure's atoms.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_visible_models_cpu(
+        &self,
+        layers: &[VisualLayer],
+        custom_colors: &CustomColorOverrides,
+        selection: Option<&SelectionSet>,
+        hidden_atoms: &BTreeSet<AtomId>,
+        soft_deleted: &BTreeSet<AtomId>,
+        hide_hydrogens: bool,
+    ) -> (Vec<GpuAtom>, Vec<BondInstance>, Vec<LineVertex>) {
+        let mut out_atoms = Vec::new();
+        let mut out_bonds = Vec::new();
+        let mut out_lines = Vec::new();
+        let empty_ids: BTreeSet<AtomId> = BTreeSet::new();
+        let active_id = self.active_model().map(|m| m.id);
+
+        for m in &self.models {
+            if !m.visible {
+                continue;
+            }
+            let is_active = active_id == Some(m.id);
+            let sel_opt = if is_active { selection } else { None };
+            let hid = if is_active { hidden_atoms } else { &empty_ids };
+            let del = if is_active { soft_deleted } else { &empty_ids };
+
+            let (mut atoms, mut bonds, mut lines) =
+                compile_layers_cpu(&m.molecule, layers, custom_colors, sel_opt, hid, del, hide_hydrogens);
+
+            if let Some([tr, tg, tb]) = m.tint_rgb {
+                let tint = srgb_to_linear_rgb(tr, tg, tb);
+                let w = 0.65_f32;
+                let inv = 1.0 - w;
+                for a in &mut atoms {
+                    a.color[0] = a.color[0] * inv + tint[0] * w;
+                    a.color[1] = a.color[1] * inv + tint[1] * w;
+                    a.color[2] = a.color[2] * inv + tint[2] * w;
+                }
+                for b in &mut bonds {
+                    b.color0[0] = b.color0[0] * inv + tint[0] * w;
+                    b.color0[1] = b.color0[1] * inv + tint[1] * w;
+                    b.color0[2] = b.color0[2] * inv + tint[2] * w;
+                    b.color1[0] = b.color1[0] * inv + tint[0] * w;
+                    b.color1[1] = b.color1[1] * inv + tint[1] * w;
+                    b.color1[2] = b.color1[2] * inv + tint[2] * w;
+                }
+                for lv in &mut lines {
+                    lv.color[0] = lv.color[0] * inv + tint[0] * w;
+                    lv.color[1] = lv.color[1] * inv + tint[1] * w;
+                    lv.color[2] = lv.color[2] * inv + tint[2] * w;
+                }
+            }
+
+            out_atoms.extend(atoms);
+            out_bonds.extend(bonds);
+            out_lines.extend(lines);
+        }
+
+        (out_atoms, out_bonds, out_lines)
     }
 }
 
@@ -256,5 +346,52 @@ mod tests {
         assert!(!mgr.get(id_mob).unwrap().visible);
         assert!(mgr.remove_model(id_ref).is_some());
         assert_eq!(mgr.len(), 1);
+    }
+
+    #[test]
+    fn multi_model_batched_compile_and_visibility_toggle() {
+        let ref_coords = [
+            [0.0, 0.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [0.3, 1.4, 0.0],
+            [1.1, 0.9, 1.2],
+        ];
+        let mob_coords: Vec<[f64; 3]> = ref_coords
+            .iter()
+            .map(|p| [-p[1] + 8.0, p[0] - 3.0, p[2] + 5.0])
+            .collect();
+
+        let mut mgr = ModelManager::new();
+        let id_ref = mgr.push_model("ref", make_quad(&ref_coords), None);
+        let id_mob = mgr.push_model("mob", make_quad(&mob_coords), None);
+        assert!(mgr.get(id_ref).unwrap().tint_rgb.is_none());
+        assert!(mgr.get(id_mob).unwrap().tint_rgb.is_some());
+
+        let aln = mgr
+            .superimpose_onto_reference(id_mob, id_ref, None, None)
+            .expect("Kabsch superimposition succeeds");
+        assert!(aln.rmsd_angstrom < 1e-10);
+
+        let layers = vec![VisualLayer::default()];
+        let custom = CustomColorOverrides::default();
+        let empty: BTreeSet<AtomId> = BTreeSet::new();
+
+        let (atoms_both, _, _) =
+            mgr.compile_visible_models_cpu(&layers, &custom, None, &empty, &empty, false);
+        assert_eq!(atoms_both.len(), 8, "both visible models must be batched together");
+
+        // Verify reference and mobile models are visually distinguishable by color.
+        let c_ref = atoms_both[0].color;
+        let c_mob = atoms_both[4].color;
+        let color_diff = (c_ref[0] - c_mob[0]).abs()
+            + (c_ref[1] - c_mob[1]).abs()
+            + (c_ref[2] - c_mob[2]).abs();
+        assert!(color_diff > 0.05, "expected distinct tint between ref and mobile, diff={color_diff}");
+
+        // Hiding mobile model must cleanly drop its atoms from the batched scene.
+        assert!(mgr.set_visible(id_mob, false));
+        let (atoms_ref_only, _, _) =
+            mgr.compile_visible_models_cpu(&layers, &custom, None, &empty, &empty, false);
+        assert_eq!(atoms_ref_only.len(), 4);
     }
 }

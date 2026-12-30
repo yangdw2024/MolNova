@@ -748,7 +748,8 @@ impl ApplicationHandler for MolNovaWindowApp {
                 if let Some(cm) = self.pending_cartoon_mesh.take() {
                     renderer.set_cartoon_mesh(Some(cm));
                 }
-                renderer.config.multi_layer_baked = use_layer_compiler;
+                let has_multi_models = self.app.models.models.len() > 1;
+                renderer.config.multi_layer_baked = use_layer_compiler || has_multi_models;
                 renderer.config.key_light_azimuth_deg = self.app.key_light_azimuth_deg;
                 renderer.config.key_light_elevation_deg = self.app.key_light_elevation_deg;
                 renderer.set_representation(self.app.render_panel.representation);
@@ -871,8 +872,28 @@ impl ApplicationHandler for MolNovaWindowApp {
                                 }]
                             };
 
-                        let upload_res = if use_layer_compiler
-                        {
+                        let upload_res = if has_multi_models {
+                            renderer.set_cartoon_mesh(None);
+                            let (gpu_atoms, cyl_instances, line_vertices) =
+                                self.app.models.compile_visible_models_cpu(
+                                    &active_layers,
+                                    &self.app.custom_colors,
+                                    sel_opt,
+                                    &self.app.selection_panel.hidden_atoms,
+                                    &self.app.soft_deleted_atoms,
+                                    self.app.hide_hydrogens,
+                                );
+                            GpuScene::upload_atoms(&ctx.device, &ctx.queue, &gpu_atoms).map(
+                                |scene| {
+                                    let bonds = GpuBondBuffer::from_raw_parts(
+                                        &ctx.device,
+                                        &cyl_instances,
+                                        &line_vertices,
+                                    );
+                                    (scene, bonds)
+                                },
+                            )
+                        } else if use_layer_compiler {
                             let cm = crate::layers::compile_cartoon_layers_to_gpu(
                                 &ctx.device,
                                 mol,

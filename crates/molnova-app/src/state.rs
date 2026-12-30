@@ -1411,6 +1411,62 @@ impl AppState {
         }
     }
 
+    /// Record a QC isosurface parameter edit (`isovalue`, color range, colormap) onto the undo stack.
+    ///
+    /// When `coalesce_drag` is `true` and the top undo entry is already an `IsosurfaceChanged`
+    /// for the same `slot_index`, updates its `after_*` snapshot in-place so continuous slider
+    /// drags do not flood `CommandDispatcher::MAX_UNDO_DEPTH`.
+    pub fn record_isosurface_change(
+        &mut self,
+        slot_index: usize,
+        before_iso: f32,
+        before_color_min: f32,
+        before_color_max: f32,
+        before_colormap: molnova_render::volume::SurfaceColorMap,
+        coalesce_drag: bool,
+    ) {
+        let after_iso = self.qc_studio.isovalue;
+        let after_color_min = self.qc_studio.color_min_au;
+        let after_color_max = self.qc_studio.color_max_au;
+        let after_colormap = self.qc_studio.colormap;
+        if (before_iso - after_iso).abs() <= f32::EPSILON
+            && (before_color_min - after_color_min).abs() <= f32::EPSILON
+            && (before_color_max - after_color_max).abs() <= f32::EPSILON
+            && before_colormap == after_colormap
+        {
+            return;
+        }
+        if coalesce_drag
+            && let Some(UndoableAction::IsosurfaceChanged {
+                slot_index: prev_slot,
+                after_iso: prev_after_iso,
+                after_color_min: prev_after_cmin,
+                after_color_max: prev_after_cmax,
+                after_colormap: prev_after_cmap,
+                ..
+            }) = self.commands.undo_stack.last_mut()
+            && *prev_slot == slot_index
+        {
+            *prev_after_iso = after_iso;
+            *prev_after_cmin = after_color_min;
+            *prev_after_cmax = after_color_max;
+            *prev_after_cmap = after_colormap;
+            self.commands.redo_stack.clear();
+            return;
+        }
+        self.commands.push_undoable(UndoableAction::IsosurfaceChanged {
+            slot_index,
+            before_iso,
+            after_iso,
+            before_color_min,
+            after_color_min,
+            before_color_max,
+            after_color_max,
+            before_colormap,
+            after_colormap,
+        });
+    }
+
     /// 端到端同步加载真实 GRO 并初始化相机 fit bounds（供 E2E 测试与首帧验证）
     pub fn e2e_open_gro_real(&mut self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         let path = path.as_ref();
@@ -1469,20 +1525,20 @@ mod undo_ext_tests {
         assert_eq!(app.color_palette, ColorPalette::ClassicJmol);
         assert_eq!(app.shading_style, ShadingStyle::GlossyMetallic);
 
-        // 3. Isosurface undo/redo
+        // 3. Isosurface undo/redo (including drag coalescing check)
+        app.qc_studio.isovalue = 0.02;
+        app.qc_studio.color_min_au = -0.05;
+        app.qc_studio.color_max_au = 0.05;
+        app.qc_studio.colormap = SurfaceColorMap::Viridis;
+        let depth_before_iso = app.commands.undo_stack.len();
+        app.qc_studio.isovalue = 0.04;
+        app.record_isosurface_change(0, 0.02, -0.05, 0.05, SurfaceColorMap::Viridis, true);
         app.qc_studio.isovalue = 0.05;
+        app.qc_studio.color_min_au = -0.08;
+        app.qc_studio.color_max_au = 0.08;
         app.qc_studio.colormap = SurfaceColorMap::BwrEsp;
-        app.commands.push_undoable(UndoableAction::IsosurfaceChanged {
-            slot_index: 0,
-            before_iso: 0.02,
-            after_iso: 0.05,
-            before_color_min: -0.05,
-            after_color_min: -0.08,
-            before_color_max: 0.05,
-            after_color_max: 0.08,
-            before_colormap: SurfaceColorMap::Viridis,
-            after_colormap: SurfaceColorMap::BwrEsp,
-        });
+        app.record_isosurface_change(0, 0.04, -0.05, 0.05, SurfaceColorMap::Viridis, true);
+        assert_eq!(app.commands.undo_stack.len(), depth_before_iso + 1, "slider drags must coalesce");
         assert!(app.undo_action());
         assert!((app.qc_studio.isovalue - 0.02).abs() < 1e-6);
         assert_eq!(app.qc_studio.colormap, SurfaceColorMap::Viridis);

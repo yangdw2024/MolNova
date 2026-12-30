@@ -183,6 +183,15 @@ impl AppState {
                                                         if ui.checkbox(&mut vis, "").changed() {
                                                             toggle_vis_id = Some((m.id, vis));
                                                         }
+                                                        let dot_color = match m.tint_rgb {
+                                                            Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+                                                            None => egui::Color32::from_rgb(203, 213, 225),
+                                                        };
+                                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                                            egui::vec2(8.0, 8.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().circle_filled(dot_rect.center(), 3.8, dot_color);
                                                         if ui
                                                             .selectable_label(
                                                                 is_ref,
@@ -249,29 +258,45 @@ impl AppState {
                                             && let Some(ref_id) =
                                                 self.models.active_model().map(|m| m.id)
                                         {
-                                            match self.models.superimpose_onto_reference(
-                                                mob_id, ref_id, None, None,
-                                            ) {
-                                                Ok(res) => {
-                                                    self.status_toast = Some(if zh {
-                                                        format!(
-                                                            "Kabsch 叠合完成: RMSD = {:.4} Å",
-                                                            res.rmsd_angstrom
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "Kabsch aligned: RMSD = {:.4} Å",
-                                                            res.rmsd_angstrom
-                                                        )
-                                                    });
-                                                    self.pending_upload = true;
-                                                }
-                                                Err(e) => {
-                                                    self.status_toast = Some(if zh {
-                                                        format!("叠合失败: {e}")
-                                                    } else {
-                                                        format!("Alignment failed: {e}")
-                                                    });
+                                            let mob_n = self.models.get(mob_id).map(|m| m.molecule.atom_count());
+                                            let ref_n = self.models.get(ref_id).map(|m| m.molecule.atom_count());
+                                            if let (Some(mn), Some(rn)) = (mob_n, ref_n)
+                                                && mn != rn
+                                            {
+                                                self.status_toast = Some(if zh {
+                                                    format!(
+                                                        "叠合失败：原子数不一致 (mobile={mn} vs ref={rn})，请加载同原子数结构或先对齐子集"
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Alignment failed: atom count mismatch (mobile={mn} vs ref={rn}); load matching structures."
+                                                    )
+                                                });
+                                            } else {
+                                                match self.models.superimpose_onto_reference(
+                                                    mob_id, ref_id, None, None,
+                                                ) {
+                                                    Ok(res) => {
+                                                        self.status_toast = Some(if zh {
+                                                            format!(
+                                                                "Kabsch 叠合完成: RMSD = {:.4} Å（已同屏叠加着色显示）",
+                                                                res.rmsd_angstrom
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "Kabsch aligned: RMSD = {:.4} Å (tinted overlay active)",
+                                                                res.rmsd_angstrom
+                                                            )
+                                                        });
+                                                        self.pending_upload = true;
+                                                    }
+                                                    Err(e) => {
+                                                        self.status_toast = Some(if zh {
+                                                            format!("叠合失败: {e}")
+                                                        } else {
+                                                            format!("Alignment failed: {e}")
+                                                        });
+                                                    }
                                                 }
                                             }
                                         }
@@ -865,7 +890,10 @@ impl AppState {
                                                         .selectable_label(self.shading_style == sh, sh.label(zh))
                                                         .clicked()
                                                     {
+                                                        let before_pal = self.color_palette;
+                                                        let before_shd = self.shading_style;
                                                         self.shading_style = sh;
+                                                        self.record_style_change(before_pal, before_shd);
                                                         if sh == molnova_render::renderer::ShadingStyle::PublicationToon
                                                             && self.outline_strength < 0.4
                                                         {
@@ -915,7 +943,10 @@ impl AppState {
                                                         .selectable_label(self.color_palette == pal, pal.label(zh))
                                                         .clicked()
                                                     {
+                                                        let before_pal = self.color_palette;
+                                                        let before_shd = self.shading_style;
                                                         self.color_palette = pal;
+                                                        self.record_style_change(before_pal, before_shd);
                                                         self.pending_upload = true;
                                                     }
                                                 }
@@ -1109,7 +1140,9 @@ impl AppState {
                                         Some(if zh { "几何测量 (距离 / 键角 / 二面角)" } else { "Measurements" }),
                                         |ui| {
                                             let mol_ref = self.active_scene.as_deref();
+                                            let before_meas = self.measurement_panel.records.clone();
                                             self.measurement_panel.render_ui_localized(ui, mol_ref, zh);
+                                            self.record_measurements_change(before_meas);
                                         },
                                     );
                                 }
@@ -1118,6 +1151,11 @@ impl AppState {
                                     let sel_atom_id = self.selected_atom.as_ref().map(|s| s.atom_id);
                                     let sel_set: std::collections::BTreeSet<molnova_core::atom::AtomId> =
                                         self.selection.iter().collect();
+                                    let before_iso_slot = self.qc_studio.active_slot_idx;
+                                    let before_iso = self.qc_studio.isovalue;
+                                    let before_cmin = self.qc_studio.color_min_au;
+                                    let before_cmax = self.qc_studio.color_max_au;
+                                    let before_cmap = self.qc_studio.colormap;
                                     let sa = self.analysis_studio.ui_sidebar(
                                         ui,
                                         mol_arc.as_deref(),
@@ -1131,6 +1169,15 @@ impl AppState {
                                         zh,
                                     );
                                     self.apply_studio_action(sa, zh);
+                                    let coalesce_drag = ui.input(|i| i.pointer.any_down());
+                                    self.record_isosurface_change(
+                                        before_iso_slot,
+                                        before_iso,
+                                        before_cmin,
+                                        before_cmax,
+                                        before_cmap,
+                                        coalesce_drag,
+                                    );
 
                                     ui.add_space(8.0);
 
