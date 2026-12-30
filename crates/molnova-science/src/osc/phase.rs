@@ -399,6 +399,228 @@ pub fn phase_metrics_with_pbc(
     })
 }
 
+/// Physical buried interface contact area measured via deterministic Shrake-Rupley SASA quadrature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterfaceSasaReport {
+    /// Solvent-accessible surface area of the isolated donor phase (Å²).
+    pub donor_sasa_angstrom2: f64,
+    /// Solvent-accessible surface area of the isolated acceptor phase (Å²).
+    pub acceptor_sasa_angstrom2: f64,
+    /// Solvent-accessible surface area of the combined donor+acceptor complex (Å²).
+    pub complex_sasa_angstrom2: f64,
+    /// Buried physical interface contact area: `0.5 * (SASA_D + SASA_A - SASA_DA)` (Å²).
+    pub buried_interface_area_angstrom2: f64,
+    /// Probe radius used in Å (standard water/solvent probe = 1.4 Å).
+    pub probe_radius_angstrom: f64,
+    /// Number of Fibonacci sphere quadrature points per atom.
+    pub sphere_points: usize,
+    /// Always `false` because this is a physical Shrake-Rupley SASA calculation, not a voxel proxy.
+    pub is_heuristic_proxy: bool,
+    pub method: String,
+}
+
+/// Generate evenly distributed unit vectors on `S^2` using a Golden-Spiral Fibonacci lattice.
+fn fibonacci_sphere_points(n_points: usize) -> Vec<[f64; 3]> {
+    let n = n_points.max(12);
+    let golden_angle = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let y = 1.0 - (i as f64 / (n - 1).max(1) as f64) * 2.0;
+        let r = (1.0 - y * y).max(0.0).sqrt();
+        let theta = golden_angle * i as f64;
+        pts.push([theta.cos() * r, y, theta.sin() * r]);
+    }
+    pts
+}
+
+/// Compute Shrake-Rupley solvent-accessible surface area for a subset of atoms in Å².
+fn shrake_rupley_sasa(
+    positions: &[[f64; 3]],
+    radii: &[f64],
+    subset: &[usize],
+    sphere_pts: &[[f64; 3]],
+) -> f64 {
+    if subset.is_empty() {
+        return 0.0;
+    }
+    let inv_n = 1.0 / sphere_pts.len() as f64;
+    let four_pi = 4.0 * std::f64::consts::PI;
+
+    // Simple spatial hash grid keyed by max possible neighbor reach to avoid O(N^2) blowups.
+    let max_r = subset.iter().fold(1.5_f64, |acc, &i| acc.max(radii[i]));
+    let cell_size = (2.0 * max_r).max(1.0);
+    let mut grid: std::collections::HashMap<(i32, i32, i32), Vec<usize>> =
+        std::collections::HashMap::new();
+    for &i in subset {
+        let p = positions[i];
+        let key = (
+            (p[0] / cell_size).floor() as i32,
+            (p[1] / cell_size).floor() as i32,
+            (p[2] / cell_size).floor() as i32,
+        );
+        grid.entry(key).or_default().push(i);
+    }
+
+    let mut total_area = 0.0_f64;
+    let mut neighbors = Vec::new();
+    for &i in subset {
+        let pi = positions[i];
+        let ri = radii[i];
+        let cx = (pi[0] / cell_size).floor() as i32;
+        let cy = (pi[1] / cell_size).floor() as i32;
+        let cz = (pi[2] / cell_size).floor() as i32;
+        neighbors.clear();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                        for &j in bucket {
+                            if j == i {
+                                continue;
+                            }
+                            let pj = positions[j];
+                            let ddx = pj[0] - pi[0];
+                            let ddy = pj[1] - pi[1];
+                            let ddz = pj[2] - pi[2];
+                            let rsum = ri + radii[j];
+                            if ddx * ddx + ddy * ddy + ddz * ddz < rsum * rsum {
+                                neighbors.push((pj, radii[j] * radii[j]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut exposed = 0usize;
+        for &sp in sphere_pts {
+            let sx = pi[0] + sp[0] * ri;
+            let sy = pi[1] + sp[1] * ri;
+            let sz = pi[2] + sp[2] * ri;
+            let mut occluded = false;
+            for &(pj, rj2) in &neighbors {
+                let ddx = sx - pj[0];
+                let ddy = sy - pj[1];
+                let ddz = sz - pj[2];
+                if ddx * ddx + ddy * ddy + ddz * ddz < rj2 {
+                    occluded = true;
+                    break;
+                }
+            }
+            if !occluded {
+                exposed += 1;
+            }
+        }
+        total_area += four_pi * ri * ri * (exposed as f64 * inv_n);
+    }
+    total_area
+}
+
+/// Compute exact physical buried interface contact area (Å²) between donor and acceptor masks
+/// using deterministic Shrake-Rupley SASA quadrature (independent of voxel discretization).
+pub fn compute_interface_sasa_angstrom2(
+    mol: &molnova_core::molecule::Molecule,
+    donor_mask: &[bool],
+    acceptor_mask: &[bool],
+    probe_radius_ang: f64,
+    sphere_points: usize,
+) -> Result<InterfaceSasaReport, String> {
+    let n = mol.atoms.len();
+    if donor_mask.len() != n || acceptor_mask.len() != n {
+        return Err(format!(
+            "Mask length mismatch: molecule has {n} atoms, donor={}, acceptor={}",
+            donor_mask.len(),
+            acceptor_mask.len()
+        ));
+    }
+    let probe = if probe_radius_ang.is_finite() && probe_radius_ang >= 0.0 {
+        probe_radius_ang
+    } else {
+        1.4
+    };
+    let n_pts = sphere_points.clamp(24, 512);
+    let sphere_pts = fibonacci_sphere_points(n_pts);
+
+    let mut positions = Vec::with_capacity(n);
+    let mut radii = Vec::with_capacity(n);
+    let mut donor_idx = Vec::new();
+    let mut acceptor_idx = Vec::new();
+    let mut complex_idx = Vec::new();
+
+    for i in 0..n {
+        positions.push([
+            mol.atoms.positions[i * 3],
+            mol.atoms.positions[i * 3 + 1],
+            mol.atoms.positions[i * 3 + 2],
+        ]);
+        let vdw = mol.atoms.elements[i].element().vdw_radius as f64;
+        radii.push(vdw.max(1.0) + probe);
+        if donor_mask[i] {
+            donor_idx.push(i);
+            complex_idx.push(i);
+        } else if acceptor_mask[i] {
+            acceptor_idx.push(i);
+            complex_idx.push(i);
+        }
+    }
+
+    let donor_sasa = shrake_rupley_sasa(&positions, &radii, &donor_idx, &sphere_pts);
+    let acceptor_sasa = shrake_rupley_sasa(&positions, &radii, &acceptor_idx, &sphere_pts);
+    let complex_sasa = shrake_rupley_sasa(&positions, &radii, &complex_idx, &sphere_pts);
+    let buried = (0.5 * (donor_sasa + acceptor_sasa - complex_sasa)).max(0.0);
+
+    Ok(InterfaceSasaReport {
+        donor_sasa_angstrom2: donor_sasa,
+        acceptor_sasa_angstrom2: acceptor_sasa,
+        complex_sasa_angstrom2: complex_sasa,
+        buried_interface_area_angstrom2: buried,
+        probe_radius_angstrom: probe,
+        sphere_points: n_pts,
+        is_heuristic_proxy: false,
+        method: "shrake_rupley_fibonacci_sasa".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod sasa_unit_tests {
+    use super::*;
+    use molnova_core::atom::ElementIndex;
+    use molnova_core::molecule::Molecule;
+
+    #[test]
+    fn shrake_rupley_sasa_matches_analytical_sphere_and_buried_area() {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "TST");
+        let push = |m: &mut Molecule, pos: [f64; 3]| {
+            let nm = m.atom_names.intern("C");
+            m.atoms.positions.extend_from_slice(&pos);
+            m.atoms.elements.push(ElementIndex(6)); // C vdw = 1.70 A
+            m.atoms.name_indices.push(nm);
+            m.atoms.residue_indices.push(rs);
+            m.atoms.chain_indices.push(ch);
+        };
+        // Two carbons 3.0 A apart (overlapping expanded spheres of R = 1.70 + 1.40 = 3.10 A).
+        push(&mut mol, [0.0, 0.0, 0.0]);
+        push(&mut mol, [3.0, 0.0, 0.0]);
+        let r_tot = mol.atoms.elements[0].element().vdw_radius as f64 + 1.4;
+        let exact_sphere = 4.0 * std::f64::consts::PI * r_tot * r_tot;
+
+        let rep = compute_interface_sasa_angstrom2(&mol, &[true, false], &[false, true], 1.4, 196)
+            .expect("SASA succeeds");
+        assert!(!rep.is_heuristic_proxy);
+        assert!(
+            (rep.donor_sasa_angstrom2 - exact_sphere).abs() / exact_sphere < 0.01,
+            "isolated sphere error too large: got {}, exact {}",
+            rep.donor_sasa_angstrom2,
+            exact_sphere
+        );
+        assert!(
+            rep.buried_interface_area_angstrom2 > 1.0,
+            "overlapping donor/acceptor spheres must have positive buried area"
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../../tests/integration/osc_phase.rs"]
 mod osc_phase_tests;

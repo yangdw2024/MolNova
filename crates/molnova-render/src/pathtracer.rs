@@ -198,6 +198,30 @@ impl PtPrimitive {
         }
     }
 
+    pub fn triangle_opaque_smooth(
+        v0: [f32; 3],
+        v1: [f32; 3],
+        v2: [f32; 3],
+        avg_normal: [f32; 3],
+        avg_color_linear: [f32; 4],
+        attrib_idx: u32,
+        glossy: bool,
+    ) -> Self {
+        Self {
+            a: [v0[0], v0[1], v0[2], 0.0],
+            b: [v1[0], v1[1], v1[2], 0.0],
+            c: [v2[0], v2[1], v2[2], 0.0],
+            color0: avg_color_linear,
+            color1: [avg_normal[0], avg_normal[1], avg_normal[2], avg_color_linear[3]],
+            meta: [
+                PRIM_TRIANGLE,
+                if glossy { MAT_GLOSSY } else { MAT_AO_CHALKY },
+                attrib_idx,
+                1,
+            ],
+        }
+    }
+
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match self.meta[0] {
             PRIM_SPHERE => {
@@ -254,10 +278,23 @@ impl PathTraceScene {
         volume_mesh: Option<&CpuVolumeMesh>,
         glossy_atoms: bool,
     ) -> Self {
+        Self::from_geometry_with_cartoon(atoms, radius_scale, bonds, volume_mesh, None, glossy_atoms)
+    }
+
+    /// Build a BVH from atoms, bonds, optional translucent volumetric surface, and optional opaque `CartoonMesh` ribbons.
+    pub fn from_geometry_with_cartoon(
+        atoms: &[GpuAtom],
+        radius_scale: f32,
+        bonds: &[BondInstance],
+        volume_mesh: Option<&CpuVolumeMesh>,
+        cartoon_mesh: Option<&crate::cartoon::CartoonMesh>,
+        glossy_atoms: bool,
+    ) -> Self {
         let r_scale = radius_scale.max(0.05);
-        let tri_count = volume_mesh.map(|m| m.indices.len() / 3).unwrap_or(0);
-        let mut primitives = Vec::with_capacity(atoms.len() + bonds.len() + tri_count);
-        let mut tri_attribs = Vec::with_capacity(tri_count);
+        let vol_tris = volume_mesh.map(|m| m.indices.len() / 3).unwrap_or(0);
+        let cart_tris = cartoon_mesh.map(|m| m.indices.len() / 3).unwrap_or(0);
+        let mut primitives = Vec::with_capacity(atoms.len() + bonds.len() + vol_tris + cart_tris);
+        let mut tri_attribs = Vec::with_capacity(vol_tris + cart_tris);
 
         for a in atoms {
             if a.radius > 1e-4 && a.color[3] > 0.01 {
@@ -315,6 +352,45 @@ impl PathTraceScene {
                         n,
                         col,
                         attrib_idx,
+                    ));
+                }
+            }
+        }
+        if let Some(cm) = cartoon_mesh {
+            for tri in cm.indices.as_chunks::<3>().0 {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if i0 < cm.vertices.len() && i1 < cm.vertices.len() && i2 < cm.vertices.len() {
+                    let v0 = cm.vertices[i0];
+                    let v1 = cm.vertices[i1];
+                    let v2 = cm.vertices[i2];
+                    let n = [
+                        (v0.normal[0] + v1.normal[0] + v2.normal[0]) / 3.0,
+                        (v0.normal[1] + v1.normal[1] + v2.normal[1]) / 3.0,
+                        (v0.normal[2] + v1.normal[2] + v2.normal[2]) / 3.0,
+                    ];
+                    let col = [
+                        (v0.color[0] + v1.color[0] + v2.color[0]) / 3.0,
+                        (v0.color[1] + v1.color[1] + v2.color[1]) / 3.0,
+                        (v0.color[2] + v1.color[2] + v2.color[2]) / 3.0,
+                        1.0,
+                    ];
+                    let attrib_idx = tri_attribs.len() as u32;
+                    tri_attribs.push(PtTriAttrib {
+                        n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
+                        n1: [v1.normal[0], v1.normal[1], v1.normal[2], 0.0],
+                        n2: [v2.normal[0], v2.normal[1], v2.normal[2], 0.0],
+                        c0: [v0.color[0], v0.color[1], v0.color[2], 1.0],
+                        c1: [v1.color[0], v1.color[1], v1.color[2], 1.0],
+                        c2: [v2.color[0], v2.color[1], v2.color[2], 1.0],
+                    });
+                    primitives.push(PtPrimitive::triangle_opaque_smooth(
+                        v0.position,
+                        v1.position,
+                        v2.position,
+                        n,
+                        col,
+                        attrib_idx,
+                        glossy_atoms,
                     ));
                 }
             }
@@ -948,5 +1024,39 @@ mod tests {
             p90 > p10 + 90,
             "expected strong soft shadow + GI contrast across molecule (p10={p10}, p90={p90})"
         );
+    }
+
+    #[test]
+    fn cartoon_triangles_are_indexed_in_bvh_with_finite_bounds() {
+        let cm = crate::cartoon::CartoonMesh {
+            vertices: vec![
+                crate::cartoon::CartoonVertex {
+                    position: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    color: [0.2, 0.7, 0.9, 1.0],
+                },
+                crate::cartoon::CartoonVertex {
+                    position: [2.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    color: [0.2, 0.7, 0.9, 1.0],
+                },
+                crate::cartoon::CartoonVertex {
+                    position: [0.0, 2.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    color: [0.2, 0.7, 0.9, 1.0],
+                },
+            ],
+            indices: vec![0, 1, 2],
+            vertex_buffer: None,
+            index_buffer: None,
+            index_count: 3,
+        };
+        let scene = PathTraceScene::from_geometry_with_cartoon(&[], 1.0, &[], None, Some(&cm), false);
+        assert_eq!(scene.primitives.len(), 1);
+        assert_eq!(scene.tri_attribs.len(), 1);
+        assert_eq!(scene.primitives[0].meta[0], PRIM_TRIANGLE);
+        assert_eq!(scene.primitives[0].meta[1], MAT_AO_CHALKY);
+        let (mn, mx) = scene.primitives[0].bounds();
+        assert!(mn.iter().chain(mx.iter()).all(|v| v.is_finite()));
     }
 }

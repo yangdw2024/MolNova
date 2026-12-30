@@ -8,6 +8,7 @@ pub mod capture;
 pub mod cartoon;
 pub mod colors;
 pub mod context;
+pub mod crystal;
 pub mod fast_path;
 pub mod gpu_types;
 pub mod pathtracer;

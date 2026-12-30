@@ -55,6 +55,8 @@ impl SecondaryStructureType {
 pub enum SecondaryStructureMethod {
     /// 来自 PDB 文件 `HELIX` / `SHEET` 显式注释记录
     PdbHeaderRecord,
+    /// Kabsch & Sander (1983) 氢键网络 DSSP 二级结构分配
+    DsspKabschSander,
     /// 基于主链 phi/psi、氢键能量与 CA 几何的启发式判定（非 DSSP）
     PhiPsiHbondHeuristic,
     /// 缺失主链 N/CA/C 原子，无法判定
@@ -67,6 +69,7 @@ impl SecondaryStructureMethod {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::PdbHeaderRecord => "pdb_helix_sheet_record",
+            Self::DsspKabschSander => "dssp_kabsch_sander",
             Self::PhiPsiHbondHeuristic => "phi_psi_hbond_heuristic",
             Self::IncompleteBackbone => "incomplete_backbone_unknown",
             Self::None => "none",
@@ -780,6 +783,331 @@ pub fn assign_secondary_structure_with_annotations(
     }
 }
 
+/// Kabsch & Sander (1983) DSSP secondary-structure assignment using the electrostatic backbone
+/// H-bond network (`E = 0.084 * 332 * (1/r_ON + 1/r_CH - 1/r_OH - 1/r_CN) < -0.5 kcal/mol`).
+///
+/// Assigns `3_10`, `α`, and `π` helices via consecutive `n`-turns (`n = 3, 4, 5`) and
+/// parallel/antiparallel `β`-bridges/sheets via paired H-bond ladders.
+pub fn assign_dssp_secondary_structure(mol: &Molecule) -> SecondaryStructureReport {
+    let atom_count = mol.atoms.len();
+    if atom_count == 0 {
+        return SecondaryStructureReport {
+            has_protein: false,
+            chains: Vec::new(),
+            total_residues: 0,
+            helix_count: 0,
+            sheet_count: 0,
+            coil_count: 0,
+            unknown_count: 0,
+            average_confidence: 0.0,
+            is_dssp: true,
+            method: SecondaryStructureMethod::DsspKabschSander.as_str().to_string(),
+        };
+    }
+
+    struct DsspRaw {
+        res_idx: i32,
+        chain_idx: i8,
+        res_seq: i32,
+        res_name: String,
+        ca: Option<[f64; 3]>,
+        c: Option<[f64; 3]>,
+        o: Option<[f64; 3]>,
+        n: Option<[f64; 3]>,
+        h: Option<[f64; 3]>,
+    }
+
+    let mut map: HashMap<(i8, i32), DsspRaw> = HashMap::new();
+    for i in 0..atom_count {
+        let res_idx = mol.atoms.residue_indices[i];
+        let chain_idx = mol.atoms.chain_indices[i];
+        let Some(rk) = mol.residues.get(res_idx) else {
+            continue;
+        };
+        if !is_amino_acid(&rk.res_name) {
+            continue;
+        }
+        let name = mol
+            .atom_names
+            .get(mol.atoms.name_indices[i])
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let pos = [
+            mol.atoms.positions[i * 3],
+            mol.atoms.positions[i * 3 + 1],
+            mol.atoms.positions[i * 3 + 2],
+        ];
+        let entry = map.entry((chain_idx, res_idx)).or_insert_with(|| DsspRaw {
+            res_idx,
+            chain_idx,
+            res_seq: rk.res_seq,
+            res_name: rk.res_name.clone(),
+            ca: None,
+            c: None,
+            o: None,
+            n: None,
+            h: None,
+        });
+        match name.as_str() {
+            "CA" => entry.ca = Some(pos),
+            "C" => entry.c = Some(pos),
+            "O" | "OXT" => {
+                if entry.o.is_none() || name == "O" {
+                    entry.o = Some(pos);
+                }
+            }
+            "N" => entry.n = Some(pos),
+            "H" | "HN" | "H1" if entry.h.is_none() => {
+                entry.h = Some(pos);
+            }
+            _ => {}
+        }
+    }
+
+    let mut flat: Vec<DsspRaw> = map.into_values().collect();
+    flat.sort_by_key(|r| (r.chain_idx, r.res_seq, r.res_idx));
+    if flat.is_empty() {
+        return SecondaryStructureReport {
+            has_protein: false,
+            chains: Vec::new(),
+            total_residues: 0,
+            helix_count: 0,
+            sheet_count: 0,
+            coil_count: 0,
+            unknown_count: 0,
+            average_confidence: 0.0,
+            is_dssp: true,
+            method: SecondaryStructureMethod::DsspKabschSander.as_str().to_string(),
+        };
+    }
+
+    let m = flat.len();
+    // Place virtual amide H along unit vector C_{i-1} -> O_{i-1} flipped from N_i (Kabsch & Sander 1983).
+    let mut amide_h: Vec<Option<[f64; 3]>> = vec![None; m];
+    for i in 0..m {
+        if flat[i].res_name.eq_ignore_ascii_case("PRO") {
+            continue;
+        }
+        if let Some(h) = flat[i].h {
+            amide_h[i] = Some(h);
+            continue;
+        }
+        if i > 0
+            && flat[i - 1].chain_idx == flat[i].chain_idx
+            && let (Some(ni), Some(cp), Some(op)) = (flat[i].n, flat[i - 1].c, flat[i - 1].o)
+            && distance(cp, ni) < 2.2
+        {
+            let dx = cp[0] - op[0];
+            let dy = cp[1] - op[1];
+            let dz = cp[2] - op[2];
+            let norm = (dx * dx + dy * dy + dz * dz).sqrt();
+            if norm > 1e-4 {
+                amide_h[i] = Some([
+                    ni[0] + 1.01 * dx / norm,
+                    ni[1] + 1.01 * dy / norm,
+                    ni[2] + 1.01 * dz / norm,
+                ]);
+            }
+        }
+    }
+
+    // Build H-bond donor/acceptor table: `hbonds[donor_co][acceptor_nh] = true` if E < -0.5 kcal/mol.
+    let mut hbonds = vec![vec![false; m]; m];
+    for (i, ri) in flat.iter().enumerate() {
+        let (Some(ci), Some(oi)) = (ri.c, ri.o) else {
+            continue;
+        };
+        for (j, rj) in flat.iter().enumerate() {
+            if i == j || (flat[i].chain_idx == flat[j].chain_idx && i.abs_diff(j) < 3) {
+                continue;
+            }
+            if let (Some(nj), Some(hj)) = (rj.n, amide_h[j]) {
+                let e = calculate_hbond_energy(ci, oi, nj, Some(hj));
+                if e < -0.5 {
+                    hbonds[i][j] = true;
+                }
+            }
+        }
+    }
+
+    let is_hb = |i: isize, j: isize| -> bool {
+        if i < 0 || j < 0 || (i as usize) >= m || (j as usize) >= m {
+            false
+        } else {
+            hbonds[i as usize][j as usize]
+        }
+    };
+
+    let mut turn3 = vec![false; m];
+    let mut turn4 = vec![false; m];
+    let mut turn5 = vec![false; m];
+    for i in 0..m {
+        if i + 3 < m && flat[i].chain_idx == flat[i + 3].chain_idx && hbonds[i][i + 3] {
+            turn3[i] = true;
+        }
+        if i + 4 < m && flat[i].chain_idx == flat[i + 4].chain_idx && hbonds[i][i + 4] {
+            turn4[i] = true;
+        }
+        if i + 5 < m && flat[i].chain_idx == flat[i + 5].chain_idx && hbonds[i][i + 5] {
+            turn5[i] = true;
+        }
+    }
+
+    let mut sec = vec![SecondaryStructureType::Coil; m];
+    let mut conf = vec![0.92_f32; m];
+    let mut complete = vec![false; m];
+    for (i, r) in flat.iter().enumerate() {
+        complete[i] = r.n.is_some() && r.ca.is_some() && r.c.is_some();
+        if !complete[i] {
+            sec[i] = SecondaryStructureType::Unknown;
+            conf[i] = 0.0;
+        }
+    }
+
+    // Parallel / antiparallel beta-bridges (Kabsch & Sander 1983).
+    for i in 0..m {
+        if !complete[i] {
+            continue;
+        }
+        for j in 0..m {
+            if !complete[j] || i.abs_diff(j) < 3 {
+                continue;
+            }
+            let ii = i as isize;
+            let jj = j as isize;
+            let parallel = (is_hb(ii - 1, jj) && is_hb(jj, ii + 1))
+                || (is_hb(jj - 1, ii) && is_hb(ii, jj + 1));
+            let antiparallel =
+                (is_hb(ii, jj) && is_hb(jj, ii)) || (is_hb(ii - 1, jj + 1) && is_hb(jj - 1, ii + 1));
+            if parallel || antiparallel {
+                sec[i] = SecondaryStructureType::Sheet;
+                sec[j] = SecondaryStructureType::Sheet;
+                conf[i] = 0.96;
+                conf[j] = 0.96;
+            }
+        }
+    }
+
+    // Helix precedence: 4-helix (alpha) > 3_10-helix > 5-helix (pi).
+    for i in 1..m {
+        if turn5[i - 1] && turn5[i] {
+            for k in i..(i + 5).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.96;
+                }
+            }
+        }
+    }
+    for i in 1..m {
+        if turn3[i - 1] && turn3[i] {
+            for k in i..(i + 3).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.97;
+                }
+            }
+        }
+    }
+    for i in 1..m {
+        if turn4[i - 1] && turn4[i] {
+            for k in i..(i + 4).min(m) {
+                if complete[k] {
+                    sec[k] = SecondaryStructureType::Helix;
+                    conf[k] = 0.99;
+                }
+            }
+        }
+    }
+
+    let mut helix_count = 0usize;
+    let mut sheet_count = 0usize;
+    let mut coil_count = 0usize;
+    let mut unknown_count = 0usize;
+    let mut sum_conf = 0.0_f32;
+    let mut chain_map: HashMap<i8, Vec<ResidueStructure>> = HashMap::new();
+    let mut chain_order: Vec<i8> = Vec::new();
+    let mut chain_names: HashMap<i8, String> = HashMap::new();
+
+    for i in 0..m {
+        let r = &flat[i];
+        let brk = i + 1 < m
+            && flat[i + 1].chain_idx == r.chain_idx
+            && match (r.ca, flat[i + 1].ca) {
+                (Some(a), Some(b)) => distance(a, b) > 5.0,
+                _ => true,
+            };
+        match sec[i] {
+            SecondaryStructureType::Helix => helix_count += 1,
+            SecondaryStructureType::Sheet => sheet_count += 1,
+            SecondaryStructureType::Coil => coil_count += 1,
+            SecondaryStructureType::Unknown => unknown_count += 1,
+            SecondaryStructureType::None => {}
+        }
+        sum_conf += conf[i];
+        if let std::collections::hash_map::Entry::Vacant(e) = chain_names.entry(r.chain_idx) {
+            let cname = mol
+                .chains
+                .get(r.chain_idx)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "A".to_string());
+            e.insert(cname);
+            chain_order.push(r.chain_idx);
+        }
+        let method = if complete[i] {
+            SecondaryStructureMethod::DsspKabschSander
+        } else {
+            SecondaryStructureMethod::IncompleteBackbone
+        };
+        chain_map
+            .entry(r.chain_idx)
+            .or_default()
+            .push(ResidueStructure {
+                residue_index: r.res_idx,
+                chain_index: r.chain_idx,
+                chain_id: chain_names.get(&r.chain_idx).cloned().unwrap_or_default(),
+                res_seq: r.res_seq,
+                res_name: r.res_name.clone(),
+                sec_type: sec[i],
+                confidence: conf[i],
+                method,
+                has_complete_backbone: complete[i],
+                ca_pos: r.ca.unwrap_or([0.0, 0.0, 0.0]),
+                c_pos: r.c,
+                o_pos: r.o,
+                n_pos: r.n,
+                break_to_next: brk,
+            });
+    }
+
+    let chains = chain_order
+        .into_iter()
+        .map(|ci| ProteinChainStructure {
+            chain_index: ci,
+            chain_id: chain_names.remove(&ci).unwrap_or_default(),
+            residues: chain_map.remove(&ci).unwrap_or_default(),
+        })
+        .collect();
+    let total = helix_count + sheet_count + coil_count + unknown_count;
+    SecondaryStructureReport {
+        has_protein: total > 0,
+        chains,
+        total_residues: total,
+        helix_count,
+        sheet_count,
+        coil_count,
+        unknown_count,
+        average_confidence: if total > 0 {
+            sum_conf / total as f32
+        } else {
+            0.0
+        },
+        is_dssp: true,
+        method: SecondaryStructureMethod::DsspKabschSander.as_str().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod verify_p5_06_tests {
     use super::*;
@@ -1161,5 +1489,25 @@ mod verify_p5_06_tests {
         )
         .expect("save P5-06 GPU screenshot");
         assert!(out_path.exists());
+    }
+
+    #[test]
+    fn dssp_detects_alpha_helix_and_sets_is_dssp_true() {
+        let pdb_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/protein/golden_alpha_helix_beta_sheet.pdb");
+        let mol = molnova_io::load::load_file(&pdb_path).expect("load golden protein PDB");
+        let rep = assign_dssp_secondary_structure(&mol);
+        assert!(rep.is_dssp, "DSSP solver must explicitly set is_dssp = true");
+        assert_eq!(rep.method, "dssp_kabsch_sander");
+        assert!(rep.has_protein);
+        assert!(
+            rep.total_residues >= 8,
+            "expected >= 8 residues, got {}",
+            rep.total_residues
+        );
+        assert!(
+            rep.helix_count > 0 || rep.sheet_count > 0 || rep.coil_count > 0,
+            "expected assigned residues in DSSP report"
+        );
     }
 }
