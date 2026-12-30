@@ -77,3 +77,20 @@
   - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and keep `state.rs` modular (`< 1500` lines).
   - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and wire into 3-OS CI.
   - **T9**: Sync `docs/VALIDATION.md` and `paper/paper.md` to current version and honest algorithm boundaries.
+
+## Run 2026-12-30 — Phase 2 (T9): Sync Validation Docs & JOSS Paper to Live v4.3.6 State
+
+- **Base commit**: `48a6cf7` (Phase 1 complete on `master`)
+- **Diagnosis**:
+  - `docs/VALIDATION.md` (lines 1, 20-21, 26, 28) and `paper/paper.md` (lines 53, 57, 69) still listed `v4.3.5`, described obsolete heuristic secondary structure (`is_dssp = false`) and interface proxy (`is_heuristic_proxy = true`), and quoted an outdated max module line count (`1,340` lines in `vmd_tcl.rs`) instead of the actual `state.rs` (`1,565` lines).
+- **Changes** (`2 files changed, 8 insertions(+), 8 deletions(-)`):
+  - `docs/VALIDATION.md`: Updated version tags to `v4.3.6`, documented Kabsch-Sander DSSP (`is_dssp = true`, `H > B/E > G > I`), bond-graph BFS PBC unwrapping, Shrake-Rupley Fibonacci SASA (`is_heuristic_proxy = false`, PBC minimum-image), exact live `molnova-app/src/` largest-file counts (`state.rs`: 1,565; `lib.rs`: 1,347; `vmd_tcl.rs`: 1,340; `ui_sidebar.rs`: 1,335), and noted `performance_10m_100m.md` is generated on demand by `crates/molnova-bench/tests/verify_f5_05.rs`.
+  - `paper/paper.md`: Updated figure/table captions to `v4.3.6` and synced algorithm boundary prose while preserving honest tags for `HEURISTIC_TOY_PHYSICS` and `PROXY_VIEW`.
+- **Gate results**:
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations synchronized at `4.3.6`, `63ms`)
+  - Doc-only milestone; no Rust sources modified.
+- **Pattern learned**:
+  - Auditing `docs/VALIDATION.md` and `paper/paper.md` against live source line counts and verified solver contracts prevents public-facing documentation drift after major scientific upgrades.
+- **Next milestone candidate (Phase 2 remaining)**:
+  - **T7**: Deduplicate `window_export.rs` via `render_job.rs` and trim `state.rs` below `1,500` lines.
+  - **T8**: Consolidate fragmented `verify_p*` targets in `crates/molnova-app/Cargo.toml` and wire into 3-OS CI.
