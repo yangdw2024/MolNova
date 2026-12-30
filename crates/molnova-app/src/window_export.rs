@@ -279,7 +279,35 @@ impl MolNovaWindowApp {
                                     &self.app.soft_deleted_atoms,
                                     self.app.hide_hydrogens,
                                 );
-                                let cpu_vol = self.app.qc_studio.build_merged_cpu_mesh();
+                                let mut extra_meshes: Vec<molnova_render::volume::CpuVolumeMesh> =
+                                    Vec::new();
+                                if let Some(vm) = self.app.qc_studio.build_merged_cpu_mesh() {
+                                    extra_meshes.push(vm);
+                                }
+                                if self.app.show_crystal_polyhedra && mol.cell.is_some() {
+                                    let poly = molnova_render::crystal::build_coordination_polyhedra(
+                                        &mol,
+                                        &molnova_render::crystal::PolyhedronConfig::default(),
+                                    );
+                                    if !poly.indices.is_empty() {
+                                        extra_meshes.push(poly);
+                                    }
+                                }
+                                if self.app.show_miller_plane
+                                    && let Some(ref cell) = mol.cell
+                                    && let Some(plane) =
+                                        molnova_render::crystal::build_miller_plane_mesh(
+                                            cell,
+                                            self.app.miller_hkl[0],
+                                            self.app.miller_hkl[1],
+                                            self.app.miller_hkl[2],
+                                            self.app.miller_offset as f64,
+                                            [0.98, 0.72, 0.18, 0.45],
+                                        )
+                                {
+                                    extra_meshes.push(plane);
+                                }
+                                let cpu_vol = molnova_render::volume::CpuVolumeMesh::merge(&extra_meshes);
                                 let glossy_atoms = matches!(
                                     self.app.shading_style,
                                     molnova_render::renderer::ShadingStyle::GlossyMetallic
@@ -313,11 +341,12 @@ impl MolNovaWindowApp {
                                     ..Default::default()
                                 };
                                 let pt_scene =
-                                    molnova_render::pathtracer::PathTraceScene::from_geometry(
+                                    molnova_render::pathtracer::PathTraceScene::from_geometry_with_cartoon(
                                         &pt_atoms,
                                         1.0,
                                         &pt_bonds,
                                         cpu_vol.as_ref(),
+                                        renderer.cartoon_mesh.as_ref(),
                                         glossy_atoms,
                                     );
                                 let pipeline = self.pathtracer_pipeline.get_or_insert_with(|| {

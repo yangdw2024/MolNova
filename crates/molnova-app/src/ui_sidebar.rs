@@ -805,6 +805,49 @@ impl AppState {
                                                     self.pending_upload = true;
                                                 }
                                             });
+                                            if self
+                                                .active_scene
+                                                .as_ref()
+                                                .is_some_and(|m| m.cell.is_some())
+                                            {
+                                                ui.add_space(4.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut self.show_crystal_polyhedra,
+                                                        if zh {
+                                                            "光追配位多面体 (Polyhedra)"
+                                                        } else {
+                                                            "Coordination Polyhedra"
+                                                        },
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut self.show_miller_plane,
+                                                        if zh {
+                                                            "光追密勒晶面 (hkl)"
+                                                        } else {
+                                                            "Miller Plane (hkl)"
+                                                        },
+                                                    );
+                                                });
+                                                if self.show_miller_plane {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label("hkl:");
+                                                        for val in &mut self.miller_hkl {
+                                                            ui.add(
+                                                                egui::DragValue::new(val)
+                                                                    .range(-6..=6),
+                                                            );
+                                                        }
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut self.miller_offset,
+                                                                -1.0..=3.0,
+                                                            )
+                                                            .text("d"),
+                                                        );
+                                                    });
+                                                }
+                                            }
                                         },
                                     );
 
@@ -1088,6 +1131,109 @@ impl AppState {
                                         zh,
                                     );
                                     self.apply_studio_action(sa, zh);
+
+                                    ui.add_space(8.0);
+
+                                    // v4.3.8 精密科学计算卡片（标准 Kabsch-Sander DSSP & 物理 Shrake-Rupley SASA）
+                                    crate::theme::studio_card(
+                                        ui,
+                                        dark,
+                                        Some(if zh {
+                                            "精密结构与界面分析 (DSSP / SASA)"
+                                        } else {
+                                            "Precision Analysis (DSSP / SASA)"
+                                        }),
+                                        |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        self.active_scene.is_some(),
+                                                        egui::Button::new(if zh {
+                                                            "运行 DSSP 二级结构"
+                                                        } else {
+                                                            "Run Kabsch-Sander DSSP"
+                                                        }),
+                                                    )
+                                                    .clicked()
+                                                    && let Some(mol) = &self.active_scene
+                                                {
+                                                    let rep = molnova_science::secondary_structure::assign_dssp_secondary_structure(mol);
+                                                    self.last_dssp_summary = Some(if rep.has_protein {
+                                                        format!(
+                                                            "DSSP (is_dssp={}): H={} E={} C={} ?={} (total {})",
+                                                            rep.is_dssp,
+                                                            rep.helix_count,
+                                                            rep.sheet_count,
+                                                            rep.coil_count,
+                                                            rep.unknown_count,
+                                                            rep.total_residues
+                                                        )
+                                                    } else {
+                                                        if zh {
+                                                            "DSSP: 当前结构不含标准蛋白残基".to_string()
+                                                        } else {
+                                                            "DSSP: no standard protein residues detected".to_string()
+                                                        }
+                                                    });
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        self.active_scene.is_some(),
+                                                        egui::Button::new(if zh {
+                                                            "计算物理界面 SASA"
+                                                        } else {
+                                                            "Compute Interface SASA"
+                                                        }),
+                                                    )
+                                                    .on_hover_text(if zh {
+                                                        "基于当前选区 vs 其余原子计算 Shrake-Rupley 埋藏接触面积 (Å²)"
+                                                    } else {
+                                                        "Shrake-Rupley buried interface area (Å²) between selection and remaining atoms"
+                                                    })
+                                                    .clicked()
+                                                    && let Some(mol) = &self.active_scene
+                                                {
+                                                    let n = mol.atoms.len();
+                                                    let sel_mask: Vec<bool> = (0..n)
+                                                        .map(|i| self.selection.is_selected(molnova_core::atom::AtomId(i as u32)))
+                                                        .collect();
+                                                    let any_sel = sel_mask.iter().any(|&v| v);
+                                                    let (d_mask, a_mask): (Vec<bool>, Vec<bool>) = if any_sel {
+                                                        let acc = sel_mask.iter().map(|&v| !v).collect();
+                                                        (sel_mask, acc)
+                                                    } else {
+                                                        let half = n / 2;
+                                                        (
+                                                            (0..n).map(|i| i < half).collect(),
+                                                            (0..n).map(|i| i >= half).collect(),
+                                                        )
+                                                    };
+                                                    match molnova_science::osc::phase::compute_interface_sasa_angstrom2(
+                                                        mol, &d_mask, &a_mask, 1.4, 92,
+                                                    ) {
+                                                        Ok(s) => {
+                                                            self.last_sasa_summary = Some(format!(
+                                                                "SASA (proxy={}): D={:.1} A={:.1} Buried={:.1} Å²",
+                                                                s.is_heuristic_proxy,
+                                                                s.donor_sasa_angstrom2,
+                                                                s.acceptor_sasa_angstrom2,
+                                                                s.buried_interface_area_angstrom2
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            self.last_sasa_summary = Some(format!("SASA error: {e}"));
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                            if let Some(ref msg) = self.last_dssp_summary {
+                                                ui.label(egui::RichText::new(msg).small().color(accent));
+                                            }
+                                            if let Some(ref msg) = self.last_sasa_summary {
+                                                ui.label(egui::RichText::new(msg).small().color(muted));
+                                            }
+                                        },
+                                    );
 
                                     ui.add_space(8.0);
 

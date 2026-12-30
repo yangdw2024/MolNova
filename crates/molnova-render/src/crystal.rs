@@ -150,11 +150,11 @@ pub fn build_coordination_polyhedra(mol: &Molecule, cfg: &PolyhedronConfig) -> C
         }
         let center = pos_at(i);
         let mut neighbors = Vec::new();
-        for j in 0..n {
+        for (j, elem) in mol.atoms.elements.iter().enumerate().take(n) {
             if j == i {
                 continue;
             }
-            let lsym = mol.atoms.elements[j].element().symbol;
+            let lsym = elem.element().symbol;
             if !cfg
                 .ligand_elements
                 .iter()

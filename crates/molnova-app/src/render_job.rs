@@ -205,6 +205,7 @@ pub struct PreparedRenderInputs<'a> {
     pub unit_cell_box: Option<&'a GpuBondBuffer>,
     pub cpu_volume: Option<&'a CpuVolumeMesh>,
     pub gpu_volume: Option<&'a GpuVolumeMesh>,
+    pub cartoon_mesh: Option<&'a molnova_render::cartoon::CartoonMesh>,
     pub scene_radius: f32,
 }
 
@@ -221,6 +222,7 @@ pub fn render_prepared_scene_rgba8(
         unit_cell_box,
         cpu_volume,
         gpu_volume,
+        cartoon_mesh,
         scene_radius,
     } = *inputs;
     let [width, height] = bundle.spec.resolution;
@@ -285,8 +287,14 @@ pub fn render_prepared_scene_rgba8(
             background_linear_rgb: bg_linear,
             ..PathTraceConfig::default()
         };
-        let pt_scene =
-            PathTraceScene::from_geometry(&pt_atoms, 1.0, &pt_bonds, cpu_volume, glossy_atoms);
+        let pt_scene = PathTraceScene::from_geometry_with_cartoon(
+            &pt_atoms,
+            1.0,
+            &pt_bonds,
+            cpu_volume,
+            cartoon_mesh,
+            glossy_atoms,
+        );
         PathTracerPipeline::new(&ctx.device)
             .render_rgba8(ctx, &pt_scene, &renderer.camera, width, height, &pt_cfg)
             .context("failed to path-trace publication offscreen image")?

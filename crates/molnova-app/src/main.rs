@@ -783,6 +783,7 @@ fn execute_headless_bundle(
                 unit_cell_box: unit_cell_box.as_ref(),
                 cpu_volume: cpu_volume.as_ref(),
                 gpu_volume: gpu_volume.as_ref(),
+                cartoon_mesh: None,
                 scene_radius: radius,
             },
         )?;

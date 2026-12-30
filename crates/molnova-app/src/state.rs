@@ -169,6 +169,13 @@ pub struct AppState {
     pub pending_export_gif: bool,
     pub pending_export_mp4: bool,
     pub dragging_layer_idx: Option<usize>,
+    /// Crystallographic overlay toggles (`v4.3.8`: coordination polyhedra & Miller `(hkl)` planes).
+    pub show_crystal_polyhedra: bool,
+    pub show_miller_plane: bool,
+    pub miller_hkl: [i32; 3],
+    pub miller_offset: f32,
+    pub last_dssp_summary: Option<String>,
+    pub last_sasa_summary: Option<String>,
     /// VMD + VESTA 分子类别分组显隐管理器与片段扩选器
     pub components: crate::components::ComponentManager,
     /// Multiwfn + VMD GPU 体数据等值面（轨道 / ESP / RDG）与量子化学联动工作台
@@ -311,6 +318,12 @@ impl AppState {
             pending_export_gif: false,
             pending_export_mp4: false,
             dragging_layer_idx: None,
+            show_crystal_polyhedra: false,
+            show_miller_plane: false,
+            miller_hkl: [1, 1, 1],
+            miller_offset: 0.5,
+            last_dssp_summary: None,
+            last_sasa_summary: None,
             components: crate::components::ComponentManager::default(),
             qc_studio: crate::qc_studio::QcVolumeStudio::default(),
             pending_volume_rebuild: false,

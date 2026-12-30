@@ -695,6 +695,7 @@ fn tool_render_scene_v1(args: &Value, cfg: &McpServerConfig) -> Result<Value> {
             unit_cell_box: cell_box.as_ref(),
             cpu_volume: cpu_vol.as_ref(),
             gpu_volume: gpu_vol.as_ref(),
+            cartoon_mesh: None,
             scene_radius: radius,
         },
     )?;
