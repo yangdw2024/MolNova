@@ -449,3 +449,20 @@
   - Comparing `Resident` and `Paged` directories side-by-side over variable-length tile counts with `page_size = 2` and `max_cached_pages = 2` exercises binary-search parity, reverse `atom_id_for` bounds, and LRU page eviction in under 10 ms.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/writer.rs` (550 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/reader.rs` (456 lines, 8 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Storage Test Coverage: Unit Tests for Streaming `.mnov` Writer & Temp Cleanup (`molnova-core::storage::writer`)
+
+- **Base commit**: `b38b140` (`master`, ahead 8 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed no active conflicting jobs; executed this focused `#[cfg(test)]` slice directly without unnecessary background agent overhead.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/writer.rs` (551 lines, 9 `pub fn`) had zero inline unit tests covering lookup-table `fast_crc32` parity with `compute_crc32`, `MnovWriter` streaming batch splitting / peak buffer capping / atomic rename commit / header & directory CRC32, mismatched/non-finite/disk-full rejections preserving existing files across `abort()` and `Drop`, or `cleanup_stale_temps`.
+- **Changes**:
+  - `crates/molnova-core/src/storage/writer.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`fast_crc32_matches_compute_crc32_and_ieee_vector`, `mnov_writer_streams_batches_caps_peak_buffer_and_writes_valid_header`, `mnov_writer_rejects_mismatched_non_finite_and_disk_full_preserving_existing`, `cleanup_stale_temps_removes_only_tmp_and_recovery_logs`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`46 passed; 0 failed; 0 ignored`, `7.22s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.16s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.67s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Testing `max_file_bytes` at `header + payload` cleanly hits the `finalize()` disk-full branch (when directory bytes push over the limit), verifying both temp cleanup and existing-file preservation in one deterministic test.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/reader.rs` (456 lines, 8 `pub fn`, 0 inline tests) to complete full inline test coverage across `molnova-core::storage`.

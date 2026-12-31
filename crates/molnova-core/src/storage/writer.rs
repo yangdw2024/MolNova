@@ -548,3 +548,187 @@ pub fn cleanup_stale_temps(dir: &Path) -> Result<usize, MnovError> {
     }
     Ok(removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::directory::TILE_RECORD_WIRE_BYTES;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "molnova_writer_test_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fast_crc32_matches_compute_crc32_and_ieee_vector() {
+        assert_eq!(fast_crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(fast_crc32(b""), compute_crc32(b""));
+        assert_eq!(fast_crc32(b"x"), compute_crc32(b"x"));
+        let data: Vec<u8> = (0u32..4096).map(|i| ((i * 31 + 17) & 0xFF) as u8).collect();
+        assert_eq!(fast_crc32(&data), compute_crc32(&data));
+    }
+
+    #[test]
+    fn mnov_writer_streams_batches_caps_peak_buffer_and_writes_valid_header() {
+        let dir = unique_temp_dir("stream");
+        let final_path = dir.join("scene.mnov");
+        let sha = "deadbeef0123456789abcdef";
+
+        let mut writer = MnovWriter::create(
+            &final_path,
+            MnovWriterOptions {
+                max_batch_atoms: 3,
+                max_file_bytes: None,
+                source_sha256: Some(sha.to_string()),
+            },
+        )
+        .unwrap();
+        let tmp_path = writer.temp_path().to_path_buf();
+        assert!(tmp_path.exists());
+
+        // Empty batch is a clean no-op
+        assert!(writer.write_batch(&[], &[]).unwrap().is_empty());
+
+        let positions: Vec<[f64; 3]> = (0..7)
+            .map(|i| [i as f64 * 1.25, -(i as f64) * 0.5, i as f64 * 0.25])
+            .collect();
+        let elements = [6u8, 6, 7, 8, 1, 1, 16];
+        let tiles = writer.write_batch(&positions, &elements).unwrap();
+
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles[0].atom_count, 3);
+        assert_eq!(tiles[1].atom_count, 3);
+        assert_eq!(tiles[2].atom_count, 1);
+        assert_eq!(tiles[0].first_atom_id, 0);
+        assert_eq!(tiles[1].first_atom_id, 3);
+        assert_eq!(tiles[2].first_atom_id, 6);
+        assert_eq!(writer.peak_batch_buffer_bytes(), 3 * STREAM_TILE_ATOM_BYTES);
+
+        let summary = writer.finalize().unwrap();
+        assert!(!tmp_path.exists());
+        assert!(final_path.exists());
+        assert_eq!(summary.total_atoms, 7);
+        assert_eq!(summary.tile_count, 3);
+        assert_eq!(summary.peak_batch_buffer_bytes, 3 * STREAM_TILE_ATOM_BYTES);
+        let expected_dir_off = (MNOV_STREAM_HEADER_SIZE + 7 * STREAM_TILE_ATOM_BYTES) as u64;
+        let expected_dir_bytes = (3 * TILE_RECORD_WIRE_BYTES) as u64;
+        assert_eq!(summary.total_bytes, expected_dir_off + expected_dir_bytes);
+
+        let raw = std::fs::read(&final_path).unwrap();
+        assert_eq!(raw.len() as u64, summary.total_bytes);
+        assert_eq!(&raw[0..8], &MNOV_STREAM_MAGIC);
+        let stored_header_crc = u32::from_le_bytes(raw[52..56].try_into().unwrap());
+        assert_eq!(stored_header_crc, fast_crc32(&raw[0..52]));
+        let stored_dir_crc = u32::from_le_bytes(raw[48..52].try_into().unwrap());
+        assert_eq!(stored_dir_crc, summary.directory_crc32);
+        assert_eq!(
+            stored_dir_crc,
+            fast_crc32(&raw[expected_dir_off as usize..])
+        );
+        assert_eq!(&raw[56..56 + sha.len()], sha.as_bytes());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mnov_writer_rejects_mismatched_non_finite_and_disk_full_preserving_existing() {
+        let dir = unique_temp_dir("guards");
+        let final_path = dir.join("existing.mnov");
+        let sentinel = b"VALID_EXISTING_CACHE";
+        std::fs::write(&final_path, sentinel).unwrap();
+
+        // Limit smaller than header fails immediately
+        assert!(MnovWriter::create(
+            &final_path,
+            MnovWriterOptions {
+                max_batch_atoms: 4,
+                max_file_bytes: Some((MNOV_STREAM_HEADER_SIZE - 1) as u64),
+                source_sha256: None,
+            },
+        )
+        .is_err());
+
+        // Mismatched lengths and non-finite coordinates fail without clobbering existing file
+        let mut writer = MnovWriter::create(
+            &final_path,
+            MnovWriterOptions {
+                max_batch_atoms: 4,
+                max_file_bytes: Some(
+                    (MNOV_STREAM_HEADER_SIZE + 2 * STREAM_TILE_ATOM_BYTES) as u64,
+                ),
+                source_sha256: None,
+            },
+        )
+        .unwrap();
+        let tmp_path = writer.temp_path().to_path_buf();
+        assert!(writer.write_batch(&[[0.0, 0.0, 0.0]], &[]).is_err());
+        assert!(writer.write_batch(&[[f64::NAN, 0.0, 0.0]], &[6]).is_err());
+        assert!(writer
+            .write_batch(&[[0.0, f64::INFINITY, 0.0]], &[6])
+            .is_err());
+        assert!(writer
+            .write_batch(&[[0.0; 3]; 3], &[6, 6, 6])
+            .is_err());
+        writer.abort().unwrap();
+        assert!(!tmp_path.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), sentinel);
+
+        // Disk full during finalize (payload fits, directory pushes over limit)
+        let mut writer2 = MnovWriter::create(
+            &final_path,
+            MnovWriterOptions {
+                max_batch_atoms: 4,
+                max_file_bytes: Some((MNOV_STREAM_HEADER_SIZE + STREAM_TILE_ATOM_BYTES) as u64),
+                source_sha256: None,
+            },
+        )
+        .unwrap();
+        let tmp_path2 = writer2.temp_path().to_path_buf();
+        writer2.write_batch(&[[1.0, 2.0, 3.0]], &[6]).unwrap();
+        assert!(writer2.finalize().is_err());
+        assert!(!tmp_path2.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), sentinel);
+
+        // Implicit drop cleans up temp file
+        let tmp_path3 = {
+            let w3 = MnovWriter::create(&final_path, MnovWriterOptions::default()).unwrap();
+            let p = w3.temp_path().to_path_buf();
+            assert!(p.exists());
+            p
+        };
+        assert!(!tmp_path3.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), sentinel);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_temps_removes_only_tmp_and_recovery_logs() {
+        let dir = unique_temp_dir("cleanup");
+        let missing = dir.join("does_not_exist");
+        assert_eq!(cleanup_stale_temps(&missing).unwrap(), 0);
+
+        let tmp = dir.join("old.mnov.tmp");
+        let log = dir.join("old.mnov.recovery.log");
+        let keep = dir.join("keep.mnov");
+        std::fs::write(&tmp, b"tmp").unwrap();
+        std::fs::write(&log, b"log").unwrap();
+        std::fs::write(&keep, b"keep").unwrap();
+
+        assert_eq!(cleanup_stale_temps(&dir).unwrap(), 2);
+        assert!(!tmp.exists());
+        assert!(!log.exists());
+        assert!(keep.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
