@@ -236,3 +236,19 @@
   - Avoid blind repo-wide `cargo fmt --all` when 80+ files carry historical formatting drift; instead prioritize high-ROI CI enforcement of newly verified regression suites.
 - **Next milestone candidate**:
   - Scope a dedicated formatting-only PR/commit (`cargo fmt --all`) when convenient to restore `verify_p0_01` / `verify_p0_03`, or verify remaining standalone `tests/integration/*.rs` targets (`verify_p0_04`, `verify_p0_05`, `verify_f8_*`) for safety and CI eligibility.
+## Run 2026-12-30 — Post-Phase 2 (T8 Follow-Up): Consolidate verify_p0_04/05/07 into verify_p0_core
+
+- **Base commit**: `a0d93e2` (`master`, ahead 12 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `tests/integration/verify_p0_04.rs`, `verify_p0_05.rs`, and `verify_p0_07.rs` are pure headless integration checks (zero `evidence/` writes, 1 `#[test]` each, no inner attributes). `verify_p0_08.rs` references `evidence/` so it remains standalone.
+- **Changes**:
+  - `tests/integration/verify_p0_core.rs`: Added consolidated harness mounting `verify_p0_04.rs`, `verify_p0_05.rs`, and `verify_p0_07.rs` via `#[path = "..."] mod p0_0X;` (all original test files and assertions untouched).
+  - `crates/molnova-app/Cargo.toml`: Replaced 3 `[[test]]` entries with 1 `[[test]] name = "verify_p0_core"` (total `[[test]]` targets reduced `27 -> 25`, cumulative `47 -> 25`).
+- **Gate results**:
+  - `cargo test -p molnova-app --test verify_p0_core --jobs 2 -- --test-threads=1` -> **PASS** (`3 passed; 0 failed; 0 ignored`, `2.06s`)
+  - `cargo clippy -p molnova-app --test verify_p0_core --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Separating `evidence/`-writing integration targets (`verify_p0_08`) from headless ones (`verify_p0_04/05/07`) keeps consolidated targets deterministic and CI-safe.
+- **Next milestone candidate**:
+  - Wire `verify_p0_core` into `.github/workflows/ci.yml` across Linux/macOS/Windows, or audit remaining `verify_f*` targets (`verify_f3_*`, `verify_f4_*`, `verify_f8_*`) for headless consolidation eligibility.
