@@ -415,3 +415,20 @@
   - Testing binary codecs explicitly against the canonical IEEE 802.3 CRC32 vector (`0xCBF4_3926`) and legacy `endian_tag == 0` ensures strict backward compatibility without relying on disk fixture files.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/tile.rs` (360 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/directory.rs` (469 lines, 19 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Storage Test Coverage: Unit Tests for 8B Tile Codecs & Auto-Split Quantization (`molnova-core::storage::tile`)
+
+- **Base commit**: `d46047b` (`master`, ahead 6 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed no active conflicting jobs; executed this focused `#[cfg(test)]` slice directly.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/tile.rs` (361 lines, 9 `pub fn`) had zero inline unit tests covering `HotAtom8B` / `PackedAtomU16` 8-byte codecs, `quantize_u16_clamped` non-finite/zero-scale clamping, `PackedTile::encode_single_tile` validation & coincident-point fallback, or `pack_tiles_auto_split` multi-axis splitting, atom preservation, and `MAX_QUANTIZATION_ERROR_64A` error bounds.
+- **Changes**:
+  - `crates/molnova-core/src/storage/tile.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`hot_atom_and_packed_atom_8byte_codecs_roundtrip`, `quantize_u16_clamped_guards_non_finite_and_zero_scale`, `encode_single_tile_validates_bounds_and_handles_zero_extent`, `pack_tiles_auto_split_preserves_all_atoms_and_error_bounds`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`38 passed; 0 failed; 0 ignored`, `6.98s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.01s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.53s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Verifying `pack_tiles_auto_split` with negative coordinates and `1e6` offsets checks both `i64` bucket math and `f64` origin precision recovery against `MAX_QUANTIZATION_ERROR_64A`.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/directory.rs` (469 lines, 19 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/writer.rs` (550 lines, 9 `pub fn`, 0 inline tests).

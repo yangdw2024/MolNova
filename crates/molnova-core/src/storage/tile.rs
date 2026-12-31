@@ -358,3 +358,119 @@ impl PackedTile {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_atom_and_packed_atom_8byte_codecs_roundtrip() {
+        assert_eq!(std::mem::size_of::<HotAtom8B>(), 8);
+        assert_eq!(std::mem::size_of::<PackedAtomU16>(), 8);
+
+        let hot = HotAtom8B {
+            q_x: -1234,
+            q_y: 0,
+            q_z: 32767,
+            element: 6,
+            flags: 0xA5,
+        };
+        assert_eq!(HotAtom8B::from_bytes(&hot.to_bytes()), hot);
+
+        let packed = PackedAtomU16 {
+            x: 0,
+            y: 32768,
+            z: 65535,
+            element: 8,
+            flags: 0x0F,
+        };
+        assert_eq!(PackedAtomU16::from_bytes(&packed.to_bytes()), packed);
+    }
+
+    #[test]
+    fn quantize_u16_clamped_guards_non_finite_and_zero_scale() {
+        assert_eq!(quantize_u16_clamped(f64::NAN, 0.0, 10.0, 1.0), 0);
+        assert_eq!(quantize_u16_clamped(1.0, f64::INFINITY, 10.0, 1.0), 0);
+        assert_eq!(quantize_u16_clamped(1.0, 0.0, 0.0, 1.0), 0);
+        assert_eq!(quantize_u16_clamped(1.0, 0.0, 10.0, 0.0), 0);
+        assert_eq!(quantize_u16_clamped(-5.0, 0.0, 10.0, 10.0 / U16_QUANT_STEPS), 0);
+        assert_eq!(
+            quantize_u16_clamped(15.0, 0.0, 10.0, 10.0 / U16_QUANT_STEPS),
+            65_535
+        );
+    }
+
+    #[test]
+    fn encode_single_tile_validates_bounds_and_handles_zero_extent() {
+        assert!(PackedTile::encode_single_tile(&[], &[], &[], 64.0).is_err());
+        assert!(PackedTile::encode_single_tile(&[[0.0; 3]], &[], &[0], 64.0).is_err());
+        assert!(PackedTile::encode_single_tile(&[[0.0; 3]], &[6], &[0], 0.0).is_err());
+        assert!(PackedTile::encode_single_tile(&[[0.0; 3]], &[6], &[0], 65.0).is_err());
+        assert!(PackedTile::encode_single_tile(&[[f64::NAN, 0.0, 0.0]], &[6], &[0], 64.0).is_err());
+        assert!(
+            PackedTile::encode_single_tile(
+                &[[0.0, 0.0, 0.0], [65.0, 0.0, 0.0]],
+                &[6, 6],
+                &[0, 1],
+                64.0
+            )
+            .is_err()
+        );
+
+        let coin = PackedTile::encode_single_tile(
+            &[[10.0, -2.0, 3.0], [10.0, -2.0, 3.0]],
+            &[6, 8],
+            &[4, 9],
+            64.0,
+        )
+        .expect("coincident atoms must encode without div-by-zero");
+        assert_eq!(coin.scale, [MIN_TILE_SCALE_FALLBACK; 3]);
+        assert_eq!(coin.extent, [0.0; 3]);
+        assert_eq!(coin.decode_position(0), Some([10.0, -2.0, 3.0]));
+        assert_eq!(coin.decode_position(1), Some([10.0, -2.0, 3.0]));
+        assert_eq!(coin.decode_position(2), None);
+        assert_eq!(coin.max_theoretical_axis_error(), [0.0; 3]);
+    }
+
+    #[test]
+    fn pack_tiles_auto_split_preserves_all_atoms_and_error_bounds() {
+        assert!(PackedTile::pack_tiles_auto_split(&[], &[], 64.0).unwrap().is_empty());
+        assert!(PackedTile::pack_tiles_auto_split(&[[0.0; 3]], &[], 64.0).is_err());
+        assert!(PackedTile::pack_tiles_auto_split(&[[0.0; 3]], &[6], 64.1).is_err());
+        assert!(PackedTile::pack_tiles_auto_split(&[[f64::INFINITY, 0.0, 0.0]], &[6], 64.0).is_err());
+        assert!(PackedTile::pack_tiles_auto_split(&[[1e25, 0.0, 0.0]], &[6], 64.0).is_err());
+
+        let positions = vec![
+            [-120.5, 1_000_000.0, 12.25],
+            [-60.0, 1_000_005.5, 13.0],
+            [0.0, 1_000_010.0, 14.75],
+            [63.9, 1_000_070.0, 80.5],
+            [150.25, 1_000_140.1, 150.0],
+        ];
+        let elements = vec![6, 7, 8, 16, 1];
+        let tiles = PackedTile::pack_tiles_auto_split(&positions, &elements, MAX_TILE_EXTENT_ANGSTROM)
+            .expect("auto split must succeed");
+        assert!(tiles.len() >= 3);
+
+        let mut seen = vec![false; positions.len()];
+        for tile in &tiles {
+            for k in 0..3 {
+                assert!(tile.extent[k] <= MAX_TILE_EXTENT_ANGSTROM);
+            }
+            let err_bound = tile.max_theoretical_axis_error();
+            for (local_i, &global_i) in tile.atom_indices.iter().enumerate() {
+                let gi = global_i as usize;
+                assert!(!seen[gi], "duplicate atom index {gi}");
+                seen[gi] = true;
+                assert_eq!(tile.atoms[local_i].element, elements[gi]);
+                let rec = tile.decode_position(local_i).unwrap();
+                for k in 0..3 {
+                    let err = (rec[k] - positions[gi][k]).abs();
+                    assert!(err <= err_bound[k] + 1e-9);
+                    assert!(err <= MAX_QUANTIZATION_ERROR_64A + 1e-9);
+                }
+            }
+        }
+        assert!(seen.iter().all(|&v| v), "missing atom index after auto split");
+    }
+}
