@@ -414,8 +414,8 @@ mod tests {
         let expected_p111 = [v1[0] + v2[0] + v3[0], v1[1] + v2[1] + v3[1], v1[2] + v2[2] + v3[2]];
         // Last three edges meet at corner (1, 1, 1)
         for b in &bonds[9..12] {
-            for k in 0..3 {
-                assert!((b.p1[k] - expected_p111[k]).abs() < 1e-4);
+            for (k, expected) in expected_p111.iter().enumerate() {
+                assert!((b.p1[k] - expected).abs() < 1e-4);
             }
         }
     }

@@ -164,3 +164,26 @@
   - Mounting existing standalone integration test files via `#[path = "..."] mod ...;` in one harness cuts MSVC link bloat sharply while keeping 100% of original assertions and source history intact.
 - **Next milestone candidate**:
   - Evaluate the same zero-deletion `#[path]` consolidation for `verify_p0_01/02/03/06` (4 targets -> 1) and `verify_p2_01/03..10` (9 targets -> 1), then consider adding `verify_p1_core` to the 3-OS CI matrix in `.github/workflows/ci.yml`.
+## Run 2026-12-30 — Post-Phase 2: Fix Workspace All-Targets Clippy Lints & Triage Pre-Existing p0/p2 Failures
+
+- **Base commit**: `7699e2f` (`master`, ahead 8 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - While dry-running `verify_p0_workspace` (`p0_01/02/03/06`) and `verify_p2_render` (`p2_01/03..10`) consolidations, two real `clippy --workspace --all-targets -- -D warnings` errors were uncovered:
+    1. `crates/molnova-app/src/render_job.rs:417`: `clippy::needless_range_loop` in `pathtrace_unit_cell_bonds_handles_triclinic_basis` (introduced in `2989748`).
+    2. `crates/molnova-science/src/advanced_analysis/mod.rs:717`: `clippy::clone_on_copy` on `mol.cell = Some(cell.clone())` (introduced in T3).
+  - Two pre-existing failures outside this minimal clippy fix were also exposed:
+    - `verify_p0_01` / `verify_p0_03`: `cargo fmt --check` drift in unrelated files.
+    - `verify_p2_10::verify_p2_10_four_representation_switch_no_state_leak_gpu`: wgpu 30 validation panic (`Vertex 10 extends beyond limit 8 imposed by the buffer in slot 0` in `'SceneRenderer Offscreen Encoder'`).
+  - Per the rollback rule, the `Cargo.toml` harness consolidations (`verify_p0_workspace`, `verify_p2_render`) were rolled back cleanly so this commit contains only the surgical, 100%-green clippy fixes.
+- **Changes** (`2 code files changed`):
+  - `crates/molnova-app/src/render_job.rs`: Replaced `for k in 0..3` with `for (k, expected) in expected_p111.iter().enumerate()`.
+  - `crates/molnova-science/src/advanced_analysis/mod.rs`: Changed `Some(cell.clone())` to `Some(cell)`.
+- **Gate results**:
+  - `cargo clippy --workspace --all-targets -- -D warnings` (via `p0_03` check) -> **PASS** (`OK: cargo clippy`, 0 warnings)
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`33 passed; 0 failed; 0 ignored`, `3.85s`)
+  - `cargo test -p molnova-app --lib --jobs 2 -- --test-threads=1 render_job` -> **PASS** (`2 passed; 0 failed; 0 ignored`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Running `verify_p0_03` catches `--workspace --all-targets` clippy lints in `#[cfg(test)]` modules that `--lib` clippy skips; dry-running `verify_p2_*` before consolidating surfaces real GPU validation regressions.
+- **Next milestone candidate (P0 bug first)**:
+  - Investigate and fix the `wgpu` validation panic in `verify_p2_10_four_representation_switch_no_state_leak_gpu` (`Vertex 10 extends beyond limit 8` in `SceneRenderer Offscreen Encoder`), then fix `cargo fmt --check` drift and complete `verify_p0_workspace` / `verify_p2_render` consolidations.

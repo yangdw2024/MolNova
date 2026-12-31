@@ -714,7 +714,7 @@ mod tests {
         let cell = UnitCell::from_pdb_cryst1(25.0, 25.0, 25.0, 90.0, 90.0, 120.0)
             .expect("valid triclinic box");
         let m = cell.matrix_angstrom;
-        mol.cell = Some(cell.clone());
+        mol.cell = Some(cell);
 
         // Build a chain running along the skewed lattice direction crossing periodic faces.
         let true_coords: Vec<[f64; 3]> = (0..12)
