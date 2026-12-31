@@ -147,3 +147,20 @@
   - In `molnova-app` unit tests, `ElementIndex` lives at `molnova_core::atom::ElementIndex` (not `molnova_core::elements`).
 - **Next milestone candidate**:
   - Audit `crates/molnova-app/src/` for any remaining unwired GUI toggles/actions or dead code, or evaluate safely consolidating genuinely redundant `verify_*` harnesses in `crates/molnova-app/Cargo.toml` without weakening assertions.
+## Run 2026-12-30 — Post-Phase 2 (T8 Follow-Up): Consolidate verify_p1_01..13 into verify_p1_core
+
+- **Base commit**: `2989748` (`master`, ahead 7 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - Audit of `crates/molnova-app/src/` confirmed `0` production `.unwrap()` calls across all 6 crates, all files `< 1,500` lines (`state.rs`: `1,489`), and zero unwired `AppState` `pub bool` switches (`pbc_unwrap_playback` is wired in `ui_top_bar.rs:640` and `state.rs:969`).
+  - `crates/molnova-app/Cargo.toml` still linked 13 separate standalone `verify_p1_01`..`verify_p1_13` MSVC test binaries (pure headless core/IO checks, zero `evidence/` writes, zero CI/script references).
+- **Changes**:
+  - `tests/workspace/verify_p1_core.rs`: Added consolidated harness mounting `verify_p1_01.rs`..`verify_p1_13.rs` via `#[path = "..."] mod p1_XX;` (all original test files and assertions left untouched).
+  - `crates/molnova-app/Cargo.toml`: Replaced 13 `[[test]]` entries with 1 `[[test]] name = "verify_p1_core"` (total `[[test]]` targets reduced `47 -> 35`, eliminating 12 heavy MSVC link units).
+- **Gate results**:
+  - `cargo test -p molnova-app --test verify_p1_core --jobs 2 -- --test-threads=1` -> **PASS** (`27 passed; 0 failed; 0 ignored`, `0.07s` exec)
+  - `cargo clippy -p molnova-app --test verify_p1_core --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Mounting existing standalone integration test files via `#[path = "..."] mod ...;` in one harness cuts MSVC link bloat sharply while keeping 100% of original assertions and source history intact.
+- **Next milestone candidate**:
+  - Evaluate the same zero-deletion `#[path]` consolidation for `verify_p0_01/02/03/06` (4 targets -> 1) and `verify_p2_01/03..10` (9 targets -> 1), then consider adding `verify_p1_core` to the 3-OS CI matrix in `.github/workflows/ci.yml`.
