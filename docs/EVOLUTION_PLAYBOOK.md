@@ -219,3 +219,20 @@
   - Fixing real underlying regressions before consolidating test harnesses keeps every merged target 100% green on day one.
 - **Next milestone candidate**:
   - Format the `cargo fmt --check` drift blocking `verify_p0_01` / `verify_p0_03` in a dedicated formatting-only commit, then consolidate `verify_p0_01/02/03/06` -> `verify_p0_workspace` (`27 -> 24` test targets).
+## Run 2026-12-30 — Post-Phase 2 (CI Hardening): Wire verify_p1_core & verify_p2_render Across All 3-OS CI Jobs
+
+- **Base commit**: `25b9c24` (`master`, ahead 11 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `cargo fmt --all -- --check --files-with-diff` revealed 80+ files with historical formatting drift (too broad for a single small atomic slice without noisy churn).
+  - Meanwhile, the newly consolidated `verify_p1_core` (`27` tests, pure CPU) and `verify_p2_render` (`20` tests, headless GPU including the `verify_p2_10` double/triple-bond `draw_bonds` regression guard) were not yet wired into `.github/workflows/ci.yml`.
+- **Changes**:
+  - `.github/workflows/ci.yml`: Added `verify_p1_core` and `verify_p2_render` (both serialized `--test-threads=1`) to `linux-core-and-lavapipe`, `macos-metal-check`, and `windows-workspace-check` (+47 regression tests enforced across all 3 platforms, zero `evidence/` writes).
+- **Gate results**:
+  - `yaml.safe_load('.github/workflows/ci.yml')` -> **PASS** (3 jobs parsed cleanly)
+  - `verify_p1_core` -> **PASS** (verified in `7699e2f`: `27 passed; 0 failed; 0 ignored`, `0.07s`)
+  - `verify_p2_render` -> **PASS** (verified in `25b9c24`: `20 passed; 0 failed; 0 ignored`, `8.32s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Avoid blind repo-wide `cargo fmt --all` when 80+ files carry historical formatting drift; instead prioritize high-ROI CI enforcement of newly verified regression suites.
+- **Next milestone candidate**:
+  - Scope a dedicated formatting-only PR/commit (`cargo fmt --all`) when convenient to restore `verify_p0_01` / `verify_p0_03`, or verify remaining standalone `tests/integration/*.rs` targets (`verify_p0_04`, `verify_p0_05`, `verify_f8_*`) for safety and CI eligibility.
