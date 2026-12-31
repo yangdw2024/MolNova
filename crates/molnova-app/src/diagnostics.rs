@@ -133,10 +133,8 @@ impl Diagnostics {
             Some((p, _)) => (Some(p), "unknown"),
             None => (None, raw.as_ref()),
         };
-        if let Some(parent_str) = parent {
-            if parent_str.contains("Users") || parent_str.contains("home") {
-                return format!("<user_dir>/{}", filename);
-            }
+        if parent.is_some_and(|p| p.contains("Users") || p.contains("home")) {
+            return format!("<user_dir>/{}", filename);
         }
         raw.into_owned()
     }
