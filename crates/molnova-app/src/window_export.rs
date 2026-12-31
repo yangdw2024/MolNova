@@ -1074,3 +1074,82 @@ pub(crate) fn build_overlay_cpu_mesh(
     }
     molnova_render::volume::CpuVolumeMesh::merge(&extra_meshes)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::ElementIndex;
+    use molnova_core::molecule::{Molecule, UnitCell};
+
+    fn make_boundary_octahedron() -> Molecule {
+        let mut mol = Molecule::new();
+        let ch = mol.chains.intern("A");
+        let rs = mol.residues.intern(ch, 1, ' ', "PBC");
+        mol.cell = Some(
+            UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0).expect("cubic cell"),
+        );
+        let push = |m: &mut Molecule, z: u8, name: &str, p: [f64; 3]| {
+            let nm = m.atom_names.intern(name);
+            m.atoms.positions.extend_from_slice(&p);
+            m.atoms.elements.push(ElementIndex(z));
+            m.atoms.name_indices.push(nm);
+            m.atoms.residue_indices.push(rs);
+            m.atoms.chain_indices.push(ch);
+        };
+        push(&mut mol, 26, "FE", [0.1, 0.1, 0.1]);
+        for (idx, p) in [
+            [2.1, 0.1, 0.1],
+            [8.1, 0.1, 0.1],
+            [0.1, 2.1, 0.1],
+            [0.1, 8.1, 0.1],
+            [0.1, 0.1, 2.1],
+            [0.1, 0.1, 8.1],
+        ]
+        .iter()
+        .enumerate()
+        {
+            push(&mut mol, 8, &format!("O{idx}"), *p);
+        }
+        mol
+    }
+
+    #[test]
+    fn build_overlay_cpu_mesh_returns_none_when_disabled_or_missing_cell() {
+        let mut app = crate::state::AppState::new();
+        let mol = make_boundary_octahedron();
+        assert!(build_overlay_cpu_mesh(&mut app, Some(&mol)).is_none());
+
+        let mut no_cell = Molecule::new();
+        no_cell.cell = None;
+        app.show_crystal_polyhedra = true;
+        app.show_miller_plane = true;
+        assert!(build_overlay_cpu_mesh(&mut app, Some(&no_cell)).is_none());
+    }
+
+    #[test]
+    fn build_overlay_cpu_mesh_merges_polyhedra_and_miller_plane_via_override() {
+        let mut app = crate::state::AppState::new();
+        assert!(app.active_scene.is_none());
+        let mol = make_boundary_octahedron();
+
+        app.show_miller_plane = true;
+        app.miller_hkl = [1, 0, 0];
+        app.miller_offset = 0.5;
+        let plane_only = build_overlay_cpu_mesh(&mut app, Some(&mol))
+            .expect("miller plane overlay must be emitted");
+        assert!(!plane_only.indices.is_empty());
+
+        app.show_crystal_polyhedra = true;
+        let merged = build_overlay_cpu_mesh(&mut app, Some(&mol))
+            .expect("merged polyhedra + miller plane overlay must be emitted");
+        assert!(
+            merged.indices.len() > plane_only.indices.len(),
+            "merged mesh must include polyhedron faces alongside miller plane"
+        );
+        assert!(
+            merged.vertices.len() > plane_only.vertices.len(),
+            "merged mesh must include polyhedron vertices alongside miller plane"
+        );
+        let n_verts = merged.vertices.len() as u32;
+        assert!(merged.indices.iter().all(|&i| i < n_verts));
+    }
+}

@@ -129,3 +129,21 @@
   - Always inspect whether `tests/integration/*.rs` targets emit `evidence/` artifacts before adding them to cross-platform CI jobs.
 - **Next milestone candidate (Post-Phase 2 Backlog)**:
   - All planned Phase 0 (T1-T2), Phase 1 (T3-T6), and Phase 2 (T7-T9) milestones are now complete locally (`6` atomic commits ahead of `v4.3.6`). Next runs should target high-ROI UX/scientific backlog items (e.g., adding regression coverage for `window_export::build_overlay_cpu_mesh` and `render_job::build_pathtrace_unit_cell_bonds`, consolidating truly redundant `verify_p*` harnesses carefully, or checking for any remaining unwired GUI actions).
+## Run 2026-12-30 — Post-Phase 2: Regression Tests for Overlay & Unit-Cell Helpers + Docs Line-Count Sync
+
+- **Base commit**: `79dc309` (`master`, ahead 6 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `render_job::build_pathtrace_unit_cell_bonds` and `window_export::build_overlay_cpu_mesh` (wired in T4/T7) had no dedicated unit tests covering axis coloring, radius clamping, triclinic geometry, `mol_override` fallback, or polyhedra+Miller plane merge bounds.
+  - `docs/VALIDATION.md:28` still quoted the pre-T7 `state.rs` line count (`1,565`) instead of live `1,489` lines.
+- **Changes** (`3 files changed, 141 insertions(+), 1 deletion(-)`):
+  - `crates/molnova-app/src/render_job.rs`: Added `tests::pathtrace_unit_cell_bonds_emit_12_edges_with_rgb_axes_and_clamped_radius` and `tests::pathtrace_unit_cell_bonds_handles_triclinic_basis`.
+  - `crates/molnova-app/src/window_export.rs`: Added `tests::build_overlay_cpu_mesh_returns_none_when_disabled_or_missing_cell` and `tests::build_overlay_cpu_mesh_merges_polyhedra_and_miller_plane_via_override` (using `molnova_core::atom::ElementIndex`).
+  - `docs/VALIDATION.md`: Updated `state.rs` line count to exact live `1,489` lines (all `molnova-app/src/*.rs` strictly `< 1,500`).
+- **Gate results**:
+  - `cargo clippy -p molnova-app --lib --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `32.51s`)
+  - `cargo test -p molnova-app --lib --jobs 2 -- --test-threads=1` -> **PASS** (`64 passed; 0 failed; 0 ignored`, `8.10s` exec)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - In `molnova-app` unit tests, `ElementIndex` lives at `molnova_core::atom::ElementIndex` (not `molnova_core::elements`).
+- **Next milestone candidate**:
+  - Audit `crates/molnova-app/src/` for any remaining unwired GUI toggles/actions or dead code, or evaluate safely consolidating genuinely redundant `verify_*` harnesses in `crates/molnova-app/Cargo.toml` without weakening assertions.

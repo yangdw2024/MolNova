@@ -359,3 +359,64 @@ pub fn encode_rgba8_to_path(
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pathtrace_unit_cell_bonds_emit_12_edges_with_rgb_axes_and_clamped_radius() {
+        let cell = UnitCell::from_pdb_cryst1(10.0, 12.0, 15.0, 90.0, 90.0, 90.0)
+            .expect("valid orthorhombic cell");
+
+        let bonds = build_pathtrace_unit_cell_bonds(&cell, 10.0);
+        assert_eq!(bonds.len(), 12, "unit cell frame must have 12 edges");
+
+        // Primary RGB crystallographic axes originate at origin
+        assert_eq!(bonds[0].p0, [0.0, 0.0, 0.0]);
+        assert!((bonds[0].p1[0] - 10.0).abs() < 1e-4);
+        assert!(bonds[0].color0[0] > bonds[0].color0[1] && bonds[0].color0[0] > bonds[0].color0[2]);
+
+        assert_eq!(bonds[1].p0, [0.0, 0.0, 0.0]);
+        assert!((bonds[1].p1[1] - 12.0).abs() < 1e-4);
+        assert!(bonds[1].color0[1] > bonds[1].color0[0] && bonds[1].color0[1] > bonds[1].color0[2]);
+
+        assert_eq!(bonds[2].p0, [0.0, 0.0, 0.0]);
+        assert!((bonds[2].p1[2] - 15.0).abs() < 1e-4);
+        assert!(bonds[2].color0[2] > bonds[2].color0[0] && bonds[2].color0[2] > bonds[2].color0[1]);
+
+        // Nominal radius = 10.0 * 0.0055 = 0.055
+        assert!((bonds[0].radius - 0.055).abs() < 1e-5);
+
+        // Radius clamping bounds: [0.025, 0.10]
+        let tiny = build_pathtrace_unit_cell_bonds(&cell, 0.0);
+        assert!((tiny[0].radius - 0.025).abs() < 1e-6);
+        let huge = build_pathtrace_unit_cell_bonds(&cell, 100.0);
+        assert!((huge[0].radius - 0.10).abs() < 1e-6);
+
+        // Remaining edges terminate at valid finite parallelepiped corners
+        for b in &bonds {
+            for c in b.p0.iter().chain(b.p1.iter()) {
+                assert!(c.is_finite());
+            }
+            assert_eq!(b.color0, b.color1);
+        }
+    }
+
+    #[test]
+    fn pathtrace_unit_cell_bonds_handles_triclinic_basis() {
+        let cell = UnitCell::from_pdb_cryst1(9.0, 10.0, 11.0, 75.0, 82.0, 68.0)
+            .expect("valid triclinic cell");
+        let bonds = build_pathtrace_unit_cell_bonds(&cell, 12.0);
+        assert_eq!(bonds.len(), 12);
+        let v1 = bonds[0].p1;
+        let v2 = bonds[1].p1;
+        let v3 = bonds[2].p1;
+        let expected_p111 = [v1[0] + v2[0] + v3[0], v1[1] + v2[1] + v3[1], v1[2] + v2[2] + v3[2]];
+        // Last three edges meet at corner (1, 1, 1)
+        for b in &bonds[9..12] {
+            for k in 0..3 {
+                assert!((b.p1[k] - expected_p111[k]).abs() < 1e-4);
+            }
+        }
+    }
+}
