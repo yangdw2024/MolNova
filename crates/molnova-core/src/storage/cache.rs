@@ -343,3 +343,122 @@ impl TieredTileCache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_budget_validation_scaling_and_totals() {
+        let def = CacheBudget::default();
+        assert_eq!(def.hot_gpu_upload, DEFAULT_HOT_GPU_UPLOAD_BUDGET);
+        assert_eq!(def.precise_roi, DEFAULT_PRECISE_ROI_BUDGET);
+        assert_eq!(def.index, DEFAULT_INDEX_BUDGET);
+        assert_eq!(
+            def.total_bytes(),
+            DEFAULT_HOT_GPU_UPLOAD_BUDGET + DEFAULT_PRECISE_ROI_BUDGET + DEFAULT_INDEX_BUDGET
+        );
+
+        assert!(CacheBudget::new(0, 1024, 1024).is_err());
+        assert!(CacheBudget::new(1024, 0, 1024).is_err());
+        assert!(CacheBudget::new(1024, 1024, 0).is_err());
+
+        let b = CacheBudget::new(4096, 2048, 1024).unwrap();
+        assert!(b.scaled(0.0).is_err());
+        assert!(b.scaled(-0.5).is_err());
+        assert!(b.scaled(1.1).is_err());
+        assert!(b.scaled(f64::NAN).is_err());
+        assert!(b.scaled(f64::INFINITY).is_err());
+
+        let s = b.scaled(0.5).unwrap();
+        assert_eq!(s.hot_gpu_upload, 2048);
+        assert_eq!(s.precise_roi, 1024);
+        assert_eq!(s.index, 1024); // floored to 1024
+    }
+
+    #[test]
+    fn cpu_tile_cache_lru_eviction_pinning_and_scene_invalidation() {
+        let mut cache = CpuTileCache::new(512);
+        assert_eq!(cache.max_bytes, 1024); // floored to 1024
+
+        assert!(cache.pin_tile(99).is_err());
+
+        cache.load(1, |_| Ok(vec![1u8; 400])).unwrap();
+        cache.load(2, |_| Ok(vec![2u8; 400])).unwrap();
+        // Touch tile 1 so tile 2 becomes LRU
+        let t1 = cache.load(1, |_| Err("must hit cache".into())).unwrap();
+        assert_eq!(t1.bytes[0], 1);
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.misses, 2);
+
+        // Tile 3 (400 bytes) evicts tile 2 (LRU), keeps tile 1
+        cache.load(3, |_| Ok(vec![3u8; 400])).unwrap();
+        assert!(cache.contains(1));
+        assert!(!cache.contains(2));
+        assert!(cache.contains(3));
+        assert_eq!(cache.evictions, 1);
+
+        // Pin tile 1 and load pinned tile 4; tile 3 should be evicted, not tile 1
+        cache.pin_tile(1).unwrap();
+        assert!(cache.is_pinned(1));
+        assert_eq!(cache.pinned_bytes, 400);
+        cache.load_pinned(4, |_| Ok(vec![4u8; 400])).unwrap();
+        assert!(cache.contains(1));
+        assert!(cache.contains(4));
+        assert!(!cache.contains(3));
+        assert_eq!(cache.pinned_bytes, 800);
+
+        // Exhausted by pinned ROI: 400-byte tile 5 rejected without evicting pinned tiles
+        assert!(cache.load(5, |_| Ok(vec![5u8; 400])).is_err());
+        assert!(cache.contains(1));
+        assert!(cache.contains(4));
+        assert_eq!(cache.resident_tile_count(), 2);
+
+        // Unpin tile 1 allows budget shrinking to evict it
+        cache.unpin_tile(1);
+        assert!(!cache.is_pinned(1));
+        assert_eq!(cache.pinned_bytes, 400);
+        cache.unpin_all();
+        assert_eq!(cache.pinned_bytes, 0);
+
+        let before_epoch = cache.scene_epoch;
+        cache.clear_and_shrink();
+        assert_eq!(cache.scene_epoch, before_epoch + 1);
+        assert_eq!(cache.resident_tile_count(), 0);
+        assert_eq!(cache.used_bytes, 0);
+        assert_eq!(cache.pinned_bytes, 0);
+    }
+
+    #[test]
+    fn tiered_tile_cache_reconfigure_telemetry_and_release_all() {
+        let budget = CacheBudget::new(2048, 2048, 2048).unwrap();
+        let mut tiered = TieredTileCache::new(budget);
+        assert_eq!(tiered.budget(), budget);
+
+        tiered.hot_gpu_upload.load(1, |_| Ok(vec![0u8; 1024])).unwrap();
+        tiered.hot_gpu_upload.load(2, |_| Ok(vec![0u8; 1024])).unwrap();
+        tiered.precise_roi.load_pinned(10, |_| Ok(vec![0u8; 512])).unwrap();
+        tiered.index.load(20, |_| Ok(vec![0u8; 256])).unwrap();
+
+        let snap = tiered.telemetry();
+        assert_eq!(snap.total_used_bytes(), 2816);
+        assert_eq!(snap.total_pinned_bytes(), 512);
+        assert_eq!(snap.total_evictions(), 0);
+
+        // Shrink hot pool to 1024 -> evicts tile 1
+        let small = CacheBudget::new(1024, 1024, 1024).unwrap();
+        tiered.reconfigure_budget(small);
+        assert_eq!(tiered.budget(), small);
+        assert_eq!(tiered.telemetry().total_evictions(), 1);
+        assert!(!tiered.hot_gpu_upload.contains(1));
+        assert!(tiered.hot_gpu_upload.contains(2));
+
+        tiered.release_all();
+        let after = tiered.telemetry();
+        assert_eq!(after.total_used_bytes(), 0);
+        assert_eq!(after.total_pinned_bytes(), 0);
+        assert_eq!(tiered.hot_gpu_upload.scene_epoch, 1);
+        assert_eq!(tiered.precise_roi.scene_epoch, 1);
+        assert_eq!(tiered.index.scene_epoch, 1);
+    }
+}

@@ -381,3 +381,20 @@
   - All core non-storage domain modules in `molnova-core` (`frustum`, `lod`, `bond`, `volume`, `trajectory`) now carry fast deterministic inline unit tests.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/cache.rs` (345 lines, 24 `pub fn`, 0 inline tests) covering LRU/budget eviction and hit/miss metrics, or inspect `crates/molnova-core/src/storage/format.rs`.
+## Run 2026-12-31 — Core Storage Test Coverage: Unit Tests for CacheBudget, LRU Pinning & TieredTileCache (`molnova-core::storage::cache`)
+
+- **Base commit**: `84ea82d` (`master`, ahead 4 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs in `agent_list_tasks`; executed this focused `#[cfg(test)]` slice directly without unnecessary background agent overhead.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/cache.rs` (346 lines, 24 `pub fn`) had zero inline unit tests covering `CacheBudget` validation/scaling/totals, `CpuTileCache` LRU eviction ordering, pinned selection ROI protection & exhaustion rejection, `unpin`/`clear_and_shrink`/`scene_epoch`, or `TieredTileCache` `reconfigure_budget`/`telemetry`/`release_all`.
+- **Changes**:
+  - `crates/molnova-core/src/storage/cache.rs`: Added `#[cfg(test)] mod tests` with 3 unit tests (`cache_budget_validation_scaling_and_totals`, `cpu_tile_cache_lru_eviction_pinning_and_scene_invalidation`, `tiered_tile_cache_reconfigure_telemetry_and_release_all`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`30 passed; 0 failed; 0 ignored`, `11.08s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `6.48s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.61s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Verifying `molnova-core::storage::cache` directly with 1024-byte minimum-floor pools exercises exact LRU eviction, pinned-ROI exhaustion, and epoch invalidation in 0.00s.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/format.rs` (351 lines, 10 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/tile.rs` (360 lines, 9 `pub fn`, 0 inline tests).
