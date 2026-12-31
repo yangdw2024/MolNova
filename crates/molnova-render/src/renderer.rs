@@ -722,18 +722,28 @@ impl SceneRenderer {
         match self.config.representation {
             RepresentationMode::Line => {
                 if let Some(ref buf) = bonds.line_buffer {
-                    pass.set_pipeline(&self.line_pipeline.pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..(bonds.bond_count * 2), 0..1);
+                    let vcount =
+                        (buf.size() / std::mem::size_of::<crate::bonds::LineVertex>() as u64)
+                            as u32;
+                    if vcount > 0 {
+                        pass.set_pipeline(&self.line_pipeline.pipeline);
+                        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..vcount, 0..1);
+                    }
                 }
             }
             RepresentationMode::BallStick => {
                 if let Some(ref buf) = bonds.cylinder_buffer {
-                    pass.set_pipeline(&self.cylinder_pipeline.pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..6, 0..bonds.bond_count);
+                    let count =
+                        (buf.size() / std::mem::size_of::<crate::bonds::BondInstance>() as u64)
+                            as u32;
+                    if count > 0 {
+                        pass.set_pipeline(&self.cylinder_pipeline.pipeline);
+                        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..6, 0..count);
+                    }
                 }
             }
             _ => {}

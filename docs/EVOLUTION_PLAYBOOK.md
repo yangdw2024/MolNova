@@ -187,3 +187,19 @@
   - Running `verify_p0_03` catches `--workspace --all-targets` clippy lints in `#[cfg(test)]` modules that `--lib` clippy skips; dry-running `verify_p2_*` before consolidating surfaces real GPU validation regressions.
 - **Next milestone candidate (P0 bug first)**:
   - Investigate and fix the `wgpu` validation panic in `verify_p2_10_four_representation_switch_no_state_leak_gpu` (`Vertex 10 extends beyond limit 8` in `SceneRenderer Offscreen Encoder`), then fix `cargo fmt --check` drift and complete `verify_p0_workspace` / `verify_p2_render` consolidations.
+## Run 2026-12-30 — P0 Bug Fix: Derive draw_bonds Counts from Actual GPU Buffers (Fixes Double/Triple Bond Line OOB Panic)
+
+- **Base commit**: `dea722f` (`master`, ahead 9 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `verify_p2_10_four_representation_switch_no_state_leak_gpu` panicked with a `wgpu` validation error: `Vertex 10 extends beyond limit 8 imposed by the buffer in slot 0`.
+  - **Root cause**: In `crates/molnova-render/src/bonds.rs:267-317`, double/triple bonds emit 2 or 3 `BondInstance` cylinders but only 2 `LineVertex` vertices (1 line segment). Consequently `bonds.bond_count` (`instances.len()`) exceeded `line_buffer` vertex pairs (`5` vs `4` bonds / `8` vertices). Switching any molecule with a double/triple bond to `RepresentationMode::Line` caused `SceneRenderer::draw_bonds` (`renderer.rs:728`) to call `pass.draw(0..(bonds.bond_count * 2), 0..1)` past the end of `line_buffer` (and `BallStick` at line 736 similarly trusted `bond_count` instead of `cylinder_buffer.size()`).
+- **Changes** (`1 code file changed, 18 insertions(+), 8 deletions(-)`):
+  - `crates/molnova-render/src/renderer.rs`: Updated `SceneRenderer::draw_bonds` for both `RepresentationMode::Line` and `RepresentationMode::BallStick` to derive `vcount` / `count` directly from `buf.size() / size_of::<LineVertex|BondInstance>()` with `> 0` guards, matching the existing `multi_layer_baked` path (`renderer.rs:763-783`).
+- **Gate results**:
+  - `cargo test -p molnova-app --test verify_p2_10 --jobs 2 -- --test-threads=1` -> **PASS** (`3 passed; 0 failed; 0 ignored`, `1.31s`)
+  - `cargo clippy -p molnova-render --lib --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Never compute `pass.draw` ranges from aggregate logical counts (`bond_count`) when parallel GPU buffers (`line_buffer` vs `cylinder_buffer`) have different expansion ratios for double/triple bonds; always derive draw counts from the bound buffer byte size.
+- **Next milestone candidate**:
+  - Consolidate `verify_p2_01/03..10` into `verify_p2_render` (now unblocked with `verify_p2_10` green!) to drop 8 more standalone MSVC test links, and address `cargo fmt --check` drift blocking `verify_p0_01` / `verify_p0_03`.
