@@ -127,17 +127,18 @@ impl Diagnostics {
 
     /// 路径展示适当脱敏（保留文件名，隐藏绝对前缀路径中的用户私有目录）
     pub fn sanitize_path(path: &Path) -> String {
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown");
-        if let Some(parent) = path.parent() {
-            let parent_str = parent.to_string_lossy();
+        let raw = path.to_string_lossy();
+        let (parent, filename) = match raw.rsplit_once(['/', '\\']) {
+            Some((p, f)) if !f.is_empty() => (Some(p), f),
+            Some((p, _)) => (Some(p), "unknown"),
+            None => (None, raw.as_ref()),
+        };
+        if let Some(parent_str) = parent {
             if parent_str.contains("Users") || parent_str.contains("home") {
                 return format!("<user_dir>/{}", filename);
             }
         }
-        path.to_string_lossy().to_string()
+        raw.into_owned()
     }
 
     /// 人为触发设备错误或重大异常时生成诊断文件，杜绝空白窗口无头绪状态

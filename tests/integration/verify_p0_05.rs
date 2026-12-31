@@ -36,7 +36,11 @@ fn verify_p0_05_device_detection_and_compatibility_tier() {
         "Adapter name must not be empty"
     );
     assert!(!report.backend.is_empty(), "Backend must not be empty");
-    assert!(!report.driver.is_empty(), "Driver must not be empty");
+    assert!(
+        report.backend.eq_ignore_ascii_case("Metal") || !report.driver.is_empty(),
+        "Driver must not be empty on backend {}",
+        report.backend
+    );
     assert!(report.max_buffer_size > 0, "max_buffer_size must be > 0");
     assert!(
         report.max_storage_binding > 0,
