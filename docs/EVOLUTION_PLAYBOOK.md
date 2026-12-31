@@ -330,3 +330,20 @@
   - When `maxConcurrentHeavy: 2` is saturated by unrelated repos, execute fast `#[cfg(test)]` core slices directly and avoid queueing competing heavy jobs; preserve CRLF endings via a short UTF-8 Python script rather than multiline `cmd.exe -c`.
 - **Next milestone candidate**:
   - Add targeted edge-case unit tests to `crates/molnova-science/src/xvg.rs` (428 lines, 8 `pub fn`, 0 inline tests) covering Grace metadata parsing, scientific notation, NaN/Inf and column-mismatch rejections, Welford `ddof=1` stats, and SHA-256 `source_hash` / CSV export.
+## Run 2026-12-31 — Science Test Coverage: Unit Tests for XVG Parser, Welford Stats & Scientific CSV (`molnova-science::xvg`)
+
+- **Base commit**: `5726e13` (`master`, ahead 1 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed `0` active heavy jobs; executed the focused `#[cfg(test)]` slice directly and dispatched `cargo test -p molnova-science --lib` asynchronously via `agent_dispatch_task(agent="shell")` to avoid MCP gateway timeouts.
+- **Diagnosis**:
+  - `crates/molnova-science/src/xvg.rs` (428 lines, 8 `pub fn`) had zero inline unit tests covering Grace `@` metadata/BOM/scientific notation parsing, `EmptyData` / `InvalidColumnCount` / `InconsistentColumns` / `NaN`/`Inf` rejections, Welford `ddof=1` numerical stability, `parse_xvg_file` SHA-256 `source_hash` & invalid UTF-8/missing file errors, or RFC 4180 CSV escaping with optional Excel UTF-8 BOM.
+- **Changes**:
+  - `crates/molnova-science/src/xvg.rs`: Added `#[cfg(test)] mod tests` with 5 unit tests (`parse_xvg_handles_metadata_bom_comments_scientific_and_default_legends`, `parse_xvg_rejects_empty_bad_columns_and_non_finite_values`, `series_stats_uses_stable_welford_ddof1_and_handles_edge_cases`, `parse_xvg_file_computes_sha256_and_rejects_missing_or_invalid_utf8`, `csv_exporters_apply_bom_rfc4180_escaping_selection_and_metadata`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`38 passed; 0 failed; 0 ignored`, `4.23s` exec / `15.89s` wall via background shell task)
+  - `cargo clippy -p molnova-science --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `33.83s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.24s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Dispatching slower `cargo test` commands via `agent_dispatch_task(agent="shell")` eliminates MCP gateway timeout disconnects and avoids orphaned `target/` lock waiters.
+- **Next milestone candidate**:
+  - Audit `crates/molnova-io/src/` and `crates/molnova-render/src/` for remaining high-LOC modules with zero inline unit tests (or run `codex review` / `opencode-cli` triage when convenient), and keep consolidating pure-headless `verify_f*` targets if any qualify.
