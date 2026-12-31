@@ -42,6 +42,7 @@ jobs:
           cargo test -p molnova-science --lib -- --test-threads=1
           cargo test -p molnova-render --lib -- --test-threads=1
           cargo test -p molnova-app --lib -- --test-threads=1
+          cargo test -p molnova-app --test verify_p0_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_14 -- --test-threads=1
           cargo test -p molnova-app --test verify_p2_02 -- --test-threads=1
@@ -76,6 +77,7 @@ jobs:
           cargo test -p molnova-science --lib -- --test-threads=1
           cargo test -p molnova-render --lib -- --test-threads=1
           cargo test -p molnova-app --lib -- --test-threads=1
+          cargo test -p molnova-app --test verify_p0_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_14 -- --test-threads=1
           cargo test -p molnova-app --test verify_p2_02 -- --test-threads=1
@@ -110,6 +112,7 @@ jobs:
           cargo test -p molnova-science --lib
           cargo test -p molnova-render --lib -- --test-threads=1
           cargo test -p molnova-app --lib -- --test-threads=1
+          cargo test -p molnova-app --test verify_p0_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_core -- --test-threads=1
           cargo test -p molnova-app --test verify_p1_14 -- --test-threads=1
           cargo test -p molnova-app --test verify_p2_02 -- --test-threads=1

@@ -252,3 +252,18 @@
   - Separating `evidence/`-writing integration targets (`verify_p0_08`) from headless ones (`verify_p0_04/05/07`) keeps consolidated targets deterministic and CI-safe.
 - **Next milestone candidate**:
   - Wire `verify_p0_core` into `.github/workflows/ci.yml` across Linux/macOS/Windows, or audit remaining `verify_f*` targets (`verify_f3_*`, `verify_f4_*`, `verify_f8_*`) for headless consolidation eligibility.
+## Run 2026-12-31 — Post-Phase 2 (CI Hardening): Wire verify_p0_core Across All 3-OS CI Jobs
+
+- **Base commit**: `5801df7` (`master`, ahead 13 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `verify_p0_core` (`verify_p0_04`, `verify_p0_05`, `verify_p0_07` — unified diagnostics, device tier detection, and minimal window/surface lifecycle) was consolidated and verified green in `5801df7` with zero `evidence/` writes, but was not yet wired into `.github/workflows/ci.yml`.
+- **Changes**:
+  - `.github/workflows/ci.yml`: Added `cargo test -p molnova-app --test verify_p0_core -- --test-threads=1` to `linux-core-and-lavapipe`, `macos-metal-check`, and `windows-workspace-check`.
+- **Gate results**:
+  - `yaml.safe_load('.github/workflows/ci.yml')` -> **PASS** (3 jobs parsed cleanly)
+  - `verify_p0_core` -> **PASS** (verified in `5801df7`: `3 passed; 0 failed; 0 ignored`, `2.06s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - All three consolidated headless suites (`verify_p0_core`, `verify_p1_core`, `verify_p2_render`) plus `verify_p1_14`, `verify_p2_02`, and `verify_security` now run serialized across Linux Lavapipe, macOS Metal, and Windows D3D12 WARP.
+- **Next milestone candidate**:
+  - Audit `verify_f3_*` / `verify_f4_*` / `verify_f8_*` targets in `crates/molnova-app/Cargo.toml` for remaining pure-headless consolidation candidates, or inspect `docs/VALIDATION.md` CI coverage paragraph to reflect the newly enforced 3-OS test suites.
