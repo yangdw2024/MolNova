@@ -432,3 +432,20 @@
   - Verifying `pack_tiles_auto_split` with negative coordinates and `1e6` offsets checks both `i64` bucket math and `f64` origin precision recovery against `MAX_QUANTIZATION_ERROR_64A`.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/directory.rs` (469 lines, 19 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/writer.rs` (550 lines, 9 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Storage Test Coverage: Unit Tests for TileDirectory, Paged LRU Lookup & Selection Migration (`molnova-core::storage::directory`)
+
+- **Base commit**: `0199dee` (`master`, ahead 7 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed no active conflicting jobs; executed this focused `#[cfg(test)]` slice directly without unnecessary background agent overhead.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/directory.rs` (470 lines, 19 `pub fn`) had zero inline unit tests covering 32-byte `TileRecord` wire codecs and `end_atom_id` overflow guards, `Resident` vs. `Paged` O(log T) binary search parity and bounded LRU eviction, directory contiguity/empty-tile/`tile_id` validation, or `migrate_named_selections` explicit remap enforcement.
+- **Changes**:
+  - `crates/molnova-core/src/storage/directory.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`tile_record_wire_roundtrip_end_atom_id_overflow_and_truncation`, `resident_and_paged_directory_locate_and_reverse_map_match`, `directory_validation_rejects_empty_tile_non_contiguous_and_bad_id`, `migrate_named_selections_enforces_explicit_remap_and_dedups`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`42 passed; 0 failed; 0 ignored`, `6.66s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.06s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.16s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Comparing `Resident` and `Paged` directories side-by-side over variable-length tile counts with `page_size = 2` and `max_cached_pages = 2` exercises binary-search parity, reverse `atom_id_for` bounds, and LRU page eviction in under 10 ms.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/writer.rs` (550 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/reader.rs` (456 lines, 8 `pub fn`, 0 inline tests).

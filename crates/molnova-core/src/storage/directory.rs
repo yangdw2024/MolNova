@@ -467,3 +467,186 @@ pub fn migrate_named_selections(
         layout_changed,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_record_wire_roundtrip_end_atom_id_overflow_and_truncation() {
+        let rec = TileRecord {
+            tile_id: TileId(70_001),
+            first_atom_id: 1_234_567_890,
+            atom_count: 42,
+            byte_offset: 9_876_543_210,
+            byte_len: 336,
+            crc32: 0xDEAD_BEEF,
+        };
+        let bytes = rec.to_bytes();
+        assert_eq!(bytes.len(), TILE_RECORD_WIRE_BYTES);
+        assert_eq!(TileRecord::from_bytes(&bytes).unwrap(), rec);
+        assert_eq!(rec.end_atom_id().unwrap(), 1_234_567_932);
+
+        assert!(TileRecord::from_bytes(&bytes[..TILE_RECORD_WIRE_BYTES - 1]).is_err());
+
+        let overflow = TileRecord {
+            first_atom_id: u64::MAX,
+            atom_count: 1,
+            ..rec
+        };
+        assert!(overflow.end_atom_id().is_err());
+    }
+
+    #[test]
+    fn resident_and_paged_directory_locate_and_reverse_map_match() {
+        let counts = [3u32, 7, 1, 5, 4, 2, 6, 8];
+        let resident = TileDirectory::from_tile_counts_resident(&counts).unwrap();
+        let paged = TileDirectory::from_tile_counts_paged(&counts, 2, 2).unwrap();
+
+        assert!(!resident.is_paged());
+        assert!(paged.is_paged());
+        assert_eq!(resident.paged_stats(), None);
+        assert_eq!(resident.total_atoms(), 36);
+        assert_eq!(paged.total_atoms(), resident.total_atoms());
+        assert_eq!(paged.tile_count(), resident.tile_count());
+        assert_eq!(paged.layout_fingerprint(), resident.layout_fingerprint());
+
+        for g in 0..resident.total_atoms() {
+            let loc_r = resident.locate_u64(g).unwrap();
+            let loc_p = paged.locate_u64(g).unwrap();
+            assert_eq!(loc_r, loc_p);
+            assert_eq!(resident.locate(AtomId(g as u32)), Some(loc_r));
+            assert_eq!(paged.locate(AtomId(g as u32)), Some(loc_p));
+            assert_eq!(resident.atom_id_for(loc_r).unwrap(), AtomId(g as u32));
+            assert_eq!(paged.atom_id_for(loc_p).unwrap(), AtomId(g as u32));
+        }
+
+        // Trigger repeated hit on page 0 and verify LRU stays bounded to max_cached_pages = 2
+        assert_eq!(paged.get_tile(TileId(0)), resident.get_tile(TileId(0)));
+        assert_eq!(paged.get_tile(TileId(0)), resident.get_tile(TileId(0)));
+        let (cached_pages, hits, misses) = paged.paged_stats().unwrap();
+        assert!(cached_pages <= 2);
+        assert!(hits > 0);
+        assert!(misses >= 4);
+
+        // Out-of-bounds checks
+        assert_eq!(resident.locate_u64(36), None);
+        assert_eq!(paged.locate_u64(36), None);
+        assert_eq!(resident.get_tile(TileId(8)), None);
+        assert_eq!(paged.get_tile(TileId(8)), None);
+        assert!(resident
+            .atom_id_for(AtomLocation {
+                tile_id: TileId(8),
+                local_index: 0,
+            })
+            .is_err());
+        assert!(paged
+            .atom_id_for(AtomLocation {
+                tile_id: TileId(0),
+                local_index: 3,
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn directory_validation_rejects_empty_tile_non_contiguous_and_bad_id() {
+        assert!(TileDirectory::from_tile_counts_resident(&[2, 0, 3]).is_err());
+        assert!(TileDirectory::from_tile_counts_paged(&[0], 1, 1).is_err());
+
+        let bad_id = vec![TileRecord {
+            tile_id: TileId(1),
+            first_atom_id: 0,
+            atom_count: 3,
+            byte_offset: 256,
+            byte_len: 24,
+            crc32: 0,
+        }];
+        assert!(TileDirectory::from_records_resident(bad_id).is_err());
+
+        let zero_atoms = vec![TileRecord {
+            tile_id: TileId(0),
+            first_atom_id: 0,
+            atom_count: 0,
+            byte_offset: 256,
+            byte_len: 0,
+            crc32: 0,
+        }];
+        assert!(TileDirectory::from_records_resident(zero_atoms).is_err());
+
+        let gap = vec![
+            TileRecord {
+                tile_id: TileId(0),
+                first_atom_id: 0,
+                atom_count: 3,
+                byte_offset: 256,
+                byte_len: 24,
+                crc32: 0,
+            },
+            TileRecord {
+                tile_id: TileId(1),
+                first_atom_id: 5,
+                atom_count: 2,
+                byte_offset: 280,
+                byte_len: 16,
+                crc32: 0,
+            },
+        ];
+        assert!(TileDirectory::from_records_resident(gap).is_err());
+    }
+
+    #[test]
+    fn migrate_named_selections_enforces_explicit_remap_and_dedups() {
+        let old_dir = TileDirectory::from_tile_counts_resident(&[3, 4]).unwrap();
+        let same_dir = TileDirectory::from_tile_counts_paged(&[3, 4], 1, 1).unwrap();
+        let new_dir = TileDirectory::from_tile_counts_resident(&[4, 3]).unwrap();
+
+        let mut named = BTreeMap::new();
+        named.insert(
+            "backbone".to_string(),
+            vec![AtomId(4), AtomId(1), AtomId(4), AtomId(0)],
+        );
+
+        let unchanged = migrate_named_selections(&old_dir, &same_dir, &named, None).unwrap();
+        assert!(!unchanged.layout_changed);
+        assert_eq!(unchanged.migrated_atom_refs, 4);
+        assert_eq!(
+            unchanged.sets.get("backbone").unwrap(),
+            &vec![AtomId(0), AtomId(1), AtomId(4)]
+        );
+
+        // Changed layout without explicit remap must fail for non-empty sets
+        assert!(migrate_named_selections(&old_dir, &new_dir, &named, None).is_err());
+
+        // Changed layout with empty sets passes
+        let empty = BTreeMap::new();
+        let empty_res = migrate_named_selections(&old_dir, &new_dir, &empty, None).unwrap();
+        assert!(empty_res.layout_changed);
+        assert_eq!(empty_res.migrated_atom_refs, 0);
+
+        // Incomplete remap fails
+        let mut partial_remap = HashMap::new();
+        partial_remap.insert(AtomId(0), AtomId(6));
+        assert!(migrate_named_selections(&old_dir, &new_dir, &named, Some(&partial_remap)).is_err());
+
+        // Out-of-bounds target ID fails
+        let mut oob_remap = HashMap::new();
+        oob_remap.insert(AtomId(0), AtomId(7));
+        oob_remap.insert(AtomId(1), AtomId(5));
+        oob_remap.insert(AtomId(4), AtomId(2));
+        assert!(migrate_named_selections(&old_dir, &new_dir, &named, Some(&oob_remap)).is_err());
+
+        // Valid remap succeeds, sorts, and dedups
+        let mut valid_remap = HashMap::new();
+        valid_remap.insert(AtomId(0), AtomId(6));
+        valid_remap.insert(AtomId(1), AtomId(2));
+        valid_remap.insert(AtomId(4), AtomId(2));
+        let migrated =
+            migrate_named_selections(&old_dir, &new_dir, &named, Some(&valid_remap)).unwrap();
+        assert!(migrated.layout_changed);
+        assert_eq!(migrated.migrated_atom_refs, 4);
+        assert_eq!(
+            migrated.sets.get("backbone").unwrap(),
+            &vec![AtomId(2), AtomId(6)]
+        );
+    }
+}
