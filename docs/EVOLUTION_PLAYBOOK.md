@@ -267,3 +267,19 @@
   - All three consolidated headless suites (`verify_p0_core`, `verify_p1_core`, `verify_p2_render`) plus `verify_p1_14`, `verify_p2_02`, and `verify_security` now run serialized across Linux Lavapipe, macOS Metal, and Windows D3D12 WARP.
 - **Next milestone candidate**:
   - Audit `verify_f3_*` / `verify_f4_*` / `verify_f8_*` targets in `crates/molnova-app/Cargo.toml` for remaining pure-headless consolidation candidates, or inspect `docs/VALIDATION.md` CI coverage paragraph to reflect the newly enforced 3-OS test suites.
+## Run 2026-12-31 — Docs & Audit: Sync VALIDATION.md CI Coverage and Audit Remaining verify_f* Targets
+
+- **Base commit**: `af1e30d` (`master`, ahead 14 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `docs/VALIDATION.md:40` still described only `verify_security` on Windows CI rather than the 6 serialized integration/security suites (`verify_p0_core`, `verify_p1_core`, `verify_p1_14`, `verify_p2_02`, `verify_p2_render`, `verify_security`) now enforced on all 3 OS jobs.
+  - Audited remaining `verify_f*` targets in `crates/molnova-app/Cargo.toml` (`25` total targets remaining) for headless consolidation candidates.
+- **Changes**:
+  - `docs/VALIDATION.md`: Updated CI & Platform Coverage bullet to list all 6 cross-platform suites and the `47 -> 25` `[[test]]` target consolidation.
+- **Gate results**:
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+  - Doc-only milestone; no Rust sources modified.
+- **Pattern learned**:
+  - Keeping `docs/VALIDATION.md` synchronized immediately after CI/harness refactors ensures reviewers and contributors see accurate cross-platform verification guarantees.
+- **Next milestone candidate**:
+  - Evaluate consolidating any pure-headless `verify_f*` targets with `ev=False`, or inspect `molnova-core` / `molnova-io` / `molnova-science` for remaining edge-case test coverage gaps.
