@@ -364,3 +364,20 @@
   - Checking `agent_list_tasks` before dispatching avoids wasted retries when a shared local CLI agent (`codex`) is rate-limited; `molnova-core` unit test slices complete full build + clippy in under 9 seconds.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/trajectory.rs` (262 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/cache.rs` (345 lines, 24 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Test Coverage: Unit Tests for FrameOffsetIndex & Topology-Preserving Frame Apply (`molnova-core::trajectory`)
+
+- **Base commit**: `9de6698` (`master`, ahead 3 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed `codex` remained rate-limited (`try again at 11:53 AM`) and `gemini` CLI deprecated (`client is no longer supported`), so this focused `#[cfg(test)]` slice was executed directly.
+- **Diagnosis**:
+  - `crates/molnova-core/src/trajectory.rs` (263 lines, 9 `pub fn`) had zero inline unit tests covering monotonic binary-search vs. non-monotonic fallback in `FrameOffsetIndex::frame_for_time_ps`, atomic `save_to_disk` / `load_from_disk` corruption guards, or atomic topology-preserving error rejection in `apply_frame_positions_preserve_topology`.
+- **Changes**:
+  - `crates/molnova-core/src/trajectory.rs`: Added `#[cfg(test)] mod tests` with 3 unit tests (`frame_offset_index_lookup_monotonic_non_monotonic_and_guards`, `frame_offset_index_disk_roundtrip_and_corruption_rejections`, `apply_frame_positions_preserves_topology_and_rejects_bad_frames_atomically`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`27 passed; 0 failed; 0 ignored`, `8.82s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `4.77s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.15s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - All core non-storage domain modules in `molnova-core` (`frustum`, `lod`, `bond`, `volume`, `trajectory`) now carry fast deterministic inline unit tests.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/cache.rs` (345 lines, 24 `pub fn`, 0 inline tests) covering LRU/budget eviction and hit/miss metrics, or inspect `crates/molnova-core/src/storage/format.rs`.

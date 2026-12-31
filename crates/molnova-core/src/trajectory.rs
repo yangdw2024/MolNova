@@ -260,3 +260,144 @@ pub fn apply_frame_positions_preserve_topology(mol: &mut Molecule, frame: &Frame
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atom::{ElementIndex, PositionAngstrom};
+
+    #[test]
+    fn frame_offset_index_lookup_monotonic_non_monotonic_and_guards() {
+        let mut idx = FrameOffsetIndex::new(42, 4096);
+        assert!(idx.is_empty());
+        assert_eq!(idx.frame_count(), 0);
+        assert_eq!(idx.time_ps_for_frame(0), None);
+        assert_eq!(idx.frame_for_time_ps(0.0), None);
+
+        idx.push(0, 100, 10.0);
+        idx.push(100, 100, 20.0);
+        idx.push(200, 100, 30.0);
+        assert!(!idx.is_empty());
+        assert_eq!(idx.frame_count(), 3);
+        assert_eq!(idx.time_ps_for_frame(1), Some(20.0));
+        assert_eq!(idx.time_ps_for_frame(3), None);
+
+        assert_eq!(idx.frame_for_time_ps(f64::NAN), None);
+        assert_eq!(idx.frame_for_time_ps(f64::INFINITY), None);
+        assert_eq!(idx.frame_for_time_ps(-5.0), Some(0));
+        assert_eq!(idx.frame_for_time_ps(15.0), Some(0)); // exact tie prefers pos - 1
+        assert_eq!(idx.frame_for_time_ps(15.1), Some(1));
+        assert_eq!(idx.frame_for_time_ps(29.0), Some(2));
+        assert_eq!(idx.frame_for_time_ps(100.0), Some(2));
+
+        // Non-monotonic fallback scan
+        let mut non_mono = FrameOffsetIndex::new(4, 512);
+        non_mono.push(0, 64, 50.0);
+        non_mono.push(64, 64, 10.0);
+        non_mono.push(128, 64, 30.0);
+        assert_eq!(non_mono.frame_for_time_ps(12.0), Some(1));
+        assert_eq!(non_mono.frame_for_time_ps(48.0), Some(0));
+    }
+
+    #[test]
+    fn frame_offset_index_disk_roundtrip_and_corruption_rejections() {
+        let dir = std::env::temp_dir().join(format!("molnova_traj_idx_test_{}", std::process::id()));
+        let nested = dir.join("nested");
+        let path = nested.join("traj.tidx");
+
+        let mut idx = FrameOffsetIndex::new(12, 8192);
+        idx.push(0, 256, 0.0);
+        idx.push(256, 512, 2.5);
+        idx.save_to_disk(&path).expect("save index atomically");
+        assert!(!path.with_extension("tidx.tmp").exists());
+
+        let loaded = FrameOffsetIndex::load_from_disk(&path).expect("load index");
+        assert_eq!(loaded, idx);
+
+        let missing = FrameOffsetIndex::load_from_disk(&dir.join("missing.tidx"));
+        assert!(missing.is_err());
+
+        let short_path = dir.join("short.tidx");
+        std::fs::write(&short_path, b"MNOV").unwrap();
+        assert!(FrameOffsetIndex::load_from_disk(&short_path).is_err());
+
+        let bad_magic = dir.join("bad_magic.tidx");
+        let mut bad = vec![0u8; 32];
+        bad[0..8].copy_from_slice(b"BADMAGIC");
+        std::fs::write(&bad_magic, bad).unwrap();
+        assert!(FrameOffsetIndex::load_from_disk(&bad_magic).is_err());
+
+        let trunc_entries = dir.join("trunc_entries.tidx");
+        let mut hdr = Vec::with_capacity(32);
+        hdr.extend_from_slice(&TRAJ_INDEX_MAGIC);
+        hdr.extend_from_slice(&12u64.to_le_bytes());
+        hdr.extend_from_slice(&100u64.to_le_bytes());
+        hdr.extend_from_slice(&2u64.to_le_bytes());
+        std::fs::write(&trunc_entries, hdr).unwrap();
+        assert!(FrameOffsetIndex::load_from_disk(&trunc_entries).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_frame_positions_preserves_topology_and_rejects_bad_frames_atomically() {
+        let mut mol = Molecule::new();
+        mol.atoms
+            .push(PositionAngstrom([1.0, 2.0, 3.0]), ElementIndex(6), 0, 1, 0)
+            .unwrap();
+        mol.atoms
+            .push(PositionAngstrom([4.0, 5.0, 6.0]), ElementIndex(8), 1, 2, 1)
+            .unwrap();
+        let initial_cell = UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0).unwrap();
+        mol.cell = Some(initial_cell);
+
+        // Atom count mismatch leaves coordinates untouched
+        let mismatch = Frame {
+            index: 1,
+            step: 10,
+            time: 1.0,
+            positions: vec![[9.0, 9.0, 9.0]],
+            cell: None,
+        };
+        assert!(apply_frame_positions_preserve_topology(&mut mol, &mismatch).is_err());
+        assert_eq!(mol.atoms.positions, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+
+        // Non-finite coordinate leaves coordinates untouched
+        let non_finite = Frame {
+            index: 2,
+            step: 20,
+            time: 2.0,
+            positions: vec![[9.0, 9.0, 9.0], [f32::NAN, 0.0, 0.0]],
+            cell: None,
+        };
+        assert!(apply_frame_positions_preserve_topology(&mut mol, &non_finite).is_err());
+        assert_eq!(mol.atoms.positions, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+
+        // Valid frame with cell = None preserves existing cell & topology
+        let valid = Frame {
+            index: 3,
+            step: 30,
+            time: 3.0,
+            positions: vec![[10.0, 11.0, 12.0], [13.0, 14.0, 15.0]],
+            cell: None,
+        };
+        apply_frame_positions_preserve_topology(&mut mol, &valid).expect("valid frame");
+        assert_eq!(mol.atoms.positions, vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
+        assert_eq!(mol.atoms.elements, vec![ElementIndex(6), ElementIndex(8)]);
+        assert_eq!(mol.atoms.residue_indices, vec![1, 2]);
+        assert_eq!(mol.atoms.chain_indices, vec![0, 1]);
+        assert_eq!(mol.cell, Some(initial_cell));
+
+        // Frame with Some(cell) updates cell
+        let new_cell = UnitCell::from_pdb_cryst1(12.0, 12.0, 12.0, 90.0, 90.0, 90.0).unwrap();
+        let with_cell = Frame {
+            index: 4,
+            step: 40,
+            time: 4.0,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            cell: Some(new_cell),
+        };
+        apply_frame_positions_preserve_topology(&mut mol, &with_cell).expect("valid frame with cell");
+        assert_eq!(mol.cell, Some(new_cell));
+    }
+}
