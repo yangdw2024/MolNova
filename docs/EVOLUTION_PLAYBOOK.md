@@ -283,3 +283,18 @@
   - Keeping `docs/VALIDATION.md` synchronized immediately after CI/harness refactors ensures reviewers and contributors see accurate cross-platform verification guarantees.
 - **Next milestone candidate**:
   - Evaluate consolidating any pure-headless `verify_f*` targets with `ev=False`, or inspect `molnova-core` / `molnova-io` / `molnova-science` for remaining edge-case test coverage gaps.
+## Run 2026-12-31 — Core Test Coverage: Unit Tests for WebGPU Frustum Culling (`molnova-core::spatial::frustum`)
+
+- **Base commit**: `77ca73c` (`master`, ahead 15 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - Crate-wide scan identified `crates/molnova-core/src/spatial/frustum.rs` (186 lines, 9 `pub fn`) as a core culling primitive with zero inline unit tests covering WebGPU `[0, 1]` near/far clipping, zero-extent point boxes, non-finite/inverted AABBs, or degenerate zero-matrix fallback.
+- **Changes**:
+  - `crates/molnova-core/src/spatial/frustum.rs`: Added `tests::webgpu_ndc_frustum_classifies_inside_outside_and_intersecting` and `tests::degenerate_boxes_spheres_and_zero_matrix_behave_conservatively` (zero production logic changes).
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`16 passed; 0 failed; 0 ignored`, `7.47s` build + `0.00s` exec)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - `molnova-core` compiles and runs its full library test suite in ~7 seconds, making targeted core invariant test additions high-ROI and low-contention.
+- **Next milestone candidate**:
+  - Add equivalent edge-case unit tests to `crates/molnova-core/src/spatial/lod.rs` (224 lines, 7 `pub fn`, 0 inline tests) or `crates/molnova-science/src/xvg.rs` (427 lines, 8 `pub fn`, 0 inline tests).

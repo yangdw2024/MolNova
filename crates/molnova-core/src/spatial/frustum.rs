@@ -183,3 +183,103 @@ impl Frustum {
         ) != FrustumContainment::Outside
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity_col_major() -> [f32; 16] {
+        [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+
+    #[test]
+    fn webgpu_ndc_frustum_classifies_inside_outside_and_intersecting() {
+        let frustum = Frustum::from_view_proj(&identity_col_major());
+        assert!(frustum.is_valid());
+        for plane in &frustum.planes {
+            let nlen = (plane.normal[0].powi(2)
+                + plane.normal[1].powi(2)
+                + plane.normal[2].powi(2))
+            .sqrt();
+            assert!((nlen - 1.0).abs() < 1e-5);
+        }
+
+        // Strictly inside WebGPU [x,y in -1..1, z in 0..1]
+        assert_eq!(
+            frustum.classify_aabb_f64([-0.5, -0.5, 0.2], [0.5, 0.5, 0.8]),
+            FrustumContainment::Inside
+        );
+        assert!(frustum.intersects_aabb([-0.5, -0.5, 0.2], [0.5, 0.5, 0.8]));
+
+        // Outside each of the 6 clip planes (including WebGPU near z < 0)
+        for (mn, mx) in [
+            ([-2.0, -0.5, 0.2], [-1.1, 0.5, 0.8]), // left
+            ([1.1, -0.5, 0.2], [2.0, 0.5, 0.8]),   // right
+            ([-0.5, -2.0, 0.2], [0.5, -1.1, 0.8]), // bottom
+            ([-0.5, 1.1, 0.2], [0.5, 2.0, 0.8]),   // top
+            ([-0.5, -0.5, -1.0], [0.5, 0.5, -0.1]), // near (z < 0)
+            ([-0.5, -0.5, 1.1], [0.5, 0.5, 2.0]),  // far (z > 1)
+        ] {
+            assert_eq!(frustum.classify_aabb_f64(mn, mx), FrustumContainment::Outside);
+            assert!(!frustum.intersects_aabb(
+                [mn[0] as f32, mn[1] as f32, mn[2] as f32],
+                [mx[0] as f32, mx[1] as f32, mx[2] as f32],
+            ));
+        }
+
+        // Straddling the near plane and encompassing the entire frustum
+        assert_eq!(
+            frustum.classify_aabb_f64([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]),
+            FrustumContainment::Intersecting
+        );
+        assert_eq!(
+            frustum.classify_aabb_f64([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+            FrustumContainment::Intersecting
+        );
+    }
+
+    #[test]
+    fn degenerate_boxes_spheres_and_zero_matrix_behave_conservatively() {
+        let frustum = Frustum::from_view_proj(&identity_col_major());
+
+        // Zero-extent point AABBs
+        assert_eq!(
+            frustum.classify_aabb_f64([0.0, 0.0, 0.5], [0.0, 0.0, 0.5]),
+            FrustumContainment::Inside
+        );
+        assert_eq!(
+            frustum.classify_aabb_f64([2.0, 0.0, 0.5], [2.0, 0.0, 0.5]),
+            FrustumContainment::Outside
+        );
+
+        // Inverted and non-finite AABBs rejected as Outside
+        assert_eq!(
+            frustum.classify_aabb_f64([0.5, 0.0, 0.2], [-0.5, 0.0, 0.8]),
+            FrustumContainment::Outside
+        );
+        assert_eq!(
+            frustum.classify_aabb_f64([f64::NAN, 0.0, 0.2], [0.5, 0.5, 0.8]),
+            FrustumContainment::Outside
+        );
+
+        // Sphere tests including non-finite and negative-radius clamp
+        assert!(frustum.contains_sphere_f64([0.0, 0.0, 0.5], -1.0));
+        assert!(frustum.contains_sphere_f64([1.2, 0.0, 0.5], 0.25));
+        assert!(!frustum.contains_sphere_f64([1.5, 0.0, 0.5], 0.25));
+        assert!(!frustum.contains_sphere_f64([f64::INFINITY, 0.0, 0.5], 0.1));
+        assert!(!frustum.contains_sphere_f64([0.0, 0.0, 0.5], f64::NAN));
+
+        // Zero/degenerate matrix never falsely culls finite boxes
+        let invalid = Frustum::from_view_proj(&[0.0; 16]);
+        assert!(!invalid.is_valid());
+        assert_eq!(
+            invalid.classify_aabb_f64([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]),
+            FrustumContainment::Intersecting
+        );
+        assert!(invalid.contains_sphere_f64([100.0, 0.0, 0.0], 0.0));
+    }
+}
