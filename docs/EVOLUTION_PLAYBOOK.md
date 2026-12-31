@@ -298,3 +298,18 @@
   - `molnova-core` compiles and runs its full library test suite in ~7 seconds, making targeted core invariant test additions high-ROI and low-contention.
 - **Next milestone candidate**:
   - Add equivalent edge-case unit tests to `crates/molnova-core/src/spatial/lod.rs` (224 lines, 7 `pub fn`, 0 inline tests) or `crates/molnova-science/src/xvg.rs` (427 lines, 8 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Test Coverage: Unit Tests for Adaptive LOD, Hysteresis & Proxy Sampling (`molnova-core::spatial::lod`)
+
+- **Base commit**: `52043f6` (`master`, ahead 16 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - `crates/molnova-core/src/spatial/lod.rs` (225 lines, 7 `pub fn`) had zero inline unit tests covering `stable_atom_hash` / `stable_hash_should_keep`, `plan_proxy_sampling` budget & anchor reservation, analytical `project_radius_px`, or the 15% relative hysteresis transition bands.
+- **Changes**:
+  - `crates/molnova-core/src/spatial/lod.rs`: Added `tests::stable_hash_sampling_and_proxy_budget_contracts` and `tests::project_radius_px_and_hysteresis_bands` (zero production logic changes).
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`18 passed; 0 failed; 0 ignored`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Both core spatial culling primitives (`frustum.rs` and `lod.rs`) now have fast, deterministic inline unit tests verifying zero-`NaN` guards and conservative retention guarantees.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-science/src/xvg.rs` (427 lines, 8 `pub fn`, 0 inline tests) or `crates/molnova-core/src/bond.rs` (231 lines, 6 `pub fn`, 0 inline tests).

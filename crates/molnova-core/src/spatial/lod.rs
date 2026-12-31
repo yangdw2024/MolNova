@@ -222,3 +222,124 @@ impl LodPolicy {
         self.classify_with_relative_hysteresis(prev, r_px, force_fine, self.hysteresis_px)
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_hash_sampling_and_proxy_budget_contracts() {
+        assert_eq!(stable_atom_hash(42), stable_atom_hash(42));
+        assert_ne!(stable_atom_hash(42), stable_atom_hash(43));
+
+        assert!(!stable_hash_should_keep(1, 0.0));
+        assert!(!stable_hash_should_keep(1, -0.5));
+        assert!(!stable_hash_should_keep(1, f64::NAN));
+        assert!(stable_hash_should_keep(1, 1.0));
+        assert!(stable_hash_should_keep(1, 1.5));
+
+        let kept = (0..1000u64)
+            .filter(|&id| stable_hash_should_keep(id, 0.5))
+            .count();
+        assert!((420..=580).contains(&kept), "expected ~500 kept, got {kept}");
+
+        // Under budget keeps everything
+        let small = plan_proxy_sampling(100, 10, ProxyDrawBudget {
+            max_drawn_instances: 500,
+            viewport_pixels: 1920 * 1080,
+        });
+        assert_eq!(small.proxy_keep_rate, 1.0);
+        assert_eq!(small.estimated_drawn_instances, 100);
+
+        // Over budget caps total drawn instances while reserving forced anchors
+        let big = plan_proxy_sampling(1_000_000, 1_000, ProxyDrawBudget {
+            max_drawn_instances: 50_000,
+            viewport_pixels: 1920 * 1080,
+        });
+        assert_eq!(big.total_core_atoms, 1_000_000);
+        assert_eq!(big.estimated_drawn_instances, 50_000);
+        assert!(big.proxy_keep_rate > 0.0 && big.proxy_keep_rate < 0.1);
+
+        // When forced anchors exceed max_drawn_instances, cap expands so none are dropped
+        let forced = plan_proxy_sampling(10_000, 600, ProxyDrawBudget {
+            max_drawn_instances: 500,
+            viewport_pixels: 1920 * 1080,
+        });
+        assert_eq!(forced.max_drawn_instances, 600);
+        assert_eq!(forced.proxy_keep_rate, 0.0);
+        assert_eq!(forced.estimated_drawn_instances, 600);
+    }
+
+    #[test]
+    fn project_radius_px_and_hysteresis_bands() {
+        // fov = 90 deg => tan(fov/2) = 1.0 => half_h = z = 10.0 => (1 / 10) * 500 = 50 px
+        let r = LodPolicy::project_radius_px(1.0, 10.0, std::f32::consts::FRAC_PI_2, 1000.0);
+        assert!((r - 50.0).abs() < 1e-4);
+
+        // Invalid / non-positive inputs safely return 0.0
+        assert_eq!(LodPolicy::project_radius_px(0.0, 10.0, 1.0, 1000.0), 0.0);
+        assert_eq!(LodPolicy::project_radius_px(1.0, f32::NAN, 1.0, 1000.0), 0.0);
+        assert_eq!(LodPolicy::project_radius_px(1.0, 10.0, -0.5, 1000.0), 0.0);
+        assert_eq!(LodPolicy::project_radius_px(1.0, 10.0, 1.0, 0.0), 0.0);
+
+        let policy = LodPolicy::default();
+        assert_eq!(policy.classify(0.5, false), LodLevel::Points);
+        assert_eq!(policy.classify(1.0, false), LodLevel::SimplifiedSphere);
+        assert_eq!(policy.classify(2.5, false), LodLevel::FullSphere);
+        assert_eq!(policy.classify(f32::NAN, false), LodLevel::Points);
+        assert_eq!(policy.classify(0.1, true), LodLevel::FullSphere);
+
+        // 15% hysteresis around 0.75px => [0.6375, 0.8625]
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::Points, 0.80, false),
+            LodLevel::Points
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::Points, 0.87, false),
+            LodLevel::SimplifiedSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::SimplifiedSphere, 0.70, false),
+            LodLevel::SimplifiedSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::SimplifiedSphere, 0.63, false),
+            LodLevel::Points
+        );
+
+        // 15% hysteresis around 2.50px => [2.125, 2.875]
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::SimplifiedSphere, 2.80, false),
+            LodLevel::SimplifiedSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::SimplifiedSphere, 2.90, false),
+            LodLevel::FullSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::FullSphere, 2.20, false),
+            LodLevel::FullSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::FullSphere, 2.10, false),
+            LodLevel::SimplifiedSphere
+        );
+
+        // Direct jumps, NaN preserves prev, and force_fine override
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::Points, 3.0, false),
+            LodLevel::FullSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::FullSphere, 0.5, false),
+            LodLevel::Points
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::SimplifiedSphere, f32::NAN, false),
+            LodLevel::SimplifiedSphere
+        );
+        assert_eq!(
+            policy.classify_with_hysteresis(LodLevel::Points, 0.1, true),
+            LodLevel::FullSphere
+        );
+    }
+}
