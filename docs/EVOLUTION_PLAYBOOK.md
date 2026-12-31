@@ -203,3 +203,19 @@
   - Never compute `pass.draw` ranges from aggregate logical counts (`bond_count`) when parallel GPU buffers (`line_buffer` vs `cylinder_buffer`) have different expansion ratios for double/triple bonds; always derive draw counts from the bound buffer byte size.
 - **Next milestone candidate**:
   - Consolidate `verify_p2_01/03..10` into `verify_p2_render` (now unblocked with `verify_p2_10` green!) to drop 8 more standalone MSVC test links, and address `cargo fmt --check` drift blocking `verify_p0_01` / `verify_p0_03`.
+## Run 2026-12-30 — Post-Phase 2 (T8 Follow-Up): Consolidate verify_p2_01/03..10 into verify_p2_render
+
+- **Base commit**: `fc8c37e` (`master`, ahead 10 of `v4.3.6` / `22cab97`)
+- **Diagnosis**:
+  - Following the `fc8c37e` fix to `SceneRenderer::draw_bonds`, `verify_p2_10` passed and all 9 headless GPU rendering test files (`verify_p2_01`, `verify_p2_03`..`verify_p2_10`) became eligible for zero-deletion `#[path]` consolidation (`verify_p2_02` remains standalone because CI invokes it directly).
+- **Changes**:
+  - `tests/workspace/verify_p2_render.rs`: Added consolidated harness mounting `verify_p2_01.rs` and `verify_p2_03.rs`..`verify_p2_10.rs` via `#[path = "..."] mod p2_XX;` (all original test files and assertions untouched).
+  - `crates/molnova-app/Cargo.toml`: Replaced 9 `[[test]]` entries with 1 `[[test]] name = "verify_p2_render"` (total `[[test]]` targets reduced `35 -> 27`, cumulative `47 -> 27` across T8 follow-ups).
+- **Gate results**:
+  - `cargo test -p molnova-app --test verify_p2_render --jobs 2 -- --test-threads=1` -> **PASS** (`20 passed; 0 failed; 0 ignored`, `8.32s`)
+  - `cargo clippy -p molnova-app --test verify_p2_render --jobs 2 -- -D warnings` -> **PASS** (0 warnings)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`)
+- **Pattern learned**:
+  - Fixing real underlying regressions before consolidating test harnesses keeps every merged target 100% green on day one.
+- **Next milestone candidate**:
+  - Format the `cargo fmt --check` drift blocking `verify_p0_01` / `verify_p0_03` in a dedicated formatting-only commit, then consolidate `verify_p0_01/02/03/06` -> `verify_p0_workspace` (`27 -> 24` test targets).

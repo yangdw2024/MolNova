@@ -143,44 +143,12 @@ name = "verify_p1_14"
 path = "../../tests/integration/parser_roundtrip.rs"
 
 [[test]]
-name = "verify_p2_01"
-path = "../../tests/workspace/verify_p2_01.rs"
-
-[[test]]
 name = "verify_p2_02"
 path = "../../tests/integration/camera.rs"
 
 [[test]]
-name = "verify_p2_03"
-path = "../../tests/workspace/verify_p2_03.rs"
-
-[[test]]
-name = "verify_p2_04"
-path = "../../tests/workspace/verify_p2_04.rs"
-
-[[test]]
-name = "verify_p2_05"
-path = "../../tests/workspace/verify_p2_05.rs"
-
-[[test]]
-name = "verify_p2_06"
-path = "../../tests/workspace/verify_p2_06.rs"
-
-[[test]]
-name = "verify_p2_07"
-path = "../../tests/workspace/verify_p2_07.rs"
-
-[[test]]
-name = "verify_p2_08"
-path = "../../tests/workspace/verify_p2_08.rs"
-
-[[test]]
-name = "verify_p2_09"
-path = "../../tests/workspace/verify_p2_09.rs"
-
-[[test]]
-name = "verify_p2_10"
-path = "../../tests/workspace/verify_p2_10.rs"
+name = "verify_p2_render"
+path = "../../tests/workspace/verify_p2_render.rs"
 
 [[test]]
 name = "verify_p3"
