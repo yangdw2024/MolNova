@@ -313,3 +313,20 @@
   - Both core spatial culling primitives (`frustum.rs` and `lod.rs`) now have fast, deterministic inline unit tests verifying zero-`NaN` guards and conservative retention guarantees.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-science/src/xvg.rs` (427 lines, 8 `pub fn`, 0 inline tests) or `crates/molnova-core/src/bond.rs` (231 lines, 6 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Test Coverage: Unit Tests for BondBuffer & CONECT Disambiguation (`molnova-core::bond`)
+
+- **Base commit**: `a8aada2` (`master`, synced with `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed `2` active heavy `codex` jobs on unrelated repos (`molforge`, `local-browser`), saturating `maxConcurrentHeavy: 2`; executed this small focused `#[cfg(test)]` slice directly to avoid queue contention.
+- **Diagnosis**:
+  - `crates/molnova-core/src/bond.rs` (232 lines, 6 `pub fn`) had zero inline unit tests covering `BondBuffer::push` endpoint canonicalization and self-loop rejection, `BondBuffer::validate` consistency/bounds/self-loop checks, or `resolve_connections` deduplication, ambiguity isolation (`AmbiguousBondRecord` with 5-byte padded labels), unresolved tracking, and order-independent SHA-256 hashing.
+- **Changes**:
+  - `crates/molnova-core/src/bond.rs`: Added `#[cfg(test)] mod tests` with 3 unit tests (`bond_buffer_push_canonicalizes_endpoints_and_rejects_self_loops`, `bond_buffer_validate_checks_lengths_bounds_and_self_loops`, `resolve_connections_dedups_disambiguates_and_hashes_deterministically`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`21 passed; 0 failed; 0 ignored`, `7.72s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.05s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.28s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe` executed directly after `cargo test -p molnova-app --test verify_security` rebuild hit MCP gateway timeout under concurrent `codex` load; zero production code changed).
+- **Pattern learned**:
+  - When `maxConcurrentHeavy: 2` is saturated by unrelated repos, execute fast `#[cfg(test)]` core slices directly and avoid queueing competing heavy jobs; preserve CRLF endings via a short UTF-8 Python script rather than multiline `cmd.exe -c`.
+- **Next milestone candidate**:
+  - Add targeted edge-case unit tests to `crates/molnova-science/src/xvg.rs` (428 lines, 8 `pub fn`, 0 inline tests) covering Grace metadata parsing, scientific notation, NaN/Inf and column-mismatch rejections, Welford `ddof=1` stats, and SHA-256 `source_hash` / CSV export.

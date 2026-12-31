@@ -229,3 +229,113 @@ pub fn resolve_connections(
     bonds.conect_stats = stats.clone();
     stats
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bond_buffer_push_canonicalizes_endpoints_and_rejects_self_loops() {
+        let mut buf = BondBuffer::new(4);
+        assert!(buf.is_empty());
+        assert_eq!(buf.len(), 0);
+
+        buf.push(
+            AtomId(5),
+            AtomId(2),
+            BondOrder::Double,
+            BondOrigin::Inferred { method_id: 7 },
+        )
+        .expect("distinct endpoints must succeed");
+
+        assert_eq!(buf.len(), 1);
+        assert!(!buf.is_empty());
+        assert_eq!(buf.atom_a[0], AtomId(2));
+        assert_eq!(buf.atom_b[0], AtomId(5));
+        assert_eq!(buf.order[0], BondOrder::Double);
+        assert_eq!(buf.origin[0], BondOrigin::Inferred { method_id: 7 });
+
+        let err = buf
+            .push(AtomId(3), AtomId(3), BondOrder::Single, BondOrigin::SourceUnambiguous)
+            .expect_err("self-loop must be rejected");
+        assert!(matches!(err, CoreError::Validation(_)));
+        assert_eq!(buf.len(), 1);
+    }
+
+    #[test]
+    fn bond_buffer_validate_checks_lengths_bounds_and_self_loops() {
+        let mut buf = BondBuffer::new(2);
+        buf.push(AtomId(0), AtomId(2), BondOrder::Single, BondOrigin::SourceUnambiguous)
+            .unwrap();
+        assert!(buf.validate(3).is_ok());
+        assert!(matches!(buf.validate(2), Err(CoreError::InvalidAtomId(2))));
+
+        buf.order.pop();
+        assert!(matches!(buf.validate(3), Err(CoreError::Validation(_))));
+        buf.order.push(BondOrder::Single);
+
+        buf.atom_a.push(AtomId(1));
+        buf.atom_b.push(AtomId(1));
+        buf.order.push(BondOrder::Aromatic);
+        buf.origin.push(BondOrigin::SourceAmbiguous);
+        assert!(matches!(buf.validate(3), Err(CoreError::Validation(_))));
+    }
+
+    #[test]
+    fn resolve_connections_dedups_disambiguates_and_hashes_deterministically() {
+        let mut multimap = HashMap::new();
+        multimap.insert("1".to_string(), vec![AtomId(0)]);
+        multimap.insert("2".to_string(), vec![AtomId(1)]);
+        multimap.insert("10".to_string(), vec![AtomId(2), AtomId(3)]);
+        multimap.insert("20".to_string(), vec![]);
+
+        let raw_a = vec![
+            ("2".to_string(), "1".to_string()),
+            ("1".to_string(), "2".to_string()),
+            ("1".to_string(), "1".to_string()),
+            ("".to_string(), "2".to_string()),
+            ("10".to_string(), "1".to_string()),
+            ("20".to_string(), "1".to_string()),
+            ("99".to_string(), "1".to_string()),
+        ];
+        let raw_b = vec![
+            ("99".to_string(), "1".to_string()),
+            ("1".to_string(), "20".to_string()),
+            ("1".to_string(), "10".to_string()),
+            ("1".to_string(), "2".to_string()),
+        ];
+
+        let mut buf_a = BondBuffer::default();
+        let stats_a = resolve_connections(4, &raw_a, &multimap, &mut buf_a);
+
+        let mut buf_b = BondBuffer::default();
+        let stats_b = resolve_connections(4, &raw_b, &multimap, &mut buf_b);
+
+        assert_eq!(stats_a.conect_records, 4);
+        assert_eq!(stats_a.directed_raw_pairs, 7);
+        assert_eq!(stats_a.unique_raw_pairs, 4);
+        assert_eq!(stats_a.duplicate_source_labels, 1);
+        assert_eq!(stats_a.unique_raw_pairs_with_ambiguous_labels, 1);
+        assert_eq!(stats_a.resolved_bonds, 1);
+        assert_eq!(stats_a.ambiguous_bonds, 1);
+        assert_eq!(stats_a.unresolved_bonds, 2);
+        assert_eq!(buf_a.unresolved_count, 2);
+
+        assert_eq!(buf_a.len(), 1);
+        assert_eq!(buf_a.atom_a[0], AtomId(0));
+        assert_eq!(buf_a.atom_b[0], AtomId(1));
+        assert_eq!(buf_a.origin[0], BondOrigin::SourceUnambiguous);
+
+        assert_eq!(buf_a.ambiguous.len(), 1);
+        assert_eq!(buf_a.ambiguous[0].raw_a, *b"1    ");
+        assert_eq!(buf_a.ambiguous[0].raw_b, *b"10   ");
+        assert_eq!(buf_a.ambiguous[0].candidates_a, vec![AtomId(0)]);
+        assert_eq!(buf_a.ambiguous[0].candidates_b, vec![AtomId(2), AtomId(3)]);
+
+        assert_eq!(
+            stats_a.bond_raw_labels_ascii_padded_sha256,
+            stats_b.bond_raw_labels_ascii_padded_sha256
+        );
+        assert_eq!(stats_a.bond_raw_labels_ascii_padded_sha256.len(), 64);
+    }
+}
