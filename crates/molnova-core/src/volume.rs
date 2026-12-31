@@ -396,3 +396,127 @@ impl VolumeGrid {
         c0 * (1.0 - tz) + c1 * tz
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_grid_validation_and_non_finite_stats_guards() {
+        let id_basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(VolumeGrid::new([0, 2, 2], [0.0; 3], id_basis, vec![], "z").is_err());
+        assert!(VolumeGrid::new([usize::MAX, 2, 2], [0.0; 3], id_basis, vec![], "ovf").is_err());
+        assert!(VolumeGrid::new([500, 500, 500], [0.0; 3], id_basis, vec![], "huge").is_err());
+        assert!(VolumeGrid::new([2, 2, 2], [0.0; 3], id_basis, vec![1.0; 7], "len").is_err());
+
+        let g = VolumeGrid::new_with_unit(
+            [2, 2, 1],
+            [0.0; 3],
+            id_basis,
+            vec![1.0, f32::NAN, 3.0, f32::INFINITY],
+            VolumeLengthUnit::Bohr,
+            "mixed",
+        )
+        .expect("mixed finite/non-finite grid must succeed");
+        assert_eq!(g.source_unit, VolumeLengthUnit::Bohr);
+        assert_eq!(g.total_voxels(), 4);
+        assert_eq!(g.min_value, 1.0);
+        assert_eq!(g.max_value, 3.0);
+        assert!((g.mean_value - 2.0).abs() < 1e-6);
+        assert!((g.std_dev - 1.0).abs() < 1e-6);
+
+        let all_nan = VolumeGrid::new([1, 1, 2], [0.0; 3], id_basis, vec![f32::NAN, f32::NEG_INFINITY], "nan")
+            .expect("all non-finite grid must fallback to 0 stats");
+        assert_eq!(all_nan.min_value, 0.0);
+        assert_eq!(all_nan.max_value, 0.0);
+        assert_eq!(all_nan.mean_value, 0.0);
+        assert_eq!(all_nan.std_dev, 0.0);
+    }
+
+    #[test]
+    fn volume_grid_coords_skewed_bounds_slabs_and_trilinear_interpolation() {
+        let basis = [[1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 2.0]];
+        let mut data = Vec::with_capacity(8);
+        for ix in 0..2 {
+            for iy in 0..2 {
+                for iz in 0..2 {
+                    data.push((ix as f32) + 2.0 * (iy as f32) + 4.0 * (iz as f32));
+                }
+            }
+        }
+        let g = VolumeGrid::new([2, 2, 2], [1.0, 2.0, 3.0], basis, data, "ramp").unwrap();
+        assert_eq!(g.index_of(1, 0, 1), Some(5));
+        assert_eq!(g.index_of(2, 0, 0), None);
+        assert_eq!(g.get(1, 1, 0), Some(3.0));
+        assert_eq!(g.get(0, 2, 0), None);
+        assert_eq!(g.get_unchecked(1, 1, 1), 7.0);
+        assert_eq!(g.read_slab_x(1).unwrap(), vec![1.0, 5.0, 3.0, 7.0]);
+        assert!(g.read_slab_x(2).is_err());
+
+        let (min_b, max_b) = g.bounds();
+        assert!((min_b[0] - 1.0).abs() < 1e-12 && (max_b[0] - 2.5).abs() < 1e-12);
+        assert!((min_b[1] - 2.0).abs() < 1e-12 && (max_b[1] - 3.0).abs() < 1e-12);
+        assert!((min_b[2] - 3.0).abs() < 1e-12 && (max_b[2] - 5.0).abs() < 1e-12);
+
+        assert!((g.sample_fractional(0.5, 0.5, 0.5) - 3.5).abs() < 1e-6);
+        assert!((g.sample_fractional(1.0, 1.0, 1.0) - 7.0).abs() < 1e-6);
+        assert_eq!(g.sample_fractional(-0.01, 0.5, 0.5), 0.0);
+        assert_eq!(g.sample_fractional(0.5, 1.01, 0.5), 0.0);
+    }
+
+    #[test]
+    fn volume_grid_disk_backed_roundtrip_and_missing_file_errors() {
+        let dir = std::env::temp_dir().join(format!("molnova_vol_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("grid.bin");
+
+        let offset = 12u64;
+        let vals: Vec<f32> = (0..8).map(|i| i as f32 * 1.5).collect();
+        let mut bytes = vec![0xAAu8; offset as usize];
+        for &v in &vals {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).expect("write disk volume");
+
+        let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let g = VolumeGrid::from_disk_f32_le(
+            [2, 2, 2],
+            [0.0; 3],
+            basis,
+            path.clone(),
+            offset,
+            0.0,
+            10.5,
+            5.25,
+            3.0,
+            VolumeLengthUnit::Angstrom,
+            "disk",
+        )
+        .expect("disk volume must construct");
+
+        assert!(g.data.is_empty());
+        assert_eq!(g.get(1, 0, 1), Some(7.5));
+        assert_eq!(g.get_unchecked(0, 1, 1), 4.5);
+        assert_eq!(g.read_slab_x(0).unwrap(), vec![0.0, 1.5, 3.0, 4.5]);
+        assert!((g.sample_fractional(0.5, 0.5, 0.5) - 5.25).abs() < 1e-5);
+
+        let missing = VolumeGrid::from_disk_f32_le(
+            [2, 2, 2],
+            [0.0; 3],
+            basis,
+            dir.join("missing.bin"),
+            0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            VolumeLengthUnit::Angstrom,
+            "missing",
+        )
+        .unwrap();
+        assert_eq!(missing.get(0, 0, 0), None);
+        assert!(missing.read_slab_x(0).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

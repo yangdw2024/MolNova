@@ -347,3 +347,20 @@
   - Dispatching slower `cargo test` commands via `agent_dispatch_task(agent="shell")` eliminates MCP gateway timeout disconnects and avoids orphaned `target/` lock waiters.
 - **Next milestone candidate**:
   - Audit `crates/molnova-io/src/` and `crates/molnova-render/src/` for remaining high-LOC modules with zero inline unit tests (or run `codex review` / `opencode-cli` triage when convenient), and keep consolidating pure-headless `verify_f*` targets if any qualify.
+## Run 2026-12-31 — Core Test Coverage: Unit Tests for VolumeGrid & Disk-Backed Slab I/O (`molnova-core::volume`)
+
+- **Base commit**: `9ef971e` (`master`, ahead 2 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed `codex` hit its usage limit (`try again at 11:53 AM`) on an unrelated repo (`gromacs-studio`), so this focused `#[cfg(test)]` slice was executed directly without dispatching `codex`.
+- **Diagnosis**:
+  - Crate-wide scan of `molnova-core/src`, `molnova-io/src`, and `molnova-render/src` flagged `crates/molnova-core/src/volume.rs` (399 lines, 11 `pub fn`) as having zero inline unit tests covering dimension/overflow/size/length validation, non-finite stats guards, skewed-basis `bounds()`, `read_slab_x`, trilinear `sample_fractional`, or `DiskBacked` file roundtrips.
+- **Changes**:
+  - `crates/molnova-core/src/volume.rs`: Added `#[cfg(test)] mod tests` with 3 unit tests (`volume_grid_validation_and_non_finite_stats_guards`, `volume_grid_coords_skewed_bounds_slabs_and_trilinear_interpolation`, `volume_grid_disk_backed_roundtrip_and_missing_file_errors`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`24 passed; 0 failed; 0 ignored`, `5.50s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.16s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.25s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Checking `agent_list_tasks` before dispatching avoids wasted retries when a shared local CLI agent (`codex`) is rate-limited; `molnova-core` unit test slices complete full build + clippy in under 9 seconds.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/trajectory.rs` (262 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/cache.rs` (345 lines, 24 `pub fn`, 0 inline tests).
