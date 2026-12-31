@@ -349,3 +349,191 @@ pub fn validate_directory_layout(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_matches_ieee_802_3_vector_and_detects_mismatch() {
+        assert_eq!(compute_crc32(b""), 0x0000_0000);
+        assert_eq!(compute_crc32(b"123456789"), 0xCBF4_3926);
+        assert!(validate_crc(b"123456789", 0xCBF4_3926).is_ok());
+        assert!(matches!(
+            validate_crc(b"123456789", 0xDEAD_BEEF),
+            Err(MnovError::CrcMismatch {
+                expected: 0xDEAD_BEEF,
+                actual: 0xCBF4_3926
+            })
+        ));
+    }
+
+    #[test]
+    fn mnov_header_roundtrip_legacy_endian_and_rejections() {
+        let header = MnovHeader {
+            magic: MNOV_MAGIC,
+            major_version: MNOV_MAJOR_VERSION,
+            minor_version: MNOV_MINOR_VERSION,
+            tile_size: MNOV_DEFAULT_TILE_SIZE,
+            atom_count: 100_000,
+            tile_count: 25,
+            payload_crc32: 0x1234_5678,
+            hot_offset: 160,
+            cold_offset: 8192,
+            source_sha256: [b'a'; 64],
+        };
+        let mut bytes = header.to_bytes();
+        assert_eq!(bytes[36], MNOV_ENDIAN_LITTLE);
+        assert_eq!(MnovHeader::from_bytes(&bytes).unwrap(), header);
+
+        // Legacy endian_tag == 0 stays accepted
+        bytes[36] = 0;
+        assert_eq!(MnovHeader::from_bytes(&bytes).unwrap(), header);
+
+        // Unsupported endian rejected
+        bytes[36] = 2;
+        assert!(matches!(MnovHeader::from_bytes(&bytes), Err(MnovError::UnsupportedEndian(2))));
+        bytes[36] = MNOV_ENDIAN_LITTLE;
+
+        // Unsupported major version rejected
+        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+        assert!(matches!(MnovHeader::from_bytes(&bytes), Err(MnovError::UnsupportedVersion(2))));
+        bytes[8..10].copy_from_slice(&MNOV_MAJOR_VERSION.to_le_bytes());
+
+        // Invalid magic rejected
+        bytes[0..4].copy_from_slice(b"BAD!");
+        assert!(matches!(MnovHeader::from_bytes(&bytes), Err(MnovError::InvalidMagic)));
+
+        // Truncated rejected
+        assert!(matches!(
+            MnovHeader::from_bytes(&bytes[..MNOV_HEADER_SIZE - 1]),
+            Err(MnovError::Truncated {
+                expected: MNOV_HEADER_SIZE,
+                actual: 159
+            })
+        ));
+    }
+
+    #[test]
+    fn tile_dir_and_sidecar_roundtrip_and_bounds_rejections() {
+        let entry = TileDirectoryEntry {
+            tile_id: 7,
+            atom_count: 4096,
+            first_atom_id: 28_672,
+            hot_offset: 2048,
+            hot_size: 4096,
+            cold_offset: 8192,
+            cold_size: 1024,
+            crc32: 0xABCD_EF01,
+        };
+        let eb = entry.to_bytes();
+        assert_eq!(TileDirectoryEntry::from_bytes(&eb).unwrap(), entry);
+        assert!(matches!(
+            TileDirectoryEntry::from_bytes(&eb[..10]),
+            Err(MnovError::Truncated { .. })
+        ));
+
+        let mut huge_cold = entry;
+        huge_cold.cold_size = (u32::MAX as u64) + 100;
+        let parsed_huge = TileDirectoryEntry::from_bytes(&huge_cold.to_bytes()).unwrap();
+        assert_eq!(parsed_huge.cold_size, u32::MAX as u64);
+
+        for k in [
+            SidecarKind::ColdPreciseAttributes,
+            SidecarKind::LodProxy,
+            SidecarKind::SpatialOctreeIndex,
+            SidecarKind::SourceMetadata,
+        ] {
+            let sc = AttributeSidecarDescriptor {
+                kind: k,
+                crc32: 99,
+                offset: 512,
+                size: 128,
+            };
+            let sb = sc.to_bytes();
+            assert_eq!(AttributeSidecarDescriptor::from_bytes(&sb).unwrap(), sc);
+        }
+        assert!(matches!(
+            SidecarKind::from_u32(99),
+            Err(MnovError::BoundsOverflow(_))
+        ));
+        assert!(matches!(
+            AttributeSidecarDescriptor::from_bytes(&[0u8; 4]),
+            Err(MnovError::Truncated { .. })
+        ));
+    }
+
+    #[test]
+    fn validate_directory_layout_accepts_valid_and_rejects_overlap_overflow_and_truncation() {
+        let t0 = TileDirectoryEntry {
+            tile_id: 0,
+            atom_count: 10,
+            first_atom_id: 0,
+            hot_offset: 160,
+            hot_size: 100,
+            cold_offset: 500,
+            cold_size: 50,
+            crc32: 0,
+        };
+        let t1 = TileDirectoryEntry {
+            tile_id: 1,
+            atom_count: 5,
+            first_atom_id: 10,
+            hot_offset: 260,
+            hot_size: 40,
+            cold_offset: 550,
+            cold_size: 50,
+            crc32: 0,
+        };
+        let sc0 = AttributeSidecarDescriptor {
+            kind: SidecarKind::SourceMetadata,
+            crc32: 0,
+            offset: 600,
+            size: 40,
+        };
+        assert!(validate_directory_layout(640, 15, &[t0, t1], &[sc0]).is_ok());
+
+        // Atom sum mismatch
+        assert!(matches!(
+            validate_directory_layout(640, 16, &[t0, t1], &[sc0]),
+            Err(MnovError::BoundsOverflow(_))
+        ));
+        // Wrong first_atom_id
+        let mut bad_first = t1;
+        bad_first.first_atom_id = 11;
+        assert!(matches!(
+            validate_directory_layout(640, 16, &[t0, bad_first], &[sc0]),
+            Err(MnovError::UnorderedOffset(_))
+        ));
+        // Overlapping hot offset
+        let mut overlap = t1;
+        overlap.hot_offset = 259;
+        assert!(matches!(
+            validate_directory_layout(640, 15, &[t0, overlap], &[sc0]),
+            Err(MnovError::UnorderedOffset(_))
+        ));
+        // Overflow hot_offset + hot_size
+        let mut ovf = t0;
+        ovf.hot_size = u64::MAX;
+        assert!(matches!(
+            validate_directory_layout(640, 10, &[ovf], &[]),
+            Err(MnovError::BoundsOverflow(_))
+        ));
+        // File too short for sidecar
+        assert!(matches!(
+            validate_directory_layout(639, 15, &[t0, t1], &[sc0]),
+            Err(MnovError::Truncated { .. })
+        ));
+        // Overlapping sidecar
+        let sc1 = AttributeSidecarDescriptor {
+            kind: SidecarKind::LodProxy,
+            crc32: 0,
+            offset: 630,
+            size: 10,
+        };
+        assert!(matches!(
+            validate_directory_layout(640, 15, &[t0, t1], &[sc0, sc1]),
+            Err(MnovError::UnorderedOffset(_))
+        ));
+    }
+}

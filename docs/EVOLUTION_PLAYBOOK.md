@@ -398,3 +398,20 @@
   - Verifying `molnova-core::storage::cache` directly with 1024-byte minimum-floor pools exercises exact LRU eviction, pinned-ROI exhaustion, and epoch invalidation in 0.00s.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/format.rs` (351 lines, 10 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/tile.rs` (360 lines, 9 `pub fn`, 0 inline tests).
+## Run 2026-12-31 — Core Storage Test Coverage: Unit Tests for `.mnov` Binary Format & Layout Validator (`molnova-core::storage::format`)
+
+- **Base commit**: `3972c0a` (`master`, ahead 5 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting tasks in `agent_list_tasks`; executed this focused `#[cfg(test)]` slice directly without unnecessary background agent overhead.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/format.rs` (352 lines, 10 `pub fn`) had zero inline unit tests covering IEEE 802.3 CRC32 verification, `MnovHeader` 160-byte roundtrip & legacy endian / magic / version / truncation rejections, `TileDirectoryEntry` / `AttributeSidecarDescriptor` roundtrips & `cold_size` clamping, or `validate_directory_layout` overlap / overflow / truncation / atom-sum guards.
+- **Changes**:
+  - `crates/molnova-core/src/storage/format.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`crc32_matches_ieee_802_3_vector_and_detects_mismatch`, `mnov_header_roundtrip_legacy_endian_and_rejections`, `tile_dir_and_sidecar_roundtrip_and_bounds_rejections`, `validate_directory_layout_accepts_valid_and_rejects_overlap_overflow_and_truncation`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`34 passed; 0 failed; 0 ignored`, `1.04s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `0.47s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.05s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Testing binary codecs explicitly against the canonical IEEE 802.3 CRC32 vector (`0xCBF4_3926`) and legacy `endian_tag == 0` ensures strict backward compatibility without relying on disk fixture files.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-core/src/storage/tile.rs` (360 lines, 9 `pub fn`, 0 inline tests) or `crates/molnova-core/src/storage/directory.rs` (469 lines, 19 `pub fn`, 0 inline tests).
