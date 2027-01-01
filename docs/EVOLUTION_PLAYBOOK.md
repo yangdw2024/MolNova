@@ -466,3 +466,20 @@
   - Testing `max_file_bytes` at `header + payload` cleanly hits the `finalize()` disk-full branch (when directory bytes push over the limit), verifying both temp cleanup and existing-file preservation in one deterministic test.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-core/src/storage/reader.rs` (456 lines, 8 `pub fn`, 0 inline tests) to complete full inline test coverage across `molnova-core::storage`.
+## Run 2026-12-31 — Core Storage Test Coverage Complete: Unit Tests for `.mnov` Readers (`molnova-core::storage::reader`)
+
+- **Base commit**: `f59d77b` (`master`, ahead 9 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: `agent_list_tasks` showed an active `codex` task running on unrelated workspace `wavecraft`; executed this focused `#[cfg(test)]` slice directly via Local Agent Bridge to avoid contention.
+- **Diagnosis**:
+  - `crates/molnova-core/src/storage/reader.rs` (457 lines, 8 `pub fn`) was the last remaining untested submodule in `molnova-core::storage`, lacking inline unit tests for `read_mnov_v1` roundtrip & header/CRC/offset rejections and `MnovReader` streaming tile/precise-atom roundtrip, bounds guards, and lazy per-tile CRC32 verification.
+- **Changes**:
+  - `crates/molnova-core/src/storage/reader.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`mnov_v1_roundtrip_preserves_coords_elements_serials_and_sha`, `read_mnov_v1_rejects_truncation_crc_mismatch_and_bad_offsets`, `mnov_reader_roundtrips_tiles_and_precise_atoms_and_checks_bounds`, `mnov_reader_open_and_read_reject_corrupt_header_dir_and_tile_crc`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-core --lib --jobs 2 -- --test-threads=1` -> **PASS** (`50 passed; 0 failed; 0 ignored`, `7.84s`)
+  - `cargo clippy -p molnova-core --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.20s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.15s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - All 6 submodules of `molnova-core::storage` (`cache.rs`, `format.rs`, `tile.rs`, `directory.rs`, `writer.rs`, `reader.rs`) now have inline unit test suites covering roundtrips, bounds, overflow, and CRC32 corruption paths.
+- **Next milestone candidate**:
+  - Shift focus to untested high-LOC modules in `molnova-render` (e.g., `crates/molnova-render/src/volume/pipeline.rs`, `crates/molnova-render/src/colors.rs`, `crates/molnova-render/src/bonds.rs`, or `crates/molnova-render/src/volume/isosurface.rs`).

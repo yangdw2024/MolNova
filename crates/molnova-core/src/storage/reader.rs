@@ -454,3 +454,219 @@ impl MnovReader {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::writer::{MnovWriter, MnovWriterOptions, write_mnov_v1};
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "molnova_reader_test_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_sample_stream(path: &Path, sha: Option<&str>) -> (Vec<[f64; 3]>, Vec<u8>) {
+        let positions = vec![
+            [0.125, -1.5, 2.75],
+            [3.0, 0.25, -4.125],
+            [-2.5, 5.5, 0.0],
+            [10.25, -3.75, 1.5],
+            [0.0, 0.0, 0.0],
+            [-7.125, 2.25, 8.5],
+            [4.5, -6.25, 3.125],
+        ];
+        let elements = vec![6u8, 7, 8, 16, 1, 1, 6];
+        let mut writer = MnovWriter::create(
+            path,
+            MnovWriterOptions {
+                max_batch_atoms: 3,
+                max_file_bytes: None,
+                source_sha256: sha.map(|s| s.to_string()),
+            },
+        )
+        .unwrap();
+        writer.write_batch(&positions, &elements).unwrap();
+        writer.finalize().unwrap();
+        (positions, elements)
+    }
+
+    #[test]
+    fn mnov_v1_roundtrip_preserves_coords_elements_serials_and_sha() {
+        let dir = unique_temp_dir("v1_roundtrip");
+        let path = dir.join("mol.mnov");
+
+        let mut mol = Molecule::new();
+        mol.atoms.positions = vec![0.125, -1.5, 2.75, 3.0, 0.25, -4.125, -2.5, 5.5, 0.0];
+        mol.atoms.elements = vec![ElementIndex(6), ElementIndex(7), ElementIndex(8)];
+        mol.source_serials = vec![*b"    1", *b"    2", *b"    3"];
+        mol.source_sha256 = Some("0123456789abcdef".to_string());
+
+        write_mnov_v1(&mol, &path).unwrap();
+        let restored = read_mnov_v1(&path).unwrap();
+        assert_eq!(restored.atoms.positions, mol.atoms.positions);
+        assert_eq!(restored.atoms.elements, mol.atoms.elements);
+        assert_eq!(restored.source_serials, mol.source_serials);
+        assert_eq!(restored.source_sha256, mol.source_sha256);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_mnov_v1_rejects_truncation_crc_mismatch_and_bad_offsets() {
+        let dir = unique_temp_dir("v1_errors");
+        let path = dir.join("bad.mnov");
+
+        std::fs::write(&path, [0u8; 16]).unwrap();
+        assert!(matches!(
+            read_mnov_v1(&path),
+            Err(MnovError::Truncated { .. })
+        ));
+
+        let mut mol = Molecule::new();
+        mol.atoms.positions = vec![1.0, 2.0, 3.0];
+        mol.atoms.elements = vec![ElementIndex(6)];
+        write_mnov_v1(&mol, &path).unwrap();
+        let valid_bytes = std::fs::read(&path).unwrap();
+
+        // Corrupt payload byte -> CRC mismatch
+        let mut bad_crc = valid_bytes.clone();
+        bad_crc[MNOV_HEADER_SIZE] ^= 0xFF;
+        std::fs::write(&path, &bad_crc).unwrap();
+        assert!(matches!(
+            read_mnov_v1(&path),
+            Err(MnovError::CrcMismatch { .. })
+        ));
+
+        // Corrupt cold_offset in header -> BoundsOverflow
+        let mut bad_off = valid_bytes;
+        let bad_cold = (MNOV_HEADER_SIZE as u64) + 999;
+        // MnovHeader: magic(8)+major(2)+minor(2)+endian(2)+reserved(2)+tile_size(4)+atom_count(8)+tile_count(8)+payload_crc32(4)+hot_offset(8)+cold_offset(8)
+        bad_off[48..56].copy_from_slice(&bad_cold.to_le_bytes());
+        std::fs::write(&path, &bad_off).unwrap();
+        assert!(matches!(
+            read_mnov_v1(&path),
+            Err(MnovError::BoundsOverflow(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mnov_reader_roundtrips_tiles_and_precise_atoms_and_checks_bounds() {
+        let dir = unique_temp_dir("stream_roundtrip");
+        let path = dir.join("scene.mnov");
+        let sha = "cafebabe01234567";
+        let (positions, elements) = write_sample_stream(&path, Some(sha));
+
+        let mut reader = MnovReader::open(&path).unwrap();
+        assert_eq!(reader.total_atoms(), 7);
+        assert_eq!(reader.tile_count(), 3);
+        assert_eq!(reader.directory().total_atoms(), 7);
+        assert_eq!(reader.source_sha256(), Some(sha));
+
+        let mut seen_pos = Vec::new();
+        let mut seen_el = Vec::new();
+        for tid in 0..3 {
+            let tile = reader.read_tile(TileId(tid)).unwrap();
+            assert_eq!(tile.hot.len(), tile.positions.len());
+            assert_eq!(tile.elements.len(), tile.positions.len());
+            seen_pos.extend(tile.positions);
+            seen_el.extend(tile.elements);
+        }
+        assert_eq!(seen_pos, positions);
+        assert_eq!(seen_el, elements);
+
+        for (idx, (&pos, &el)) in positions.iter().zip(elements.iter()).enumerate() {
+            let atom = reader.read_precise(AtomId(idx as u32)).unwrap();
+            assert_eq!(atom.atom_id, AtomId(idx as u32));
+            assert_eq!(atom.position, pos);
+            assert_eq!(atom.element, el);
+        }
+
+        assert!(reader.read_tile(TileId(3)).is_err());
+        assert!(reader.read_precise(AtomId(7)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mnov_reader_open_and_read_reject_corrupt_header_dir_and_tile_crc() {
+        let dir = unique_temp_dir("stream_errors");
+        let path = dir.join("corrupt.mnov");
+        let _ = write_sample_stream(&path, None);
+        let valid = std::fs::read(&path).unwrap();
+
+        // Truncated header
+        std::fs::write(&path, &valid[..16]).unwrap();
+        assert!(matches!(
+            MnovReader::open(&path),
+            Err(MnovError::Truncated { .. })
+        ));
+
+        // Invalid magic
+        let mut bad_magic = valid.clone();
+        bad_magic[0] = b'X';
+        std::fs::write(&path, &bad_magic).unwrap();
+        assert!(matches!(
+            MnovReader::open(&path),
+            Err(MnovError::InvalidMagic)
+        ));
+
+        // Unsupported version (with valid header CRC)
+        let mut bad_ver = valid.clone();
+        bad_ver[8..10].copy_from_slice(&99u16.to_le_bytes());
+        let ver_crc = fast_crc32(&bad_ver[0..52]);
+        bad_ver[52..56].copy_from_slice(&ver_crc.to_le_bytes());
+        std::fs::write(&path, &bad_ver).unwrap();
+        assert!(matches!(
+            MnovReader::open(&path),
+            Err(MnovError::UnsupportedVersion(99))
+        ));
+
+        // Bad header CRC
+        let mut bad_hcrc = valid.clone();
+        bad_hcrc[52] ^= 0xAA;
+        std::fs::write(&path, &bad_hcrc).unwrap();
+        assert!(matches!(
+            MnovReader::open(&path),
+            Err(MnovError::CrcMismatch { .. })
+        ));
+
+        // Bad directory CRC
+        let mut bad_dcrc = valid.clone();
+        let last = bad_dcrc.len() - 1;
+        bad_dcrc[last] ^= 0x0F;
+        std::fs::write(&path, &bad_dcrc).unwrap();
+        assert!(matches!(
+            MnovReader::open(&path),
+            Err(MnovError::CrcMismatch { .. })
+        ));
+
+        // Bad tile payload CRC detected on both read_tile and read_precise
+        let mut bad_tcrc = valid;
+        bad_tcrc[MNOV_STREAM_HEADER_SIZE] ^= 0x55;
+        std::fs::write(&path, &bad_tcrc).unwrap();
+        let mut r1 = MnovReader::open(&path).unwrap();
+        assert!(matches!(
+            r1.read_tile(TileId(0)),
+            Err(MnovError::CrcMismatch { .. })
+        ));
+        let mut r2 = MnovReader::open(&path).unwrap();
+        assert!(matches!(
+            r2.read_precise(AtomId(0)),
+            Err(MnovError::CrcMismatch { .. })
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
