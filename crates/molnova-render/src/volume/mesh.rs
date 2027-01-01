@@ -582,4 +582,155 @@ impl GpuVolumeMesh {
         Self::from_cpu_mesh(device, &cpu)
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    fn make_ramp_grid(dims: [usize; 3], origin: [f64; 3], axes: [[f64; 3]; 3]) -> VolumeGrid {
+        let [nx, ny, nz] = dims;
+        let mut data = Vec::with_capacity(nx * ny * nz);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    data.push((ix as f32) + 2.0 * (iy as f32) + 3.0 * (iz as f32));
+                }
+            }
+        }
+        VolumeGrid::new(dims, origin, axes, data, "ramp_test").unwrap()
+    }
+
+    #[test]
+    fn surface_colormap_labels_clamping_and_esp_symmetry() {
+        assert_eq!(std::mem::size_of::<VolumeMeshVertex>(), 40);
+        for map in SurfaceColorMap::ALL {
+            assert!(!map.label(true).is_empty());
+            assert!(!map.label(false).is_empty());
+            assert_eq!(map.sample_srgb(-5.0), map.sample_srgb(0.0));
+            assert_eq!(map.sample_srgb(5.0), map.sample_srgb(1.0));
+        }
+        for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(
+                SurfaceColorMap::BwrEsp.sample_srgb(t),
+                SurfaceColorMap::RwbEsp.sample_srgb(1.0 - t)
+            );
+        }
+        assert_eq!(SurfaceColorMap::BwrEsp.sample_srgb(0.0), [18, 62, 214]);
+        assert_eq!(SurfaceColorMap::BwrEsp.sample_srgb(1.0), [210, 24, 34]);
+        assert_eq!(SurfaceColorMap::Viridis.sample_srgb(0.0), [68, 1, 84]);
+    }
+
+    #[test]
+    fn sample_grid_world_interpolates_orthogonal_and_rejects_singular_basis() {
+        let grid = make_ramp_grid(
+            [4, 4, 4],
+            [1.0, 2.0, 3.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        );
+        // Fractional (1.5, 1.0, 2.0) -> 1.5 + 2.0 + 6.0 = 9.5
+        let val = sample_grid_world(&grid, [2.5, 3.0, 5.0]);
+        assert!((val - 9.5).abs() < 1e-4, "expected 9.5, got {val}");
+
+        // Outside lower/upper bounds clamps to corners
+        assert!((sample_grid_world(&grid, [-10.0, -10.0, -10.0]) - 0.0).abs() < 1e-4);
+        assert!((sample_grid_world(&grid, [50.0, 50.0, 50.0]) - 18.0).abs() < 1e-4);
+
+        // Singular basis returns 0.0 instead of NaN/panic
+        let mut singular = grid;
+        singular.axis_vectors[2] = [0.0, 0.0, 0.0];
+        assert_eq!(sample_grid_world(&singular, [2.5, 3.0, 5.0]), 0.0);
+    }
+
+    #[test]
+    fn grid_world_aabb_and_dual_cube_overlap_guards() {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let g0 = make_ramp_grid([3, 3, 3], [0.0, 0.0, 0.0], eye);
+        let (mn, mx) = grid_world_aabb(&g0).unwrap();
+        assert_eq!(mn, [0.0, 0.0, 0.0]);
+        assert_eq!(mx, [2.0, 2.0, 2.0]);
+
+        let thin = make_ramp_grid([1, 3, 3], [0.0, 0.0, 0.0], eye);
+        assert!(grid_world_aabb(&thin).is_err());
+
+        let mut bad_origin = g0.clone();
+        bad_origin.origin[0] = f64::NAN;
+        assert!(grid_world_aabb(&bad_origin).is_err());
+
+        let mut flat = g0.clone();
+        flat.axis_vectors[2] = [0.0, 0.0, 0.0];
+        assert!(grid_world_aabb(&flat).is_err());
+
+        // Identical cubes -> overlap 1.0
+        let full = verify_dual_cube_overlap(&g0, &g0, 0.99).unwrap();
+        assert!((full - 1.0).abs() < 1e-9);
+
+        // Shifted +1.0 along X -> half overlap (0.5)
+        let g_half = make_ramp_grid([3, 3, 3], [1.0, 0.0, 0.0], eye);
+        let half = verify_dual_cube_overlap(&g0, &g_half, 0.45).unwrap();
+        assert!((half - 0.5).abs() < 1e-9);
+        assert!(verify_dual_cube_overlap(&g0, &g_half, 0.8).is_err());
+
+        // Disjoint cubes -> rejected
+        let g_far = make_ramp_grid([3, 3, 3], [10.0, 0.0, 0.0], eye);
+        assert!(verify_dual_cube_overlap(&g0, &g_far, 0.1).is_err());
+    }
+
+    #[test]
+    fn cpu_volume_mesh_bounds_merge_and_taubin_smoothing() {
+        assert!(CpuVolumeMesh::default().bounds().is_none());
+        assert!(CpuVolumeMesh::merge(&[]).is_none());
+
+        let v = |p: [f32; 3]| VolumeMeshVertex {
+            position: p,
+            normal: [0.0, 0.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+        };
+        let m1 = CpuVolumeMesh {
+            vertices: vec![v([0.0, 0.0, 0.0]), v([1.0, 0.0, 0.0]), v([0.0, 1.0, 0.0])],
+            indices: vec![0, 1, 2],
+        };
+        let m2 = CpuVolumeMesh {
+            vertices: vec![v([0.0, 0.0, 1.0]), v([1.0, 0.0, 1.0]), v([0.0, 1.0, 1.0])],
+            indices: vec![0, 1, 2],
+        };
+        let merged = CpuVolumeMesh::merge(&[m1, m2]).unwrap();
+        assert_eq!(merged.vertices.len(), 6);
+        assert_eq!(merged.indices, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(merged.bounds(), Some(([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])));
+
+        // Tetrahedron with one duplicated vertex and one degenerate triangle
+        let mut tet = CpuVolumeMesh {
+            vertices: vec![
+                v([0.0, 0.0, 0.0]),
+                v([1.0, 0.0, 0.0]),
+                v([0.0, 1.0, 0.0]),
+                v([0.0, 0.0, 1.0]),
+                v([0.0, 0.0, 0.0]), // duplicate of vertex 0 -> should weld
+            ],
+            indices: vec![
+                0, 2, 1, // base
+                0, 1, 3,
+                1, 2, 3,
+                2, 0, 3,
+                0, 4, 1, // degenerate after welding 4 -> 0
+            ],
+        };
+        let before = tet.vertices.clone();
+        tet.smooth_taubin(0, None);
+        assert_eq!(tet.vertices.len(), before.len());
+
+        let cmap_grid = make_ramp_grid(
+            [4, 4, 4],
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        );
+        tet.smooth_taubin(2, Some((&cmap_grid, 0.0, 10.0, SurfaceColorMap::BwrEsp, 0.75)));
+        assert_eq!(tet.vertices.len(), 4);
+        assert_eq!(tet.indices.len(), 12);
+        for vert in &tet.vertices {
+            let nlen = (vert.normal[0].powi(2) + vert.normal[1].powi(2) + vert.normal[2].powi(2)).sqrt();
+            assert!((nlen - 1.0).abs() < 1e-4, "expected unit normal, got {nlen}");
+            assert!((vert.color[3] - 0.75).abs() < 1e-6);
+            assert!(vert.position.iter().all(|c| c.is_finite()));
+        }
+    }
+}

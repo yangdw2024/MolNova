@@ -534,3 +534,20 @@
   - `AtomBuffer::push` rejects `NaN`/`Inf` coordinates at insertion time; to unit-test downstream non-finite guards inside `infer_missing_bonds_per_residue`, push finite coordinates first and then mutate `mol.atoms.positions` directly.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-render/src/volume/mesh.rs` (585 lines) or `crates/molnova-render/src/volume/pipeline.rs` (799 lines).
+## Run 2026-12-31 — Render Volume Mesh Test Coverage: Colormaps, Dual-Cube Guards & Taubin Smoothing (`molnova-render::volume::mesh`)
+
+- **Base commit**: `4a9cfa6` (`master`, ahead 13 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-render --lib` via background `shell` task (`task_128b5538359c`) to avoid MCP gateway deadline timeouts during MSVC linking.
+- **Diagnosis**:
+  - `crates/molnova-render/src/volume/mesh.rs` (586 lines) had zero inline unit tests covering `VolumeMeshVertex` layout, `SurfaceColorMap` labels/clamping/ESP symmetry, `sample_grid_world` trilinear interpolation & singular-basis guard, `grid_world_aabb` / `verify_dual_cube_overlap` guards, or `CpuVolumeMesh::{bounds, merge, smooth_taubin}`.
+- **Changes**:
+  - `crates/molnova-render/src/volume/mesh.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`surface_colormap_labels_clamping_and_esp_symmetry`, `sample_grid_world_interpolates_orthogonal_and_rejects_singular_basis`, `grid_world_aabb_and_dual_cube_overlap_guards`, `cpu_volume_mesh_bounds_merge_and_taubin_smoothing`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1` -> **PASS** (`54 passed; 0 failed; 1 ignored`, `180.07s` total / `9.79s` exec via background `shell` task `task_128b5538359c`; ignored test is the existing `release perf gate` `gate3_300k_fast_path_50_frames`)
+  - `cargo clippy -p molnova-render --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `47.37s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - MSVC `link.exe` on `molnova-render` test binary can consume ~1.1 GB RAM and ~2.5 min under load; using `agent_dispatch_task(agent="shell", timeout_ms=300000)` prevents gateway drops cleanly.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-render/src/volume/pipeline.rs` (799 lines).
