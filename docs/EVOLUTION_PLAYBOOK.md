@@ -500,3 +500,20 @@
   - Dispatching `molnova-render` tests via background `shell` avoids synchronous MCP timeouts while warming the incremental build cache; subsequent `cargo clippy` finishes in ~17s.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-render/src/colors.rs` (779 lines) or `crates/molnova-render/src/bonds.rs` (651 lines) or `crates/molnova-render/src/volume/mesh.rs` (585 lines).
+## Run 2026-12-31 — Render Style Test Coverage: Unit Tests for Palettes, Fallbacks & `AtomStyleMap` (`molnova-render::colors`)
+
+- **Base commit**: `ab8e047` (`master`, ahead 11 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-render --lib` via background `shell` task (`task_3bf2cc7d0395`) to avoid MCP gateway deadline timeouts during crate compilation.
+- **Diagnosis**:
+  - `crates/molnova-render/src/colors.rs` (780 lines) had zero inline unit tests covering sRGB-to-linear conversion, `ColorPalette::ALL` labels, `Representation` mode roundtrip & radius ordering, deterministic residue/chain/unknown-element fallbacks, `AtomStyleMap` selection/hidden/override/solid-color semantics and GPU export, or `resolve_representation_lod` thresholds.
+- **Changes**:
+  - `crates/molnova-render/src/colors.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`srgb_conversion_palettes_and_representation_roundtrip`, `residue_chain_and_element_fallbacks_are_deterministic`, `atom_style_map_selection_hidden_overrides_and_gpu_export`, `resolve_representation_lod_downgrades_large_systems_only`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1` -> **PASS** (`45 passed; 0 failed; 1 ignored`, `81.78s` total / `10.74s` exec via background `shell` task `task_3bf2cc7d0395`; ignored test is the existing `release perf gate` `gate3_300k_fast_path_50_frames`)
+  - `cargo clippy -p molnova-render --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `17.43s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.90s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Exercising all 13 `ColorPalette::ALL` variants against a single 3-atom molecule with selected/hidden bits checks every spatial/radial/sequence/OSC palette path for finiteness and `alpha == 1.0` in under 1 ms.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-render/src/bonds.rs` (651 lines) or `crates/molnova-render/src/volume/mesh.rs` (585 lines).

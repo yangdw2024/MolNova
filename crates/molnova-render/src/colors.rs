@@ -777,3 +777,144 @@ impl AtomStyleMap {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+
+    fn make_sample_mol() -> Molecule {
+        let mut mol = Molecule::new();
+        let a0 = mol
+            .atoms
+            .push(PositionAngstrom([0.0, 0.0, 0.0]), ElementIndex(6), 0, -1, -1)
+            .unwrap();
+        let a1 = mol
+            .atoms
+            .push(PositionAngstrom([1.5, 0.0, 2.0]), ElementIndex(7), 0, -1, -1)
+            .unwrap();
+        let a2 = mol
+            .atoms
+            .push(PositionAngstrom([3.0, 1.0, 4.0]), ElementIndex(8), 0, -1, -1)
+            .unwrap();
+        let _ = a0;
+        mol.atoms.set_selected(a1, true).unwrap();
+        mol.atoms.set_hidden(a2, true).unwrap();
+        mol
+    }
+
+    #[test]
+    fn srgb_conversion_palettes_and_representation_roundtrip() {
+        assert_eq!(srgb_to_linear_rgb(0, 0, 0), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(srgb_to_linear_rgb(255, 255, 255), [1.0, 1.0, 1.0, 1.0]);
+        let toe = srgb_to_linear_rgb(10, 10, 10);
+        let expected_toe = (10.0_f32 / 255.0) / 12.92;
+        assert!((toe[0] - expected_toe).abs() < 1e-6);
+
+        assert_eq!(ColorPalette::ALL.len(), 13);
+        for p in ColorPalette::ALL {
+            assert!(!p.label(true).is_empty());
+            assert!(!p.label(false).is_empty());
+        }
+
+        for rep in [
+            Representation::BallStick,
+            Representation::Vdw,
+            Representation::Line,
+            Representation::Points,
+        ] {
+            assert_eq!(Representation::from_mode(rep.to_mode()), rep);
+            assert_eq!(RepresentationMode::from(rep), rep.to_mode());
+        }
+        assert_eq!(
+            Representation::from_mode(RepresentationMode::Cartoon),
+            Representation::BallStick
+        );
+        assert!(Representation::Line.radius_scale() < Representation::Points.radius_scale());
+        assert!(Representation::Points.radius_scale() < Representation::BallStick.radius_scale());
+        assert!(Representation::BallStick.radius_scale() < Representation::Vdw.radius_scale());
+    }
+
+    #[test]
+    fn residue_chain_and_element_fallbacks_are_deterministic() {
+        assert_eq!(residue_color(None), FALLBACK_RESIDUE_COLOR);
+        assert_eq!(residue_color(Some("   ")), FALLBACK_RESIDUE_COLOR);
+        assert_eq!(residue_color(Some("asp")), residue_color(Some("ASP")));
+        assert_ne!(residue_color(Some("ASP")), residue_color(Some("LYS")));
+        let unknown_a = residue_color(Some("UNX1"));
+        let unknown_b = residue_color(Some("UNX1"));
+        assert_eq!(unknown_a, unknown_b);
+        assert!(RESIDUE_FALLBACK_PALETTE.contains(&unknown_a));
+
+        assert_eq!(chain_color(-1, Some("A")), FALLBACK_CHAIN_COLOR);
+        assert_eq!(chain_color(0, None), FALLBACK_CHAIN_COLOR);
+        assert_eq!(chain_color(0, Some("  ")), FALLBACK_CHAIN_COLOR);
+        assert_eq!(chain_color(0, Some("A")), chain_color(0, Some("a")));
+        assert_eq!(chain_color(0, Some("AB")), chain_color(0, Some("AB")));
+        assert!(CHAIN_PALETTE.contains(&chain_color(0, Some("AB"))));
+
+        let (unk_color, unk_r) = element_color_and_vdw_radius(255);
+        assert_eq!(unk_color, [UNKNOWN.color[0], UNKNOWN.color[1], UNKNOWN.color[2], 1.0]);
+        assert_eq!(unk_r, UNKNOWN.vdw_radius);
+    }
+
+    #[test]
+    fn atom_style_map_selection_hidden_overrides_and_gpu_export() {
+        let mol = make_sample_mol();
+        let map = AtomStyleMap::build(&mol, ColorScheme::Element, None);
+        assert_eq!(map.visible_count(), 2);
+        assert_eq!(map.visible_selected_count(), 1);
+        assert_eq!(map.entries[0].effective_color(), map.entries[0].base_color);
+        assert_eq!(map.entries[1].effective_color(), SELECTION_HIGHLIGHT_COLOR);
+        assert_eq!(map.entries[2].effective_radius(Representation::Vdw), 0.0);
+
+        let gpu = map.to_gpu_atoms(&mol, Representation::BallStick);
+        assert_eq!(gpu.len(), 2);
+        assert_eq!(gpu[1].color, SELECTION_HIGHLIGHT_COLOR);
+        let expected_sel_r =
+            map.entries[1].vdw_radius * Representation::BallStick.radius_scale() * 1.15;
+        assert!((gpu[1].radius - expected_sel_r).abs() < 1e-5);
+
+        let mut overrides = CustomColorOverrides::default();
+        overrides.element_rgb.insert(6, [20, 40, 200]);
+        let ov_map = AtomStyleMap::build_custom(&mol, ColorPalette::StudioCpk, Some(&overrides), None, None);
+        assert_eq!(ov_map.entries[0].base_color, srgb_to_linear_rgb(20, 40, 200));
+
+        let solid_map =
+            AtomStyleMap::build_custom(&mol, ColorPalette::StudioCpk, Some(&overrides), Some([10, 200, 30]), None);
+        assert_eq!(solid_map.entries[0].base_color, srgb_to_linear_rgb(10, 200, 30));
+
+        for p in ColorPalette::ALL {
+            let pm = AtomStyleMap::build_with_palette(&mol, p, None);
+            assert_eq!(pm.entries.len(), 3);
+            for e in &pm.entries {
+                assert!(e.base_color.iter().all(|c| c.is_finite()));
+                assert_eq!(e.base_color[3], 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_representation_lod_downgrades_large_systems_only() {
+        let at_limit = AtomStyleMap::resolve_representation_lod(
+            Representation::BallStick,
+            LARGE_SYSTEM_LOD_THRESHOLD,
+        );
+        assert_eq!(at_limit.effective, Representation::BallStick);
+        assert!(at_limit.ui_aggregation_badge.is_none());
+
+        let over_limit = AtomStyleMap::resolve_representation_lod(
+            Representation::BallStick,
+            LARGE_SYSTEM_LOD_THRESHOLD + 1,
+        );
+        assert_eq!(over_limit.effective, Representation::Points);
+        assert!(over_limit.ui_aggregation_badge.is_some());
+
+        let already_points = AtomStyleMap::resolve_representation_lod(
+            Representation::Points,
+            LARGE_SYSTEM_LOD_THRESHOLD + 100,
+        );
+        assert_eq!(already_points.effective, Representation::Points);
+        assert!(already_points.ui_aggregation_badge.is_none());
+    }
+}
