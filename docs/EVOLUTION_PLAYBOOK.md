@@ -719,3 +719,18 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/trr.rs` (677 lines) or `crates/molnova-compat/src/mrc.rs` (420 lines).
+## Run 2027-01-01 — Compat TRR Trajectory Test Coverage via `codex-cli` (`molnova-compat::trr`)
+
+- **Base commit**: `1b28b1f` (`master`, ahead 24 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_b3d93f8dc52e`, `550.7s`, `63,750` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified diff cleanliness, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/trr.rs` (677 lines) had zero inline unit tests covering TRR header parsing, float32/float64 precision detection, nm→Å conversion, triclinic box matrices, indexed random frame access, or truncated/invalid-magic/out-of-bounds error guards.
+- **Changes**:
+  - `crates/molnova-compat/src/trr.rs`: Appended `#[cfg(test)] mod tests` (`+143` lines, CRLF preserved, single hunk at line 678) with 4 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`42 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_b3d93f8dc52e`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_b3d93f8dc52e`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/mrc.rs` (420 lines), `mol2.rs` (349 lines), or `phi.rs` (315 lines).

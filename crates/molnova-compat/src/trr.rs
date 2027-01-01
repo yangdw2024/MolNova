@@ -675,3 +675,146 @@ pub fn write_trr_frame(
 
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn push_i32(out: &mut Vec<u8>, value: i32) {
+        out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_f64(out: &mut Vec<u8>, value: f64) {
+        out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn write_double_trr_frame(
+        step: i32,
+        time_ps: f64,
+        box_nm: [f64; 9],
+        coords_nm: &[[f64; 3]],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let natoms = coords_nm.len() as i32;
+        let version = b"GMX_trn_file";
+
+        push_i32(&mut out, TRR_MAGIC);
+        push_i32(&mut out, (version.len() + 1) as i32);
+        push_i32(&mut out, version.len() as i32);
+        out.extend_from_slice(version);
+        push_i32(&mut out, 0); // ir_size
+        push_i32(&mut out, 0); // e_size
+        push_i32(&mut out, 72); // box_size
+        push_i32(&mut out, 0); // vir_size
+        push_i32(&mut out, 0); // pres_size
+        push_i32(&mut out, 0); // top_size
+        push_i32(&mut out, 0); // sym_size
+        push_i32(&mut out, natoms * 3 * 8); // x_size
+        push_i32(&mut out, 0); // v_size
+        push_i32(&mut out, 0); // f_size
+        push_i32(&mut out, natoms);
+        push_i32(&mut out, step);
+        push_i32(&mut out, 0); // nre
+        push_f64(&mut out, time_ps);
+        push_f64(&mut out, 0.0); // lambda
+        for value in box_nm {
+            push_f64(&mut out, value);
+        }
+        for position in coords_nm {
+            for value in position {
+                push_f64(&mut out, *value);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn parses_header_and_converts_float32_coordinates_and_box_to_angstrom() {
+        let bytes = write_trr_frame(
+            7,
+            2.5,
+            Some([2.0, 0.0, 0.0, 0.5, 3.0, 0.0, 0.1, 0.2, 4.0]),
+            &[[1.25, 2.5, 3.75]],
+        );
+        let file_len = bytes.len() as u64;
+        let header = parse_trr_header_at(&mut Cursor::new(bytes.clone()), 0, file_len, 0)
+            .expect("valid float32 TRR header");
+
+        assert_eq!(header.box_size, 36);
+        assert_eq!(header.natoms, 1);
+        assert_eq!(header.step, 7);
+        assert!(!header.is_double);
+        assert!((header.time_ps - 2.5).abs() < f64::EPSILON);
+        assert_eq!(header.next_frame_offset, file_len);
+
+        let mut reader = IndexedTrrReader::from_bytes(bytes).expect("index valid TRR");
+        let frame = reader.frame(0).expect("read indexed frame");
+        assert_eq!(frame.positions, vec![[12.5, 25.0, 37.5]]);
+        let cell = frame.cell.expect("TRR box becomes a unit cell");
+        let expected_matrix = [[20.0, 0.0, 0.0], [5.0, 30.0, 0.0], [1.0, 2.0, 40.0]];
+        for (actual_row, expected_row) in cell.matrix_angstrom.iter().zip(expected_matrix) {
+            for (actual, expected) in actual_row.iter().zip(expected_row) {
+                assert!((actual - expected).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn detects_float64_precision_and_converts_payload() {
+        let bytes = write_double_trr_frame(
+            11,
+            12.345678901234,
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            &[[1.234567890123, 2.345678901234, 3.456789012345]],
+        );
+        let file_len = bytes.len() as u64;
+        let header = parse_trr_header_at(&mut Cursor::new(bytes.clone()), 0, file_len, 0)
+            .expect("valid float64 TRR header");
+
+        assert_eq!(header.box_size, 72);
+        assert!(header.is_double);
+        assert!((header.time_ps - 12.345678901234).abs() < 1e-12);
+
+        let mut reader = IndexedTrrReader::from_bytes(bytes).expect("index float64 TRR");
+        let frame = reader.frame(0).expect("read float64 frame");
+        assert_eq!(frame.step, 11);
+        assert!((frame.positions[0][0] - 12.345678_f32).abs() < 1e-5);
+        assert!((frame.positions[0][1] - 23.456789_f32).abs() < 1e-5);
+        assert!((frame.positions[0][2] - 34.567_89_f32).abs() < 1e-5);
+    }
+
+    #[test]
+    fn indexes_multiple_frames_for_random_access_and_guards_bounds() {
+        let mut bytes = write_trr_frame(1, 0.25, None, &[[1.0, 0.0, 0.0]]);
+        bytes.extend_from_slice(&write_trr_frame(2, 0.5, None, &[[2.0, 0.0, 0.0]]));
+        let mut reader = IndexedTrrReader::from_bytes(bytes).expect("index two TRR frames");
+
+        assert_eq!(reader.frame_count(), 2);
+        assert_eq!(reader.atom_count(), 1);
+        assert_eq!(reader.frame_offsets().len(), 2);
+        assert!(reader.frame_offsets()[1] > reader.frame_offsets()[0]);
+        assert_eq!(reader.frame(1).expect("random access frame 1").step, 2);
+        assert_eq!(reader.frame(0).expect("random access frame 0").step, 1);
+        assert!(matches!(
+            reader.frame(2),
+            Err(TrajectoryError::FrameOutOfBounds { index: 2, total: 2 })
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_magic_streams() {
+        let valid = write_trr_frame(0, 0.0, None, &[[1.0, 2.0, 3.0]]);
+        assert!(matches!(
+            read_trr(&valid[..20]),
+            Err(CompatError::TruncatedData { .. })
+        ));
+
+        let mut invalid_magic = valid;
+        invalid_magic[0..4].copy_from_slice(&1234i32.to_be_bytes());
+        assert!(matches!(
+            read_trr(&invalid_magic),
+            Err(CompatError::InvalidFormat { .. })
+        ));
+    }
+}
