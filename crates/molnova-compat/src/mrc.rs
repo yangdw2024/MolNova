@@ -36,6 +36,15 @@ pub fn parse_mrc_detailed(bytes: &[u8]) -> Result<MrcData, CompatError> {
         });
     }
 
+    let map_sig = &bytes[208..212];
+    if map_sig != b"MAP " && map_sig != [0, 0, 0, 0] {
+        return Err(CompatError::InvalidFormat {
+            format: "MRC",
+            line: 0,
+            message: format!("Invalid MRC/CCP4 MAP signature bytes: {map_sig:?}"),
+        });
+    }
+
     // 1. 端序探测：优先 machine stamp (bytes 212..216)，回退校验 mode 字段
     let raw_mode_le = i32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
     let raw_mode_be = i32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
@@ -417,4 +426,254 @@ pub fn write_mrc_with_options(
     }
 
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_i32(bytes: &mut [u8], offset: usize, value: i32, little_endian: bool) {
+        let encoded = if little_endian {
+            value.to_le_bytes()
+        } else {
+            value.to_be_bytes()
+        };
+        bytes[offset..offset + 4].copy_from_slice(&encoded);
+    }
+
+    fn put_f32(bytes: &mut [u8], offset: usize, value: f32, little_endian: bool) {
+        let encoded = if little_endian {
+            value.to_le_bytes()
+        } else {
+            value.to_be_bytes()
+        };
+        bytes[offset..offset + 4].copy_from_slice(&encoded);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fixture(
+        little_endian: bool,
+        file_dims: [i32; 3],
+        mode: i32,
+        map_axes: [i32; 3],
+        starts: [i32; 3],
+        cell_lengths: [f32; 3],
+        origin: [f32; 3],
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; MRC_HEADER_SIZE];
+        for (offset, value) in file_dims.into_iter().enumerate() {
+            put_i32(&mut bytes, offset * 4, value, little_endian);
+        }
+        put_i32(&mut bytes, 12, mode, little_endian);
+        for (offset, value) in starts.into_iter().enumerate() {
+            put_i32(&mut bytes, 16 + offset * 4, value, little_endian);
+        }
+        for (offset, value) in file_dims.into_iter().enumerate() {
+            put_i32(&mut bytes, 28 + offset * 4, value, little_endian);
+        }
+        for (offset, value) in cell_lengths.into_iter().enumerate() {
+            put_f32(&mut bytes, 40 + offset * 4, value, little_endian);
+        }
+        for (offset, value) in map_axes.into_iter().enumerate() {
+            put_i32(&mut bytes, 64 + offset * 4, value, little_endian);
+        }
+        for (offset, value) in origin.into_iter().enumerate() {
+            put_f32(&mut bytes, 196 + offset * 4, value, little_endian);
+        }
+        bytes[208..212].copy_from_slice(b"MAP ");
+        if little_endian {
+            bytes[212..216].copy_from_slice(&[0x44, 0x44, 0x00, 0x00]);
+        } else {
+            bytes[212..216].copy_from_slice(&[0x11, 0x11, 0x00, 0x00]);
+        }
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn mode_payload(mode: i32, little_endian: bool) -> Vec<u8> {
+        match mode {
+            0 => vec![0xfa],
+            1 => {
+                let value = -1234i16;
+                if little_endian {
+                    value.to_le_bytes().to_vec()
+                } else {
+                    value.to_be_bytes().to_vec()
+                }
+            }
+            2 => {
+                let value = 12.5f32;
+                if little_endian {
+                    value.to_le_bytes().to_vec()
+                } else {
+                    value.to_be_bytes().to_vec()
+                }
+            }
+            6 => {
+                let value = 54321u16;
+                if little_endian {
+                    value.to_le_bytes().to_vec()
+                } else {
+                    value.to_be_bytes().to_vec()
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn parses_supported_modes_and_signedness() {
+        for mode in [0, 1, 2, 6] {
+            let bytes = fixture(
+                true,
+                [1, 1, 1],
+                mode,
+                [1, 2, 3],
+                [0, 0, 0],
+                [2.0, 3.0, 4.0],
+                [0.0, 0.0, 0.0],
+                &mode_payload(mode, true),
+            );
+            let parsed = parse_mrc_detailed(&bytes).expect("supported mode must parse");
+            let expected = match mode {
+                0 => -6.0,
+                1 => -1234.0,
+                2 => 12.5,
+                6 => 54321.0,
+                _ => unreachable!(),
+            };
+            assert_eq!(parsed.mode, mode);
+            assert_eq!(parsed.grid.data, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn detects_little_and_big_endian_headers_and_payloads() {
+        for little_endian in [true, false] {
+            let bytes = fixture(
+                little_endian,
+                [1, 1, 1],
+                2,
+                [1, 2, 3],
+                [0, 0, 0],
+                [2.0, 3.0, 4.0],
+                [0.0, 0.0, 0.0],
+                &mode_payload(2, little_endian),
+            );
+            let parsed = parse_mrc_detailed(&bytes).expect("valid endian fixture must parse");
+            assert_eq!(parsed.is_little_endian, little_endian);
+            assert_eq!(parsed.grid.data, vec![12.5]);
+        }
+    }
+
+    #[test]
+    fn permutes_axes_and_converts_origin_and_cell_spacing() {
+        let grid = VolumeGrid::new_with_unit(
+            [2, 3, 1],
+            [10.0, 20.0, 30.0],
+            [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]],
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            VolumeLengthUnit::Angstrom,
+            "axis fixture",
+        )
+        .expect("fixture grid must construct");
+        let bytes = write_mrc_with_options(&grid, true, [3, 1, 2]);
+        let parsed = parse_mrc_detailed(&bytes).expect("permuted MRC must parse");
+
+        assert_eq!(parsed.map_axes, [3, 1, 2]);
+        assert_eq!(parsed.grid.dims, [2, 3, 1]);
+        assert_eq!(parsed.grid.data, grid.data);
+        assert_eq!(parsed.grid.origin, grid.origin);
+        assert_eq!(parsed.grid.axis_vectors, grid.axis_vectors);
+    }
+
+    #[test]
+    fn rejects_truncated_header_and_payload() {
+        assert!(matches!(
+            parse_mrc(&[0u8; MRC_HEADER_SIZE - 1]),
+            Err(CompatError::TruncatedData { .. })
+        ));
+        let bytes = fixture(
+            true,
+            [2, 1, 1],
+            2,
+            [1, 2, 3],
+            [0, 0, 0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            &12.5f32.to_le_bytes(),
+        );
+        assert!(matches!(parse_mrc(&bytes), Err(CompatError::TruncatedData { .. })));
+    }
+
+    #[test]
+    fn rejects_unsupported_mode_and_invalid_axis_permutation() {
+        let unsupported = fixture(
+            true,
+            [1, 1, 1],
+            3,
+            [1, 2, 3],
+            [0, 0, 0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            &[],
+        );
+        assert!(matches!(
+            parse_mrc(&unsupported),
+            Err(CompatError::UnsupportedFormat(_))
+        ));
+
+        let invalid_axes = fixture(
+            true,
+            [1, 1, 1],
+            2,
+            [1, 1, 3],
+            [0, 0, 0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            &[],
+        );
+        assert!(matches!(
+            parse_mrc(&invalid_axes),
+            Err(CompatError::InvalidFormat { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_oversized_grid_before_allocating_payload() {
+        let oversized = fixture(
+            true,
+            [(MAX_SAFE_VOXEL_COUNT + 1) as i32, 1, 1],
+            2,
+            [1, 2, 3],
+            [0, 0, 0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            &[],
+        );
+        assert!(matches!(
+            parse_mrc(&oversized),
+            Err(CompatError::SecurityLimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_signature_is_rejected() {
+        let mut bytes = fixture(
+            true,
+            [1, 1, 1],
+            2,
+            [1, 2, 3],
+            [0, 0, 0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            &0.0f32.to_le_bytes(),
+        );
+        bytes[208..212].copy_from_slice(b"NOPE");
+        assert!(matches!(
+            parse_mrc(&bytes),
+            Err(CompatError::InvalidFormat { .. })
+        ));
+    }
 }

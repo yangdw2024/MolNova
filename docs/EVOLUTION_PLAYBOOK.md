@@ -734,3 +734,16 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/mrc.rs` (420 lines), `mol2.rs` (349 lines), or `phi.rs` (315 lines).
+## Run 2027-01-01 — Compat MRC/CCP4 Signature Fix & Test Coverage via `codex-cli` (`molnova-compat::mrc`)
+
+- **Base commit**: `3e1b94e` (`master`, ahead 25 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_56cd75fdc3ba`, `334.3s`, `64,911` tokens, exit `0`), which authored 7 unit tests and uncovered a real production bug (`parse_mrc_detailed` did not validate `bytes[208..212]` `MAP ` signature). Added a minimal 9-line backward-compatible signature guard (allowing `b"MAP "` and legacy zero-filled `[0,0,0,0]`, rejecting corrupted signatures) and verified via background `shell` gates (`task_2b24c8d2eac5` and `task_06d69382712c`).
+- **Changes**:
+  - `crates/molnova-compat/src/mrc.rs` (`+259` lines, CRLF normalized): Added `MAP ` signature validation in `parse_mrc_detailed` and appended `#[cfg(test)] mod tests` with 7 unit tests covering MRC/CCP4 header parsing, LE/BE endian detection, modes 0/1/2/6, `MAPC/MAPR/MAPS` axis permutation, origin/cell spacing, truncation, invalid axes, oversized grid guard, unsupported mode, and invalid signature.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`49 passed; 0 failed; 0 ignored`, `99.95s` total / `5.98s` exec via `task_2b24c8d2eac5`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `21.03s` via `task_06d69382712c`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/mol2.rs` (349 lines), `phi.rs` (315 lines), or `xyz.rs` (261 lines).
