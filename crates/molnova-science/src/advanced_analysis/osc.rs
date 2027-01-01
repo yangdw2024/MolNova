@@ -809,3 +809,206 @@ pub fn write_g16_coupling_bundle(
 //          H-Bond / Halogen-Bond / Chalcogen-Lock Detection
 // ============================================================================
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::ElementIndex;
+    use molnova_core::molecule::UnitCell;
+
+    fn add_ring(mol: &mut Molecule, chain: i8, res_seq: i32, res_name: &str, center: [f64; 3]) {
+        let ri = mol.residues.intern(chain, res_seq, ' ', res_name);
+        let ni = mol.atom_names.intern("C");
+        for k in 0..6 {
+            let angle = k as f64 * std::f64::consts::PI / 3.0;
+            mol.atoms.positions.extend_from_slice(&[
+                center[0] + 1.4 * angle.cos(),
+                center[1] + 1.4 * angle.sin(),
+                center[2],
+            ]);
+            mol.atoms.elements.push(ElementIndex(6));
+            mol.atoms.name_indices.push(ni);
+            mol.atoms.residue_indices.push(ri);
+            mol.atoms.chain_indices.push(chain);
+        }
+    }
+
+    #[test]
+    fn role_and_dimer_labels_are_case_insensitive_and_complete() {
+        let donors = vec!["DON".to_string()];
+        let acceptors = vec!["ACC".to_string()];
+        assert_eq!(match_role(" don_chain ", &donors, &acceptors), OscRole::Donor);
+        assert_eq!(match_role("ACC_tail", &donors, &acceptors), OscRole::Acceptor);
+        assert_eq!(match_role("unknown", &donors, &acceptors), OscRole::Other);
+        assert_eq!(match_role("DON", &donors, &["DON".to_string()]), OscRole::Donor);
+        assert_eq!(DimerKind::DonorAcceptor.label(), "D-A");
+        assert_eq!(DimerKind::DonorDonor.label(), "D-D");
+        assert_eq!(DimerKind::AcceptorAcceptor.label(), "A-A");
+        assert_eq!(DimerKind::Other.label(), "Other");
+    }
+
+    #[test]
+    fn herman_histogram_handles_empty_and_classification_boundaries() {
+        let (s, bins, face, edge) = compute_herman_and_hist(&[]);
+        assert_eq!(s, 0.0);
+        assert_eq!(bins.len(), 18);
+        assert!(bins.iter().all(|v| *v == 0.0));
+        assert_eq!(face, 0.0);
+        assert_eq!(edge, 0.0);
+
+        let (s, bins, face, edge) = compute_herman_and_hist(&[0.0, 30.0, 60.0, 90.0]);
+        assert!((s - 0.25).abs() < 1e-12);
+        assert!((bins.iter().sum::<f64>() - 100.0).abs() < 1e-12);
+        assert_eq!(bins[0], 25.0);
+        assert_eq!(bins[6], 25.0);
+        assert_eq!(bins[12], 25.0);
+        assert_eq!(bins[17], 25.0);
+        assert_eq!(face, 50.0);
+        assert_eq!(edge, 50.0);
+    }
+
+    #[test]
+    fn molecule_core_extraction_filters_small_and_other_components() {
+        let mut mol = Molecule::new();
+        add_ring(&mut mol, 0, 1, "DON", [1.0, 2.0, 3.0]);
+        let small_start = mol.atoms.len();
+        let ri = mol.residues.intern(0, 2, ' ', "DON");
+        let ni = mol.atom_names.intern("C");
+        for k in 0..5 {
+            mol.atoms.positions.extend_from_slice(&[10.0 + k as f64, 0.0, 0.0]);
+            mol.atoms.elements.push(ElementIndex(6));
+            mol.atoms.name_indices.push(ni);
+            mol.atoms.residue_indices.push(ri);
+            mol.atoms.chain_indices.push(0);
+        }
+        let canon = vec![
+            CanonicalMolecule {
+                mol_idx: 7,
+                res_name: "DON".to_string(),
+                res_seq: 1,
+                chain_idx: 0,
+                atoms: (0..6).collect(),
+                heavy_atoms: (0..6).collect(),
+            },
+            CanonicalMolecule {
+                mol_idx: 8,
+                res_name: "DON".to_string(),
+                res_seq: 2,
+                chain_idx: 0,
+                atoms: (small_start..small_start + 5).collect(),
+                heavy_atoms: (small_start..small_start + 5).collect(),
+            },
+        ];
+        let cores = compute_molecule_cores(
+            &mol,
+            &canon,
+            &["DON".to_string()],
+            &[],
+            false,
+        );
+        assert_eq!(cores.len(), 1);
+        assert_eq!(cores[0].mol_idx, 7);
+        assert_eq!(cores[0].label, "DON #1");
+        assert!((cores[0].com[0] - 1.0).abs() < 1e-12);
+        assert!((cores[0].com[1] - 2.0).abs() < 1e-12);
+        assert!((cores[0].com[2] - 3.0).abs() < 1e-12);
+        assert!((cores[0].radius - 1.4).abs() < 1e-12);
+        assert!(cores[0].planarity_ratio.abs() < 1e-8);
+        assert!(cores[0].tilt_deg.abs() < 1e-8);
+    }
+
+    #[test]
+    fn domain_analysis_clamps_voxel_and_preserves_fraction_invariants() {
+        let empty = Molecule::new();
+        let report = analyze_domains_and_percolation(&empty, &[], 0.0);
+        assert_eq!(report.grid_dims, [9, 9, 9]);
+        assert_eq!(report.voxel_size_ang, 1.2);
+        assert_eq!(report.donor_vol_frac, 0.0);
+        assert_eq!(report.acceptor_vol_frac, 0.0);
+        assert!(report.largest_donor_cluster_atoms.is_empty());
+        assert!(report.largest_acceptor_cluster_atoms.is_empty());
+
+        let mut mol = Molecule::new();
+        mol.cell = UnitCell::from_gro_box_nm(&[2.0, 2.0, 2.0]);
+        add_ring(&mut mol, 0, 1, "DON", [2.0, 2.0, 2.0]);
+        add_ring(&mut mol, 0, 2, "ACC", [18.0, 18.0, 18.0]);
+        let cores = vec![
+            MoleculeCoreInfo {
+                mol_idx: 0,
+                label: "DON #1".to_string(),
+                role: OscRole::Donor,
+                com: [2.0, 2.0, 2.0],
+                radius: 1.4,
+                normal: [0.0, 0.0, 1.0],
+                long_axis: [1.0, 0.0, 0.0],
+                planarity_ratio: 0.0,
+                tilt_deg: 0.0,
+                atoms: (0..6).collect(),
+                heavy_unwrapped: Vec::new(),
+            },
+            MoleculeCoreInfo {
+                mol_idx: 1,
+                label: "ACC #2".to_string(),
+                role: OscRole::Acceptor,
+                com: [18.0, 18.0, 18.0],
+                radius: 1.4,
+                normal: [0.0, 0.0, 1.0],
+                long_axis: [1.0, 0.0, 0.0],
+                planarity_ratio: 0.0,
+                tilt_deg: 0.0,
+                atoms: (6..12).collect(),
+                heavy_unwrapped: Vec::new(),
+            },
+        ];
+        let report = analyze_domains_and_percolation(&mol, &cores, 0.0);
+        assert!((1.2..=12.0).contains(&report.voxel_size_ang));
+        assert!(report.donor_vol_frac > 0.0 && report.acceptor_vol_frac > 0.0);
+        assert!(report.donor_vol_frac + report.acceptor_vol_frac <= 1.0);
+        assert_eq!(report.donor_purity, 1.0);
+        assert_eq!(report.acceptor_purity, 1.0);
+        assert!(report.donor_domain_nm > 0.0 && report.acceptor_domain_nm > 0.0);
+    }
+
+    #[test]
+    fn morphology_guards_reject_empty_invalid_and_unmatched_inputs() {
+        let empty = Molecule::new();
+        assert!(compute_osc_morphology(&empty, "DON", "ACC", 4.5, 4.0, false, 1).is_err());
+
+        let mut mol = Molecule::new();
+        add_ring(&mut mol, 0, 1, "OTHER", [0.0, 0.0, 0.0]);
+        let err = compute_osc_morphology(&mol, " ; , ", "\t", 4.5, 4.0, false, 1)
+            .expect_err("empty token lists must be rejected");
+        assert!(err.contains("至少填写"));
+        let err = compute_osc_morphology(&mol, "DON", "ACC", 4.5, 4.0, false, 1)
+            .expect_err("unmatched roles must be rejected");
+        assert!(err.contains("未匹配到"));
+    }
+
+    #[test]
+    fn morphology_end_to_end_reports_dimer_and_finite_normalized_outputs() {
+        let mut mol = Molecule::new();
+        add_ring(&mut mol, 0, 1, "DON", [5.0, 5.0, 5.0]);
+        add_ring(&mut mol, 0, 2, "ACC", [5.0, 5.0, 8.0]);
+        let report = compute_osc_morphology(&mol, "don", "acc", 4.5, 0.0, false, 0)
+            .expect("two nearby six-heavy-atom components should analyze");
+        assert_eq!(report.donor_mol_count, 1);
+        assert_eq!(report.acceptor_mol_count, 1);
+        assert_eq!(report.angle_bin_centers_deg.len(), 18);
+        assert_eq!(report.donor_angle_hist.len(), 18);
+        assert_eq!(report.acceptor_angle_hist.len(), 18);
+        assert!((report.donor_angle_hist.iter().sum::<f64>() - 100.0).abs() < 1e-12);
+        assert!((report.acceptor_angle_hist.iter().sum::<f64>() - 100.0).abs() < 1e-12);
+        assert_eq!(report.da_dimer_count, 1);
+        assert_eq!(report.dd_dimer_count, 0);
+        assert_eq!(report.aa_dimer_count, 0);
+        assert_eq!(report.dimers.len(), 1);
+        assert_eq!(report.heatmap_counts.iter().sum::<f32>(), 1.0);
+        let dimer = &report.dimers[0];
+        assert_eq!(dimer.kind, DimerKind::DonorAcceptor);
+        assert!(dimer.d_min_ang <= 4.5);
+        assert!(dimer.contact_pairs > 0);
+        assert!(dimer.slip_ang.is_finite());
+        assert!(report.domain.voxel_size_ang.is_finite());
+        assert!(report.elapsed_ms.is_finite());
+    }
+}
+
