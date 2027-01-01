@@ -670,3 +670,20 @@
   - `codex-cli` automatically falls back from `pwsh.exe` (error 1920) to `cmd.exe` cleanly and keeps test diffs strictly single-hunk `#[cfg(test)]`-only.
 - **Next milestone candidate**:
   - Dispatch `codex-cli` for `crates/molnova-compat/src/selection_dsl.rs` (820 lines) to cover parser precedence, recursion limits, element/residue/distance predicates, and malformed expression errors.
+## Run 2027-01-01 — Compat Selection DSL Test Coverage via `codex-cli` (`molnova-compat::selection_dsl`)
+
+- **Base commit**: `178aeb0` (`master`, ahead 21 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_6af8e4471097`, `391.5s`, `63,780` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified diff cleanliness, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/selection_dsl.rs` (820 lines) had zero inline unit tests covering operator precedence, parentheses, recursion depth limits, element/residue/atom-name/chain/distance predicates, boolean combinators, empty/whitespace input, or malformed expression errors.
+- **Changes**:
+  - `crates/molnova-compat/src/selection_dsl.rs`: Appended `#[cfg(test)] mod tests` (`+141` lines, CRLF preserved, single hunk at line 821) with 5 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`28 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_6af8e4471097`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_6af8e4471097`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Edge case discovered**:
+  - The selection DSL currently has no positive `index` predicate; `index 2` is rejected as `SelectionError::SyntaxError`. Recorded directly in the new test.
+- **Next milestone candidate**:
+  - Survey remaining untested `>= 350`-line modules in `crates/molnova-compat/src/` and `crates/molnova-io/src/`, and dispatch the highest-ROI slice to `codex-cli`.

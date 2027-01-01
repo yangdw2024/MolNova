@@ -818,3 +818,144 @@ impl Parser {
             .unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{AtomBuffer, ElementIndex, PositionAngstrom};
+
+    fn fixture_molecule() -> Molecule {
+        let mut mol = Molecule::new();
+        let chain_a = mol.chains.intern("A");
+        let chain_b = mol.chains.intern("B");
+        let ala = mol.residues.intern(chain_a, 1, ' ', "ALA");
+        let gly = mol.residues.intern(chain_b, 2, ' ', "GLY");
+        let ca = mol.atom_names.intern("CA");
+        let o = mol.atom_names.intern("O");
+        let n = mol.atom_names.intern("N");
+        let cb = mol.atom_names.intern("CB");
+
+        let mut atoms = AtomBuffer::new(4);
+        atoms
+            .push(PositionAngstrom([0.0, 0.0, 0.0]), ElementIndex(6), ca, ala, chain_a)
+            .unwrap();
+        atoms
+            .push(PositionAngstrom([1.0, 0.0, 0.0]), ElementIndex(8), o, ala, chain_a)
+            .unwrap();
+        atoms
+            .push(PositionAngstrom([3.0, 0.0, 0.0]), ElementIndex(7), n, gly, chain_b)
+            .unwrap();
+        atoms
+            .push(PositionAngstrom([5.0, 0.0, 0.0]), ElementIndex(6), cb, gly, chain_b)
+            .unwrap();
+        mol.atoms = atoms;
+        mol
+    }
+
+    fn selected(expr: &str) -> Vec<usize> {
+        let mol = fixture_molecule();
+        let ast = parse_selection_expr(expr).unwrap();
+        (0..mol.atoms.len())
+            .filter(|&idx| evaluate_selection_bitset(&ast, &mol).contains(idx))
+            .collect()
+    }
+
+    #[test]
+    fn parser_operator_precedence_and_parentheses() {
+        let ast = parse_selection_expr("element C or element N and not chain B").unwrap();
+        assert_eq!(
+            ast,
+            SelectionAst::Or(
+                Box::new(SelectionAst::Element(6)),
+                Box::new(SelectionAst::And(
+                    Box::new(SelectionAst::Element(7)),
+                    Box::new(SelectionAst::Not(Box::new(SelectionAst::Chain("B".into())))),
+                )),
+            )
+        );
+
+        let grouped = parse_selection_expr("(element C or element N) and not chain B").unwrap();
+        assert_eq!(
+            grouped,
+            SelectionAst::And(
+                Box::new(SelectionAst::Or(
+                    Box::new(SelectionAst::Element(6)),
+                    Box::new(SelectionAst::Element(7)),
+                )),
+                Box::new(SelectionAst::Not(Box::new(SelectionAst::Chain("B".into())))),
+            )
+        );
+        assert_eq!(selected("(element C or element N) and not chain B"), vec![0]);
+    }
+
+    #[test]
+    fn recursion_depth_limit_is_enforced() {
+        let nested_not = format!("{}all", "not ".repeat(33));
+        assert_eq!(
+            parse_selection_expr(&nested_not),
+            Err(SelectionError::DepthLimitExceeded)
+        );
+
+        let nested_parentheses = format!("{}all{}", "(".repeat(33), ")".repeat(33));
+        assert_eq!(
+            parse_selection_expr(&nested_parentheses),
+            Err(SelectionError::DepthLimitExceeded)
+        );
+    }
+
+    #[test]
+    fn predicates_cover_element_residue_name_chain_index_and_distance() {
+        assert_eq!(selected("element C"), vec![0, 3]);
+        assert_eq!(selected("resname ALA"), vec![0, 1]);
+        assert_eq!(selected("name C*"), vec![0, 3]);
+        assert_eq!(selected("chain B"), vec![2, 3]);
+        assert_eq!(selected("resid 2"), vec![2, 3]);
+        assert_eq!(selected("resid 2:1"), vec![0, 1, 2, 3]);
+        assert_eq!(selected("x >= 3 and x < 5"), vec![2]);
+        assert_eq!(selected("within 1.1 of name CA"), vec![0, 1]);
+
+        // There is currently no index AST/predicate; preserve the explicit rejection until one is added.
+        assert!(matches!(
+            parse_selection_expr("index 2"),
+            Err(SelectionError::SyntaxError { .. })
+        ));
+    }
+
+    #[test]
+    fn boolean_combinators_evaluate_as_expected() {
+        assert_eq!(selected("element C and not chain B"), vec![0]);
+        assert_eq!(selected("element O or element N"), vec![1, 2]);
+        assert_eq!(selected("not resname ALA"), vec![2, 3]);
+        assert_eq!(selected("none"), Vec::<usize>::new());
+        assert_eq!(selected("all"), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn empty_whitespace_and_malformed_expressions_return_errors() {
+        assert_eq!(parse_selection_expr(""), Err(SelectionError::EmptyExpression));
+        assert_eq!(
+            parse_selection_expr(" \t\r\n "),
+            Err(SelectionError::EmptyExpression)
+        );
+        assert!(matches!(
+            parse_selection_expr("(element C"),
+            Err(SelectionError::UnclosedParenthesis)
+        ));
+        assert!(matches!(
+            parse_selection_expr("element Xx"),
+            Err(SelectionError::SyntaxError { .. })
+        ));
+        assert!(matches!(
+            parse_selection_expr("resid nope"),
+            Err(SelectionError::InvalidNumber(_))
+        ));
+        assert!(matches!(
+            parse_selection_expr("element C element N"),
+            Err(SelectionError::SyntaxError { .. })
+        ));
+        assert!(matches!(
+            parse_selection_expr("name CA; rm -rf"),
+            Err(SelectionError::SyntaxError { .. })
+        ));
+    }
+}
