@@ -602,3 +602,20 @@
   - A minimal in-memory `MockTraj: Trajectory` implementation unlocks fast deterministic unit tests for every trajectory-consuming analysis function without touching fixture files on disk.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-science/src/osc/classification.rs` (549 lines) or `crates/molnova-science/src/advanced_analysis/osc.rs` (811 lines).
+## Run 2027-01-01 — Science OSC Classification Test Coverage via `codex-cli` (`molnova-science::osc::classification`)
+
+- **Base commit**: `a7704fa` (`master`, ahead 17 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_e15b98ddca36`, `472.9s`, `87,196` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified diff cleanliness, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-science/src/osc/classification.rs` (549 lines) had zero inline unit tests covering rule parsing, conflict policies, residue/atom-name matching, prefix handling, solvent/unknown classification, VDW radii, JSON roundtrip, or empty/invalid boundary cases.
+- **Changes**:
+  - `crates/molnova-science/src/osc/classification.rs`: Appended `#[cfg(test)] mod tests` (`+280` lines, CRLF preserved, single hunk at line 550) with 14 unit tests covering all core pure-CPU classification logic and boundary cases. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`62 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_e15b98ddca36`)
+  - `cargo clippy -p molnova-science --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_e15b98ddca36`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - `codex-cli` handles self-contained `#[cfg(test)]`-only vertical slices cleanly with zero unrelated churn and CRLF preservation; verify its diff is a single `#[cfg(test)]` hunk before committing.
+- **Next milestone candidate**:
+  - Dispatch `codex-cli` for `crates/molnova-science/src/advanced_analysis/osc.rs` (811 lines) or `crates/molnova-compat/src/cube.rs` (576 lines).

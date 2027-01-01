@@ -547,3 +547,283 @@ pub fn classify_donor_acceptor(
     let (_labels, report) = classify_osc_labels(mol, &mapping)?;
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+
+    fn molecule_with_atoms(atoms: &[(u8, &str, &str)]) -> Molecule {
+        let mut mol = Molecule::new();
+        for (index, &(element, residue, atom_name)) in atoms.iter().enumerate() {
+            let residue_index = mol.residues.intern(0, index as i32, ' ', residue);
+            let name_index = mol.atom_names.intern(atom_name);
+            mol.atoms
+                .push(
+                    PositionAngstrom([index as f64, 0.0, 0.0]),
+                    ElementIndex(element),
+                    name_index,
+                    residue_index,
+                    0,
+                )
+                .expect("test atom is valid");
+        }
+        mol
+    }
+
+    fn rule(name: &str, component_type: OscComponentType) -> OscClassificationRule {
+        OscClassificationRule {
+            residue_name: name.to_string(),
+            component_type,
+        }
+    }
+
+    #[test]
+    fn component_type_strings_and_aliases_are_complete() {
+        assert_eq!(OscComponentType::Donor.as_str(), "Donor");
+        assert_eq!(OscComponentType::Acceptor.as_str(), "Acceptor");
+        assert_eq!(OscComponentType::Solvent.as_str(), "Solvent");
+        assert_eq!(OscComponentType::Unknown.as_str(), "Unknown");
+        assert_eq!(OscComponentType::parse_label(" DONOR "), Some(OscComponentType::Donor));
+        assert_eq!(OscComponentType::parse_label("d"), Some(OscComponentType::Donor));
+        assert_eq!(OscComponentType::parse_label("A"), Some(OscComponentType::Acceptor));
+        assert_eq!(OscComponentType::parse_label("additive"), Some(OscComponentType::Solvent));
+        assert_eq!(OscComponentType::parse_label("s"), Some(OscComponentType::Solvent));
+        assert_eq!(OscComponentType::parse_label("other"), Some(OscComponentType::Unknown));
+        assert_eq!(OscComponentType::parse_label("not-a-label"), None);
+    }
+
+    #[test]
+    fn default_mapping_and_labels_report_basic_state() {
+        let mapping = OscLabelMapping::default();
+        assert_eq!(mapping.version, 1);
+        assert_eq!(mapping.conflict_policy, OscConflictPolicy::RejectOnConflict);
+        assert!(mapping.is_empty());
+
+        let labels = OscLabels {
+            donor: vec![0],
+            acceptor: vec![1],
+            solvent: Vec::new(),
+            unknown: Vec::new(),
+            atom_labels: vec![OscComponentType::Donor, OscComponentType::Acceptor],
+            donor_vdw_volume_fraction: 0.5,
+            acceptor_vdw_volume_fraction: 0.5,
+            solvent_vdw_volume_fraction: 0.0,
+            unknown_vdw_volume_fraction: 0.0,
+            volume_fraction_definition: VDW_VOLUME_FRACTION_DEFINITION.to_string(),
+        };
+        assert_eq!(labels.total_atoms(), 2);
+        assert!(labels.has_active_layer());
+    }
+
+    #[test]
+    fn csv_preview_accepts_headers_comments_aliases_and_counts_skips() {
+        let preview = preview_osc_rules_csv(
+            "residue_name,component_type\n# comment\n DON , d \nY6,acceptor\nCB,additive\n",
+        )
+        .expect("valid CSV should parse");
+        assert_eq!(preview.rules.len(), 3);
+        assert_eq!(preview.rules[0], rule("DON", OscComponentType::Donor));
+        assert_eq!(preview.rules[1], rule("Y6", OscComponentType::Acceptor));
+        assert_eq!(preview.rules[2], rule("CB", OscComponentType::Solvent));
+        assert_eq!(preview.skipped_rows, 2);
+        assert!(preview.conflicts.is_empty());
+    }
+
+    #[test]
+    fn csv_preview_rejects_empty_invalid_and_ruleless_input() {
+        assert!(matches!(
+            preview_osc_rules_csv("# only a comment\n\n"),
+            Err(OscError::MissingRules(_))
+        ));
+        assert!(matches!(
+            preview_osc_rules_csv("DON"),
+            Err(OscError::InvalidCsv(message)) if message.contains("Line 1")
+        ));
+        assert!(matches!(
+            preview_osc_rules_csv(",donor"),
+            Err(OscError::InvalidCsv(message)) if message.contains("empty residue")
+        ));
+        assert!(matches!(
+            preview_osc_rules_csv("DON,unknown-label"),
+            Err(OscError::InvalidCsv(message)) if message.contains("unknown component_type")
+        ));
+    }
+
+    #[test]
+    fn csv_preview_reports_case_insensitive_conflicts() {
+        let preview = preview_osc_rules_csv("Don,donor\ndon,acceptor").expect("CSV parses");
+        assert_eq!(preview.rules.len(), 2);
+        assert_eq!(preview.conflicts.len(), 1);
+        assert_eq!(preview.conflicts[0].pattern, "don");
+        assert_eq!(preview.conflicts[0].line, 2);
+        assert_eq!(preview.conflicts[0].existing_type, OscComponentType::Donor);
+        assert_eq!(preview.conflicts[0].incoming_type, OscComponentType::Acceptor);
+    }
+
+    #[test]
+    fn rule_resolution_handles_empty_names_and_all_conflict_policies() {
+        let rules = vec![
+            rule("  ", OscComponentType::Donor),
+            rule("don", OscComponentType::Donor),
+            rule("DON", OscComponentType::Acceptor),
+            rule("Y6", OscComponentType::Acceptor),
+        ];
+
+        assert!(matches!(
+            resolve_osc_rules(&rules, OscConflictPolicy::RejectOnConflict),
+            Err(OscError::RuleConflict(_))
+        ));
+        let (first, first_conflicts) =
+            resolve_osc_rules(&rules, OscConflictPolicy::FirstWins).expect("first wins");
+        assert_eq!(first_conflicts.len(), 1);
+        assert_eq!(first, vec![rule("don", OscComponentType::Donor), rule("Y6", OscComponentType::Acceptor)]);
+
+        let (last, last_conflicts) =
+            resolve_osc_rules(&rules, OscConflictPolicy::LastWins).expect("last wins");
+        assert_eq!(last_conflicts.len(), 1);
+        assert_eq!(last, vec![rule("DON", OscComponentType::Acceptor), rule("Y6", OscComponentType::Acceptor)]);
+    }
+
+    #[test]
+    fn classification_uses_exact_then_prefix_then_atom_name_then_unknown() {
+        let mol = molecule_with_atoms(&[
+            (6, "DONOR_CHAIN", "C1"),
+            (7, "Y6", "N1"),
+            (8, "CB", "O1"),
+            (9, "UNMATCHED", "special"),
+        ]);
+        let mapping = OscLabelMapping {
+            version: 1,
+            conflict_policy: OscConflictPolicy::RejectOnConflict,
+            rules: vec![
+                rule("donor_", OscComponentType::Donor),
+                rule("y6", OscComponentType::Acceptor),
+                rule("cb", OscComponentType::Solvent),
+            ],
+            atom_name_rules: vec![OscAtomNameRule {
+                atom_name: " SPECIAL ".to_string(),
+                component_type: OscComponentType::Acceptor,
+            }],
+        };
+        let (labels, report) = classify_osc_labels(&mol, &mapping).expect("classification succeeds");
+        assert_eq!(labels.donor, vec![0]);
+        assert_eq!(labels.acceptor, vec![1, 3]);
+        assert_eq!(labels.solvent, vec![2]);
+        assert!(labels.unknown.is_empty());
+        assert_eq!(report.atom_labels.len(), 4);
+        assert_eq!(report.donor_atom_count, 1);
+        assert_eq!(report.acceptor_atom_count, 2);
+        assert_eq!(report.solvent_atom_count, 1);
+        assert_eq!(report.unknown_atom_count, 0);
+        assert_eq!(report.source_hash, "unhashed");
+        assert!(report.is_valid_osc);
+        assert_eq!(report.method, "user_defined_residue_and_name_rule_mapping");
+        assert!((report.donor_fraction - 0.25).abs() < f64::EPSILON);
+        assert!((report.acceptor_fraction - 0.5).abs() < f64::EPSILON);
+        assert!((report.solvent_fraction - 0.25).abs() < f64::EPSILON);
+        assert!((report.donor_volume_fraction + report.acceptor_volume_fraction + report.solvent_volume_fraction - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn classification_preserves_unknown_and_source_hash_and_reports_active_layer() {
+        let mut mol = molecule_with_atoms(&[(1, "DON", "H"), (53, "???", "I")]);
+        mol.source_sha256 = Some("abc123".to_string());
+        let (labels, report) = classify_osc_labels(
+            &mol,
+            &OscLabelMapping {
+                rules: vec![rule("DON", OscComponentType::Donor)],
+                ..OscLabelMapping::default()
+            },
+        )
+        .expect("donor-only classification succeeds");
+        assert_eq!(labels.donor, vec![0]);
+        assert_eq!(labels.unknown, vec![1]);
+        assert_eq!(report.source_hash, "abc123");
+        assert!(!report.is_valid_osc);
+        assert!(!labels.has_active_layer());
+    }
+
+    #[test]
+    fn classification_rejects_empty_molecule_missing_rules_and_no_active_layer() {
+        let empty = Molecule::new();
+        assert!(matches!(
+            classify_osc_labels(&empty, &OscLabelMapping::default()),
+            Err(OscError::EmptyMolecule)
+        ));
+        let mol = molecule_with_atoms(&[(6, "DON", "C")]);
+        assert!(matches!(
+            classify_osc_labels(&mol, &OscLabelMapping::default()),
+            Err(OscError::MissingRules(message)) if message.contains("automatic element-based guessing")
+        ));
+        assert!(matches!(
+            classify_osc_labels(
+                &mol,
+                &OscLabelMapping { rules: vec![rule("OTHER", OscComponentType::Unknown)], ..OscLabelMapping::default() }
+            ),
+            Err(OscError::MissingRules(message)) if message.contains("0 donor and 0 acceptor")
+        ));
+    }
+
+    #[test]
+    fn atom_name_conflicts_follow_mapping_policy() {
+        let mol = molecule_with_atoms(&[(6, "DON", "C")]);
+        let atom_rules = vec![
+            OscAtomNameRule { atom_name: "C".to_string(), component_type: OscComponentType::Donor },
+            OscAtomNameRule { atom_name: " c ".to_string(), component_type: OscComponentType::Acceptor },
+        ];
+        let base = OscLabelMapping { rules: vec![rule("OTHER", OscComponentType::Unknown)], atom_name_rules: atom_rules.clone(), ..OscLabelMapping::default() };
+        assert!(matches!(classify_osc_labels(&mol, &base), Err(OscError::RuleConflict(_))));
+
+        let first = OscLabelMapping { conflict_policy: OscConflictPolicy::FirstWins, ..base.clone() };
+        assert_eq!(classify_osc_labels(&mol, &first).expect("first wins").0.donor, vec![0]);
+        let last = OscLabelMapping { conflict_policy: OscConflictPolicy::LastWins, ..base };
+        assert_eq!(classify_osc_labels(&mol, &last).expect("last wins").0.acceptor, vec![0]);
+    }
+
+    #[test]
+    fn invalid_dictionary_indices_are_safe_unknowns() {
+        let mut mol = Molecule::new();
+        mol.atoms
+            .push(PositionAngstrom([0.0, 0.0, 0.0]), ElementIndex(6), u32::MAX, -1, 0)
+            .expect("test atom is valid");
+        let mapping = OscLabelMapping { rules: vec![rule("DON", OscComponentType::Donor)], ..OscLabelMapping::default() };
+        assert!(matches!(classify_osc_labels(&mol, &mapping), Err(OscError::MissingRules(message)) if message.contains("0 donor and 0 acceptor")));
+    }
+
+    #[test]
+    fn vdw_radii_cover_known_elements_and_fallback() {
+        assert_eq!(approx_vdw_radius_angstrom(1), 1.20);
+        assert_eq!(approx_vdw_radius_angstrom(6), 1.70);
+        assert_eq!(approx_vdw_radius_angstrom(17), 1.75);
+        assert_eq!(approx_vdw_radius_angstrom(53), 1.98);
+        assert_eq!(approx_vdw_radius_angstrom(0), 1.70);
+        assert_eq!(approx_vdw_radius_angstrom(118), 1.70);
+    }
+
+    #[test]
+    fn mapping_json_round_trip_and_invalid_json_are_reported() {
+        let mapping = OscLabelMapping {
+            version: 7,
+            conflict_policy: OscConflictPolicy::LastWins,
+            rules: vec![rule("Y6", OscComponentType::Acceptor)],
+            atom_name_rules: vec![OscAtomNameRule { atom_name: "N".to_string(), component_type: OscComponentType::Acceptor }],
+        };
+        let json = mapping.to_json().expect("mapping serializes");
+        assert_eq!(OscLabelMapping::from_json(&json).expect("mapping deserializes"), mapping);
+        assert!(matches!(OscLabelMapping::from_json("{"), Err(OscError::PersistenceError(_))));
+    }
+
+    #[test]
+    fn donor_acceptor_compatibility_wrapper_uses_strict_rules() {
+        let mol = molecule_with_atoms(&[(6, "DON", "C"), (7, "ACC", "N")]);
+        let report = classify_donor_acceptor(
+            &mol,
+            &[rule("don", OscComponentType::Donor), rule("acc", OscComponentType::Acceptor)],
+        )
+        .expect("compatibility wrapper succeeds");
+        assert_eq!(report.donor_atom_count, 1);
+        assert_eq!(report.acceptor_atom_count, 1);
+        assert!(report.is_valid_osc);
+    }
+}
