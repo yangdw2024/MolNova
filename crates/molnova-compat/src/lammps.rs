@@ -515,3 +515,115 @@ fn parse_finite_f64(tok: &str, line: usize, field: &str) -> Result<f64, CompatEr
     }
     Ok(v)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_science::trajectory::Trajectory;
+
+    const ORTHOGONAL: &str = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n3\nITEM: BOX BOUNDS pp pp pp\n0.0 10.0\n0.0 20.0\n0.0 30.0\nITEM: ATOMS z id type x y\n3.0 3 2 1.0 2.0\n1.0 1 1 3.0 4.0\n2.0 2 2 5.0 6.0\nITEM: TIMESTEP\n10\nITEM: NUMBER OF ATOMS\n3\nITEM: BOX BOUNDS pp pp pp\n0.0 10.0\n0.0 20.0\n0.0 30.0\nITEM: ATOMS id type xu yu zu\n1 1 7.0 8.0 9.0\n2 2 10.0 11.0 12.0\n3 2 13.0 14.0 15.0\n";
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1.0e-5, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn parses_dynamic_columns_and_remaps_atom_ids_across_frames() {
+        let mut trajectory = read_lammpstrj(ORTHOGONAL).expect("valid orthogonal dump");
+        assert_eq!(trajectory.frame_count(), 2);
+        assert_eq!(trajectory.atom_count(), 3);
+        assert_eq!(trajectory.atom_ids(), &[1, 2, 3]);
+        assert_eq!(trajectory.atom_types(), Some(&[1, 2, 2][..]));
+
+        let first = trajectory.frame(0).expect("first frame");
+        assert_eq!(first.step, 0);
+        assert_eq!(first.time_ps, 0.0);
+        assert_eq!(first.positions.len(), 3);
+        assert_eq!(first.positions[0], [3.0, 4.0, 1.0]);
+        assert_eq!(first.positions[2], [1.0, 2.0, 3.0]);
+
+        let second = trajectory.frame(1).expect("second frame");
+        assert_eq!(second.step, 10);
+        assert_eq!(second.time_ps, 0.01);
+        assert_eq!(second.positions, vec![[7.0, 8.0, 9.0], [10.0, 11.0, 12.0], [13.0, 14.0, 15.0]]);
+        assert!(second.cell.is_some());
+    }
+
+    #[test]
+    fn converts_triclinic_tilts_and_scaled_coordinates_at_boundaries() {
+        let dump = "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n3\nITEM: BOX BOUNDS xy xz yz pp pp pp\n-2.0 13.0 -2.0\n-1.0 8.5 -0.5\n1.0 7.0 0.5\nITEM: ATOMS id type xs ys zs\n3 2 1.0 1.0 1.0\n1 1 0.0 0.0 0.0\n2 1 0.5 0.5 0.5\n";
+        let mut trajectory = read_lammpstrj(dump).expect("valid triclinic dump");
+        let frame = trajectory.frame(0).expect("triclinic frame");
+        let cell = frame.cell.expect("triclinic cell");
+
+        // The bounding-box correction gives origin [0.5, -1, 1] and vectors
+        // a=[12.5,0,0], b=[-2,9,0], c=[-0.5,0.5,6].
+        assert_close(cell.a as f32, 12.5);
+        assert_close(cell.b as f32, (-2.0f64).hypot(9.0) as f32);
+        assert_close(cell.c as f32, (0.5f64 * 0.5 + 0.5 * 0.5 + 36.0).sqrt() as f32);
+        assert_eq!(frame.positions[0], [0.5, -1.0, 1.0]);
+        assert_eq!(frame.positions[2], [10.5, 8.5, 7.0]);
+        assert_eq!(frame.positions[1], [5.5, 3.75, 4.0]);
+    }
+
+    #[test]
+    fn distinguishes_scaled_and_unwrapped_coordinates() {
+        let scaled = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n-1.0 9.0\n2.0 12.0\n3.0 13.0\nITEM: ATOMS id xs ys zs\n1 0.25 0.5 0.75\n";
+        let unwrapped = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n-1.0 9.0\n2.0 12.0\n3.0 13.0\nITEM: ATOMS id xsu ysu zsu\n1 2.25 -0.5 1.75\n";
+
+        let mut scaled_trajectory = read_lammpstrj(scaled).expect("scaled coordinates");
+        let mut unwrapped_trajectory = read_lammpstrj(unwrapped).expect("unwrapped scaled coordinates");
+        assert_eq!(
+            scaled_trajectory.frame(0).expect("scaled frame").positions[0],
+            [1.5, 7.0, 10.5]
+        );
+        assert_eq!(
+            unwrapped_trajectory.frame(0).expect("unwrapped frame").positions[0],
+            [21.5, -3.0, 20.5]
+        );
+    }
+
+    #[test]
+    fn resolves_explicit_element_mapping_and_rejects_implicit_or_partial_mapping() {
+        let trajectory = read_lammpstrj(ORTHOGONAL).expect("typed dump");
+        let mut map = LammpsTypeMap::new();
+        map.insert_symbol(1, "C").expect("carbon mapping");
+        map.insert_symbol(2, "Cl").expect("chlorine mapping");
+        let elements = trajectory.resolve_elements(&map).expect("complete mapping");
+        assert_eq!(elements.iter().map(|element| element.atomic_number()).collect::<Vec<_>>(), vec![6, 17, 17]);
+
+        let mut partial = LammpsTypeMap::new();
+        partial.insert(1, ElementIndex::from_symbol_checked("N").expect("nitrogen"));
+        let error = trajectory.resolve_elements(&partial).expect_err("partial mapping");
+        assert!(error.to_string().contains("type 2"));
+        assert!(LammpsTypeMap::new().insert_symbol(1, "NotAnElement").is_err());
+
+        let no_type = ORTHOGONAL.replace("z id type x y", "z id x y");
+        let no_type_trajectory = read_lammpstrj(&no_type).expect("untagged dump");
+        let error = no_type_trajectory
+            .resolve_elements(&map)
+            .expect_err("missing type column");
+        assert!(error.to_string().contains("lacks 'type' column"));
+    }
+
+    #[test]
+    fn rejects_empty_malformed_truncated_and_inconsistent_input() {
+        assert!(matches!(read_lammpstrj(" \n\t"), Err(CompatError::EmptyContent)));
+        assert!(read_lammpstrj("ITEM: TIMESTEP\n0\n").is_err());
+        assert!(read_lammpstrj(&ORTHOGONAL.replace("3\nITEM: BOX BOUNDS", "0\nITEM: BOX BOUNDS")).is_err());
+        assert!(read_lammpstrj(&ORTHOGONAL.replace("3.0 3 2 1.0 2.0", "3.0 1 2 1.0 2.0")).is_err());
+        assert!(read_lammpstrj(&ORTHOGONAL.replace("3.0 3 2 1.0 2.0", "3.0 3 2 NaN 2.0")).is_err());
+        assert!(read_lammpstrj(&ORTHOGONAL.replace("13.0 14.0 15.0", "13.0 14.0")).is_err());
+        assert!(read_lammpstrj(&ORTHOGONAL.replace("1 1 7.0 8.0 9.0", "1 1 7.0 8.0 9.0\n1 2 10.0 11.0 12.0")).is_err());
+    }
+
+    #[test]
+    fn enforces_frame_boundary_invariants() {
+        let mut trajectory = read_lammpstrj(ORTHOGONAL).expect("valid dump");
+        assert!(matches!(trajectory.frame(2), Err(TrajectoryError::FrameOutOfBounds { index: 2, total: 2 })));
+
+        let changed_id = ORTHOGONAL.replace("3 2 13.0 14.0 15.0", "4 2 13.0 14.0 15.0");
+        let error = read_lammpstrj(&changed_id).expect_err("changed atom ID set");
+        assert!(error.to_string().contains("atom ID set differs"));
+    }
+}

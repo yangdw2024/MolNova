@@ -653,3 +653,20 @@
   - When `codex-cli` hits quota limits, fall back immediately to direct execution without stalling the scheduled iteration.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/lammps.rs` (517 lines) or `crates/molnova-compat/src/selection_dsl.rs` (820 lines).
+## Run 2027-01-01 — Compat LAMMPS Dump/Data Test Coverage via `codex-cli` (`molnova-compat::lammps`)
+
+- **Base commit**: `b509cb4` (`master`, ahead 20 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_e577151dc1cd`, `551.4s`, `83,772` tokens, exit `0`) after quota reset to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified diff cleanliness, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/lammps.rs` (517 lines) had zero inline unit tests covering LAMMPS dump/data parsing, triclinic box tilt conversions, atom ID remapping, scaled/unwrapped coordinates, element type mapping, malformed/empty error guards, or frame boundary invariants.
+- **Changes**:
+  - `crates/molnova-compat/src/lammps.rs`: Appended `#[cfg(test)] mod tests` (`+112` lines, single hunk at line 518) with 6 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`23 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_e577151dc1cd`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_e577151dc1cd`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - `codex-cli` automatically falls back from `pwsh.exe` (error 1920) to `cmd.exe` cleanly and keeps test diffs strictly single-hunk `#[cfg(test)]`-only.
+- **Next milestone candidate**:
+  - Dispatch `codex-cli` for `crates/molnova-compat/src/selection_dsl.rs` (820 lines) to cover parser precedence, recursion limits, element/residue/distance predicates, and malformed expression errors.
