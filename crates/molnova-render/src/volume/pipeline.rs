@@ -796,4 +796,77 @@ fn build_slice_quad(grid: &VolumeGrid, axis: SliceAxis, coord_norm: f32) -> [Vol
         },
     ]
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    fn make_grid(dims: [usize; 3], origin: [f64; 3], axes: [[f64; 3]; 3]) -> VolumeGrid {
+        let count = dims[0] * dims[1] * dims[2];
+        VolumeGrid::new(dims, origin, axes, vec![0.0; count], "slice_quad_test").unwrap()
+    }
+
+    #[test]
+    fn slice_vertex_and_uniform_layouts_match_shader_contract() {
+        assert_eq!(std::mem::size_of::<VolumeSliceVertex>(), 20);
+        assert_eq!(std::mem::size_of::<SliceUniforms>(), 16);
+        assert_eq!(std::mem::align_of::<SliceUniforms>(), 4);
+    }
+
+    #[test]
+    fn build_slice_quad_handles_axes_clamping_and_uvs() {
+        let grid = make_grid(
+            [5, 4, 3],
+            [1.0, 2.0, 3.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        );
+        let expected_uvs = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+
+        // X slice at 0.5 -> x = 1.0 + 0.5 * 4.0 = 3.0
+        let qx = build_slice_quad(&grid, SliceAxis::X, 0.5);
+        for (v, uv) in qx.iter().zip(expected_uvs) {
+            assert!((v.position[0] - 3.0).abs() < 1e-6);
+            assert_eq!(v.uv, uv);
+        }
+        assert_eq!(qx[0].position, [3.0, 2.0, 3.0]);
+        assert_eq!(qx[2].position, [3.0, 5.0, 5.0]);
+
+        // Y slice at 0.5 -> y = 2.0 + 0.5 * 3.0 = 3.5
+        let qy = build_slice_quad(&grid, SliceAxis::Y, 0.5);
+        for v in &qy {
+            assert!((v.position[1] - 3.5).abs() < 1e-6);
+        }
+        assert_eq!(qy[0].position, [1.0, 3.5, 3.0]);
+        assert_eq!(qy[2].position, [5.0, 3.5, 5.0]);
+
+        // Z slice clamped at < 0.0 and > 1.0
+        let qz_low = build_slice_quad(&grid, SliceAxis::Z, -2.0);
+        assert_eq!(qz_low[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(qz_low[2].position, [5.0, 5.0, 3.0]);
+
+        let qz_high = build_slice_quad(&grid, SliceAxis::Z, 5.0);
+        assert_eq!(qz_high[0].position, [1.0, 2.0, 5.0]);
+        assert_eq!(qz_high[2].position, [5.0, 5.0, 5.0]);
+    }
+
+    #[test]
+    fn build_slice_quad_supports_triclinic_basis_vectors() {
+        let grid = make_grid(
+            [3, 3, 3],
+            [0.0, 0.0, 0.0],
+            [[2.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.5, 3.0]],
+        );
+        // Z slice at 1.0 -> fz = 2.0, offset = (0.0, 1.0, 6.0)
+        let qz = build_slice_quad(&grid, SliceAxis::Z, 1.0);
+        assert_eq!(qz[0].position, [0.0, 1.0, 6.0]); // (0, 0, 2)
+        assert_eq!(qz[1].position, [4.0, 1.0, 6.0]); // (2, 0, 2)
+        assert_eq!(qz[2].position, [6.0, 5.0, 6.0]); // (2, 2, 2)
+        assert_eq!(qz[5].position, [2.0, 5.0, 6.0]); // (0, 2, 2)
+    }
+}

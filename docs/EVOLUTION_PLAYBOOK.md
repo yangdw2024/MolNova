@@ -551,3 +551,20 @@
   - MSVC `link.exe` on `molnova-render` test binary can consume ~1.1 GB RAM and ~2.5 min under load; using `agent_dispatch_task(agent="shell", timeout_ms=300000)` prevents gateway drops cleanly.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-render/src/volume/pipeline.rs` (799 lines).
+## Run 2026-12-31 — Render Volume Pipeline Test Coverage: Slice Quad & Shader Layouts (`molnova-render::volume::pipeline`)
+
+- **Base commit**: `9a55921` (`master`, ahead 14 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-render --lib` via background `shell` task (`task_ff116b8bf120`) to avoid MCP gateway deadline timeouts.
+- **Diagnosis**:
+  - `crates/molnova-render/src/volume/pipeline.rs` (800 lines) had zero inline unit tests covering `VolumeSliceVertex`/`SliceUniforms` WGSL layout sizes or `build_slice_quad` across orthogonal/clamped/triclinic volume grids.
+- **Changes**:
+  - `crates/molnova-render/src/volume/pipeline.rs`: Added `#[cfg(test)] mod tests` with 3 unit tests (`slice_vertex_and_uniform_layouts_match_shader_contract`, `build_slice_quad_handles_axes_clamping_and_uvs`, `build_slice_quad_supports_triclinic_basis_vectors`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1` -> **PASS** (`57 passed; 0 failed; 1 ignored`, `57.98s` total / `9.85s` exec via background `shell` task `task_ff116b8bf120`; ignored test is the existing `release perf gate` `gate3_300k_fast_path_50_frames`)
+  - `cargo clippy -p molnova-render --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `14.77s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Every source file `>= 350` lines in both `molnova-core` and `molnova-render` now has inline `#[cfg(test)]` coverage.
+- **Next milestone candidate**:
+  - Shift focus to untested high-LOC modules in `molnova-science` (`volumetric_analysis.rs`, `advanced_analysis/md_metrics.rs`, `osc/classification.rs`, `advanced_analysis/osc.rs`) or `molnova-compat` (`cube.rs`, `lammps.rs`, `mrc.rs`, `trr.rs`, `selection_dsl.rs`).
