@@ -636,3 +636,20 @@
   - Every source file `>= 350` lines across `molnova-core`, `molnova-render`, and `molnova-science` now has inline `#[cfg(test)]` coverage.
 - **Next milestone candidate**:
   - Shift focus to `molnova-compat` untested high-LOC modules: dispatch `codex-cli` for `crates/molnova-compat/src/cube.rs` (576 lines), `crates/molnova-compat/src/lammps.rs` (517 lines), or `crates/molnova-compat/src/selection_dsl.rs` (820 lines).
+## Run 2027-01-01 — Compat Gaussian CUBE Test Coverage (`molnova-compat::cube`)
+
+- **Base commit**: `db46e3e` (`master`, ahead 19 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Prior queued `codex-cli` task (`task_85bbea0c46aa`) hit usage limit (`try again at 5:06 AM`) with zero changes; fell back to direct implementation + background `shell` gates (`task_11006129d3d2` and `task_32e5cf35a11c`).
+- **Diagnosis**:
+  - `crates/molnova-compat/src/cube.rs` (577 lines) had zero inline unit tests covering Bohr↔Å scaling, negative-`N_i` Ångström mode, `natoms < 0` MO multi-line headers, malformed/truncated/non-finite error guards, security limits (`natoms > 10M` and `total_voxels > MAX_SAFE_VOXEL_COUNT`), `write_cube` roundtrip, or `parse_cube_streaming_to_disk` Welford statistics.
+- **Changes**:
+  - `crates/molnova-compat/src/cube.rs`: Appended `#[cfg(test)] mod tests` (`+156` lines) with 5 unit tests (`parse_and_write_cube_roundtrip_bohr_and_angstrom`, `parse_cube_handles_negative_natoms_mo_header_and_multi_line_indices`, `parse_cube_rejects_empty_truncated_and_non_finite_inputs`, `parse_cube_enforces_atom_and_voxel_security_limits`, `parse_cube_streaming_to_disk_matches_in_memory_and_cleans_up`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`17 passed; 0 failed; 0 ignored`, `91.83s` total / `7.32s` exec via background `shell` task `task_11006129d3d2`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `23.08s` via `task_32e5cf35a11c`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - When `codex-cli` hits quota limits, fall back immediately to direct execution without stalling the scheduled iteration.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/lammps.rs` (517 lines) or `crates/molnova-compat/src/selection_dsl.rs` (820 lines).

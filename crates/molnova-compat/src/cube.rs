@@ -574,3 +574,159 @@ pub fn write_cube(data: &CubeData) -> String {
 
     String::from_utf8(out).unwrap_or_default()
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_CUBE_BOHR: &str = "Water density
+Created by MolNova test
+    1    1.000000    2.000000    3.000000
+    2    0.500000    0.000000    0.000000
+    2    0.000000    0.500000    0.000000
+    2    0.000000    0.000000    0.500000
+    8    8.000000    0.000000    1.000000    2.000000
+  1.00000E-01  2.00000E-01  3.00000E-01  4.00000E-01  5.00000E-01  6.00000E-01
+  7.00000E-01  8.00000E-01
+";
+
+    #[test]
+    fn parse_and_write_cube_roundtrip_bohr_and_angstrom() {
+        let parsed = parse_cube(SAMPLE_CUBE_BOHR).expect("sample Bohr CUBE parses");
+        assert_eq!(parsed.title, "Water density");
+        assert_eq!(parsed.comment, "Created by MolNova test");
+        assert_eq!(parsed.grid.dims, [2, 2, 2]);
+        assert!((parsed.grid.origin[0] - BOHR_TO_ANGSTROM).abs() < 1e-6);
+        assert!((parsed.grid.axis_vectors[1][1] - 0.5 * BOHR_TO_ANGSTROM).abs() < 1e-6);
+        assert_eq!(parsed.atoms.len(), 1);
+        assert_eq!(parsed.atoms[0].atomic_number, 8);
+        assert!((parsed.atoms[0].position[2] - 2.0 * BOHR_TO_ANGSTROM).abs() < 1e-6);
+        assert_eq!(parsed.grid.data.len(), 8);
+
+        let exported = write_cube(&parsed);
+        let reparsed = parse_cube(&exported).expect("exported CUBE reparses");
+        assert_eq!(reparsed.grid.dims, parsed.grid.dims);
+        assert_eq!(reparsed.atoms.len(), 1);
+        for (a, b) in parsed.grid.data.iter().zip(reparsed.grid.data.iter()) {
+            assert!((a - b).abs() < 1e-5);
+        }
+
+        // Negative grid dimensions indicate Ångström (no Bohr scaling)
+        let ang_cube = "Angstrom Cube
+No scaling
+    1    1.0    2.0    3.0
+   -2    0.5    0.0    0.0
+   -2    0.0    0.5    0.0
+   -2    0.0    0.0    0.5
+    6    6.0    1.5    2.5    3.5
+0.0 1.0 2.0 3.0 4.0 5.0 6.0 7.0
+";
+        let ang = parse_cube(ang_cube).expect("Angstrom CUBE parses");
+        assert_eq!(ang.grid.origin, [1.0, 2.0, 3.0]);
+        assert_eq!(ang.grid.axis_vectors[0], [0.5, 0.0, 0.0]);
+        assert_eq!(ang.atoms[0].position, [1.5, 2.5, 3.5]);
+    }
+
+    #[test]
+    fn parse_cube_handles_negative_natoms_mo_header_and_multi_line_indices() {
+        let mo_cube = "MO Cube
+Two orbitals
+   -1    0.0    0.0    0.0
+    2    1.0    0.0    0.0
+    1    0.0    1.0    0.0
+    2    0.0    0.0    1.0
+    1    1.0    0.0    0.0    0.0
+    2   12
+   13
+  1.0  99.0  2.0  99.0  3.0  99.0  4.0  99.0
+";
+        let parsed = parse_cube(mo_cube).expect("MO CUBE parses");
+        assert_eq!(parsed.orbital_index, Some(12));
+        assert_eq!(parsed.orbital_indices, vec![12, 13]);
+        assert_eq!(parsed.grid.data, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn parse_cube_rejects_empty_truncated_and_non_finite_inputs() {
+        assert!(matches!(parse_cube("   
+	 "), Err(CompatError::EmptyContent)));
+        assert!(matches!(parse_cube("only title"), Err(CompatError::TruncatedData { .. })));
+
+        let zero_dim = "t
+c
+0 0 0 0
+0 1 0 0
+1 0 1 0
+1 0 0 1
+1.0
+";
+        assert!(matches!(parse_cube(zero_dim), Err(CompatError::InvalidFormat { .. })));
+
+        let nan_val = "t
+c
+0 0 0 0
+2 1 0 0
+1 0 1 0
+1 0 0 1
+NaN 1.0
+";
+        assert!(matches!(parse_cube(nan_val), Err(CompatError::InvalidFormat { .. })));
+
+        let short_scalars = "t
+c
+0 0 0 0
+2 1 0 0
+2 0 1 0
+1 0 0 1
+1.0 2.0
+";
+        assert!(matches!(parse_cube(short_scalars), Err(CompatError::TruncatedData { .. })));
+    }
+
+    #[test]
+    fn parse_cube_enforces_atom_and_voxel_security_limits() {
+        let too_many_atoms = "t
+c
+10000001 0 0 0
+2 1 0 0
+2 0 1 0
+2 0 0 1
+";
+        assert!(matches!(
+            parse_cube(too_many_atoms),
+            Err(CompatError::SecurityLimitExceeded(_))
+        ));
+
+        let giant_dims = "t
+c
+0 0 0 0
+1000 1 0 0
+1000 0 1 0
+1000 0 0 1
+";
+        assert!(matches!(
+            parse_cube(giant_dims),
+            Err(CompatError::SecurityLimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn parse_cube_streaming_to_disk_matches_in_memory_and_cleans_up() {
+        let tmp_dir = std::env::temp_dir();
+        let cube_path = tmp_dir.join(format!("molnova_cube_test_{}.cub", std::process::id()));
+        let bin_path = tmp_dir.join(format!("molnova_cube_test_{}.bin", std::process::id()));
+        std::fs::write(&cube_path, SAMPLE_CUBE_BOHR).expect("write temp cube");
+
+        let in_mem = parse_cube(SAMPLE_CUBE_BOHR).expect("in-memory parse");
+        let streamed =
+            parse_cube_streaming_to_disk(&cube_path, &bin_path).expect("streaming parse");
+
+        assert_eq!(streamed.grid.dims, in_mem.grid.dims);
+        assert!((streamed.grid.min_value - 0.1).abs() < 1e-6);
+        assert!((streamed.grid.max_value - 0.8).abs() < 1e-6);
+        assert!((streamed.grid.mean_value - 0.45).abs() < 1e-5);
+        assert!(streamed.grid.std_dev > 0.2);
+
+        let _ = std::fs::remove_file(&cube_path);
+        let _ = std::fs::remove_file(&bin_path);
+    }
+}
