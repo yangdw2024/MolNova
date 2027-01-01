@@ -392,3 +392,149 @@ fn compute_gradient_normal_frac(grid: &VolumeGrid, frac: [f64; 3]) -> [f32; 3] {
 // GPU Volume Render Pipeline (WGSL: shaders/volume.wgsl)
 // -------------------------------------------------------------------------------------------------
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_radial_grid(dims: [usize; 3], center: [f64; 3]) -> VolumeGrid {
+        let [nx, ny, nz] = dims;
+        let mut data = Vec::with_capacity(nx * ny * nz);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let dx = ix as f64 - center[0];
+                    let dy = iy as f64 - center[1];
+                    let dz = iz as f64 - center[2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    data.push((-r2 / 4.0).exp() as f32);
+                }
+            }
+        }
+        VolumeGrid::new(
+            dims,
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            data,
+            "radial_test",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn degenerate_grid_and_uniform_field_produce_empty_mesh() {
+        let thin = VolumeGrid::new(
+            [1, 4, 4],
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![0.5; 16],
+            "thin",
+        )
+        .unwrap();
+        let res = extract_isosurface_chunked(
+            &thin,
+            &VolumeRenderSettings::default(),
+            4,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            None,
+        );
+        assert!(res.chunks.is_empty());
+        assert_eq!(res.total_triangles, 0);
+        assert_eq!(res.total_gpu_bytes, 0);
+        assert!(!res.budget_reached);
+        assert!(!res.cancelled);
+
+        let uniform = VolumeGrid::new(
+            [5, 5, 5],
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![1.0; 125],
+            "uniform",
+        )
+        .unwrap();
+        let mesh = extract_isosurface(&uniform, 0.5);
+        assert_eq!(mesh.triangle_count(), 0);
+        assert_eq!(mesh.vertex_count(), 0);
+        assert_eq!(mesh.estimated_gpu_bytes(), 0);
+    }
+
+    #[test]
+    fn sphere_isosurface_extracts_valid_vertices_and_outward_unit_normals() {
+        let grid = make_radial_grid([11, 11, 11], [5.0, 5.0, 5.0]);
+        let mesh = extract_isosurface(&grid, 0.5);
+
+        assert!(mesh.triangle_count() > 20);
+        assert_eq!(mesh.vertex_count(), mesh.indices.len());
+        assert_eq!(mesh.normals.len(), mesh.vertices.len());
+        assert_eq!(mesh.isovalue, 0.5);
+        let expected_bytes = mesh.vertices.len() * std::mem::size_of::<VolumeMeshVertex>()
+            + mesh.indices.len() * std::mem::size_of::<u32>();
+        assert_eq!(mesh.estimated_gpu_bytes(), expected_bytes);
+
+        for (&v, &n) in mesh.vertices.iter().zip(mesh.normals.iter()) {
+            assert!(v[0] >= 0.0 && v[0] <= 10.0);
+            assert!(v[1] >= 0.0 && v[1] <= 10.0);
+            assert!(v[2] >= 0.0 && v[2] <= 10.0);
+            let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((nlen - 1.0).abs() < 1e-3, "non-unit normal length: {nlen}");
+            let dot = n[0] * (v[0] - 5.0) + n[1] * (v[1] - 5.0) + n[2] * (v[2] - 5.0);
+            assert!(dot > 0.0, "expected outward normal, got dot={dot}");
+        }
+    }
+
+    #[test]
+    fn chunked_extraction_enforces_vram_budget_and_cancellation() {
+        let grid = make_radial_grid([11, 11, 11], [5.0, 5.0, 5.0]);
+        let settings = VolumeRenderSettings {
+            isovalue: 0.5,
+            ..Default::default()
+        };
+        let bytes_per_tri =
+            3 * std::mem::size_of::<VolumeMeshVertex>() + 3 * std::mem::size_of::<u32>();
+
+        let capped = extract_isosurface_chunked(&grid, &settings, 4, 5 * bytes_per_tri, None);
+        assert!(capped.budget_reached);
+        assert!(!capped.cancelled);
+        assert_eq!(capped.total_triangles, 5);
+        assert_eq!(capped.total_gpu_bytes, 5 * bytes_per_tri);
+        assert_eq!(capped.merge_mesh(0.5).triangle_count(), 5);
+
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled = extract_isosurface_chunked(
+            &grid,
+            &settings,
+            4,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            Some(&cancel_flag),
+        );
+        assert!(cancelled.cancelled);
+        assert!(cancelled.chunks.is_empty());
+        assert_eq!(cancelled.total_triangles, 0);
+        assert_eq!(cancelled.total_gpu_bytes, 0);
+    }
+
+    #[test]
+    fn clip_range_restricts_isosurface_geometry() {
+        let grid = make_radial_grid([11, 11, 11], [5.0, 5.0, 5.0]);
+        let full = extract_isosurface(&grid, 0.5);
+        let settings = VolumeRenderSettings {
+            isovalue: 0.5,
+            clip_min: [0.5, 0.0, 0.0],
+            clip_max: [1.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let clipped = extract_isosurface_chunked(
+            &grid,
+            &settings,
+            4,
+            DEFAULT_VOLUME_VRAM_BUDGET_BYTES,
+            None,
+        )
+        .merge_mesh(0.5);
+
+        assert!(clipped.triangle_count() > 0);
+        assert!(clipped.triangle_count() < full.triangle_count());
+        for &v in &clipped.vertices {
+            assert!(v[0] >= 4.9, "vertex escaped X clip plane: {}", v[0]);
+        }
+    }
+}

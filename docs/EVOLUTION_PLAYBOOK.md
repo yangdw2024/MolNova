@@ -483,3 +483,20 @@
   - All 6 submodules of `molnova-core::storage` (`cache.rs`, `format.rs`, `tile.rs`, `directory.rs`, `writer.rs`, `reader.rs`) now have inline unit test suites covering roundtrips, bounds, overflow, and CRC32 corruption paths.
 - **Next milestone candidate**:
   - Shift focus to untested high-LOC modules in `molnova-render` (e.g., `crates/molnova-render/src/volume/pipeline.rs`, `crates/molnova-render/src/colors.rs`, `crates/molnova-render/src/bonds.rs`, or `crates/molnova-render/src/volume/isosurface.rs`).
+## Run 2026-12-31 — Render Volume Test Coverage: Unit Tests for Marching Cubes Isosurface (`molnova-render::volume::isosurface`)
+
+- **Base commit**: `67fcf9e` (`master`, ahead 10 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-render --lib` via background `shell` task (`task_c92c098827f1`) to avoid MCP gateway deadline timeouts during crate compilation.
+- **Diagnosis**:
+  - `crates/molnova-render/src/volume/isosurface.rs` (395 lines) had zero inline unit tests covering degenerate/uniform volume grids, radial sphere extraction & outward unit gradient normals, VRAM budget capping & cooperative cancellation, or clip-plane restriction.
+- **Changes**:
+  - `crates/molnova-render/src/volume/isosurface.rs`: Added `#[cfg(test)] mod tests` with 4 unit tests (`degenerate_grid_and_uniform_field_produce_empty_mesh`, `sphere_isosurface_extracts_valid_vertices_and_outward_unit_normals`, `chunked_extraction_enforces_vram_budget_and_cancellation`, `clip_range_restricts_isosurface_geometry`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1` -> **PASS** (`41 passed; 0 failed; 1 ignored`, `9.30s` via background `shell` task `task_c92c098827f1`; ignored test is the existing `release perf gate` `gate3_300k_fast_path_50_frames`)
+  - `cargo clippy -p molnova-render --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `16.80s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.14s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - Dispatching `molnova-render` tests via background `shell` avoids synchronous MCP timeouts while warming the incremental build cache; subsequent `cargo clippy` finishes in ~17s.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-render/src/colors.rs` (779 lines) or `crates/molnova-render/src/bonds.rs` (651 lines) or `crates/molnova-render/src/volume/mesh.rs` (585 lines).
