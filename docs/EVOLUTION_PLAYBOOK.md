@@ -687,3 +687,20 @@
   - The selection DSL currently has no positive `index` predicate; `index 2` is rejected as `SelectionError::SyntaxError`. Recorded directly in the new test.
 - **Next milestone candidate**:
   - Survey remaining untested `>= 350`-line modules in `crates/molnova-compat/src/` and `crates/molnova-io/src/`, and dispatch the highest-ROI slice to `codex-cli`.
+## Run 2027-01-01 — Compat Format Registry Test Coverage (`molnova-compat::registry`)
+
+- **Base commit**: `4036a56` (`master`, ahead 22 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Prior queued `codex-cli` task (`task_e8b9be26cee9`) hit usage limit (`try again at 11:13 AM`) with zero changes; fell back to direct implementation + background `shell` gates (`task_9b0311e9fb75` and `task_158e3f746986`).
+- **Diagnosis**:
+  - `crates/molnova-compat/src/registry.rs` (822 lines) had zero inline unit tests covering the 19-format registry, binary magic precedence (`TRR` BE/LE `1993`, `DCD` `CORD`, `MRC` `MAP `), text signature detection, case-insensitive extension fallback, capability matrix, cancellation (`AtomicBool`), unknown-format errors, or XYZ import dispatch.
+- **Changes**:
+  - `crates/molnova-compat/src/registry.rs`: Appended `#[cfg(test)] mod tests` (`+189` lines) with 5 unit tests (`registered_formats_and_summary_cover_all_known_formats`, `detect_with_magic_prefers_binary_signatures_over_extension`, `detect_text_signatures_and_extension_fallback`, `capabilities_reflect_format_contract`, `import_helpers_handle_cancel_unknown_and_xyz_dispatch`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`33 passed; 0 failed; 0 ignored`, `47.11s` total / `5.91s` exec via background `shell` task `task_9b0311e9fb75`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `36.55s` via `task_158e3f746986`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - `ParseSummary` exposes `atom_count` (not `atoms_parsed`); keep progress closures non-overlapping across sequential mutable borrows.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/trr.rs` (677 lines) or `crates/molnova-compat/src/macros.rs` (504 lines).

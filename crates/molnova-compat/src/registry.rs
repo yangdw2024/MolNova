@@ -819,3 +819,192 @@ pub fn import_molecule_cancellable(
         }),
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_io::streaming::MoleculeSink;
+
+    #[test]
+    fn registered_formats_and_summary_cover_all_known_formats() {
+        let formats = FormatRegistry::registered_formats();
+        assert_eq!(formats.len(), 19);
+        assert!(formats.iter().all(|f| f.id != SupportedFormat::Unknown));
+        assert!(formats.iter().all(|f| !f.display_name.is_empty()));
+        assert!(formats.iter().all(|f| !f.extensions.is_empty()));
+        assert!(formats
+            .iter()
+            .all(|f| f.support_status == FormatSupportStatus::Supported));
+
+        let summary = FormatRegistry::supported_formats_summary();
+        assert!(summary.contains("PDB (Protein Data Bank)"));
+        assert!(summary.contains("CUBE (Gaussian Volumetric Cube)"));
+        assert!(summary.contains("XSF/AXSF"));
+        assert!(!summary.contains("Unknown Format"));
+    }
+
+    #[test]
+    fn detect_with_magic_prefers_binary_signatures_over_extension() {
+        let trr_be = 1993u32.to_be_bytes();
+        assert_eq!(
+            FormatRegistry::detect_with_magic(Some("txt"), &trr_be, None),
+            SupportedFormat::Trr
+        );
+        let trr_le = 1993u32.to_le_bytes();
+        assert_eq!(
+            FormatRegistry::detect_with_magic(Some(".dat"), &trr_le, None),
+            SupportedFormat::Trr
+        );
+
+        let mut dcd = [0u8; 8];
+        dcd[..4].copy_from_slice(&84u32.to_le_bytes());
+        dcd[4..8].copy_from_slice(b"CORD");
+        assert_eq!(
+            FormatRegistry::detect_with_magic(Some("txt"), &dcd, None),
+            SupportedFormat::Dcd
+        );
+
+        let mut mrc = vec![0u8; 212];
+        mrc[208..212].copy_from_slice(b"MAP ");
+        assert_eq!(
+            FormatRegistry::detect_with_magic(Some("bin"), &mrc, None),
+            SupportedFormat::Mrc
+        );
+    }
+
+    #[test]
+    fn detect_text_signatures_and_extension_fallback() {
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("@<TRIPOS>MOLECULE\n")),
+            SupportedFormat::Mol2
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("object 1 class gridpositions counts 2 2 2\n")),
+            SupportedFormat::Dx
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("ITEM: TIMESTEP\n0\n")),
+            SupportedFormat::Lammpstrj
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("Direct configuration= 1\n")),
+            SupportedFormat::Xdatcar
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("mol\n$$$$\n")),
+            SupportedFormat::Sdf
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("  0  0  0  0  0  0  0 V2000\n")),
+            SupportedFormat::Mol
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("PSF\n  1 !NATOM\n")),
+            SupportedFormat::Psf
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.pqr")), Some("ATOM      1  N   ALA A   1       0.0 0.0 0.0\n")),
+            SupportedFormat::Pqr
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("ATOM      1  N   ALA A   1       0.0 0.0 0.0\n")),
+            SupportedFormat::Pdb
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("1\ncomment\nO 0.0 0.0 0.0\n")),
+            SupportedFormat::Xyz
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("a.txt")), Some("   \u{feff}\n")),
+            SupportedFormat::Unknown
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("UPPER.PDB")), None),
+            SupportedFormat::Pdb
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("map.CCP4")), None),
+            SupportedFormat::Mrc
+        );
+        assert_eq!(
+            FormatRegistry::detect(Some(Path::new("traj.AXSF")), None),
+            SupportedFormat::Xsf
+        );
+    }
+
+    #[test]
+    fn capabilities_reflect_format_contract() {
+        let unknown = FormatRegistry::capabilities(SupportedFormat::Unknown);
+        assert!(!unknown.can_read_atoms);
+        assert!(!unknown.can_read_bonds);
+        assert!(!unknown.can_read_cell);
+        assert!(!unknown.can_read_charges);
+        assert!(!unknown.can_read_multiple_frames);
+
+        let mol2 = FormatRegistry::capabilities(SupportedFormat::Mol2);
+        assert!(mol2.can_read_atoms);
+        assert!(mol2.can_read_bonds);
+        assert!(mol2.can_read_cell);
+        assert!(mol2.can_read_charges);
+        assert!(mol2.can_read_multiple_frames);
+
+        let dx = FormatRegistry::capabilities(SupportedFormat::Dx);
+        assert!(!dx.can_read_atoms);
+        assert!(dx.can_read_cell);
+        assert!(!dx.can_read_multiple_frames);
+
+        let trr = FormatRegistry::capabilities(SupportedFormat::Trr);
+        assert!(trr.can_read_atoms);
+        assert!(!trr.can_read_bonds);
+        assert!(trr.can_read_multiple_frames);
+    }
+
+    #[test]
+    fn import_helpers_handle_cancel_unknown_and_xyz_dispatch() {
+        let tmp_dir = std::env::temp_dir();
+        let xyz_path = tmp_dir.join(format!("molnova_reg_test_{}.xyz", std::process::id()));
+        let bin_path = tmp_dir.join(format!("molnova_reg_test_{}.bin", std::process::id()));
+        std::fs::write(&xyz_path, "2\nwater frag\nO 0.0 0.0 0.0\nH 0.96 0.0 0.0\n")
+            .expect("write temp xyz");
+        std::fs::write(&bin_path, [0xde, 0xad, 0xbe, 0xef]).expect("write temp bin");
+
+        let cancelled = AtomicBool::new(true);
+        let mut sink = MoleculeSink::new();
+        let mut noop = |_n: u64| {};
+        assert!(matches!(
+            import_to_atom_batch_sink(&xyz_path, &mut sink, &cancelled, &mut noop),
+            Err(ImportError::Cancelled { .. })
+        ));
+        assert!(matches!(
+            import_molecule_cancellable(&xyz_path, &cancelled, &mut noop),
+            Err(ImportError::Cancelled { .. })
+        ));
+
+        let active = AtomicBool::new(false);
+        assert!(matches!(
+            import_molecule_cancellable(&bin_path, &active, &mut noop),
+            Err(ImportError::UnsupportedFormat { .. })
+        ));
+
+        let mut progress = 0u64;
+        let (fmt, mol) = import_molecule_cancellable(&xyz_path, &active, &mut |n| {
+            progress = n;
+        })
+        .expect("xyz imports");
+        assert_eq!(fmt, SupportedFormat::Xyz);
+        assert_eq!(mol.atoms.len(), 2);
+        assert_eq!(progress, 2);
+
+        let mut sink2 = MoleculeSink::new();
+        let (fmt2, summary) =
+            import_to_atom_batch_sink(&xyz_path, &mut sink2, &active, &mut |n| {
+                progress = n;
+            })
+            .expect("xyz streams into sink");
+        assert_eq!(fmt2, SupportedFormat::Xyz);
+        assert_eq!(summary.atom_count, 2);
+        assert_eq!(sink2.molecule.atoms.len(), 2);
+
+        let _ = std::fs::remove_file(&xyz_path);
+        let _ = std::fs::remove_file(&bin_path);
+    }
+}
