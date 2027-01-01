@@ -568,3 +568,20 @@
   - Every source file `>= 350` lines in both `molnova-core` and `molnova-render` now has inline `#[cfg(test)]` coverage.
 - **Next milestone candidate**:
   - Shift focus to untested high-LOC modules in `molnova-science` (`volumetric_analysis.rs`, `advanced_analysis/md_metrics.rs`, `osc/classification.rs`, `advanced_analysis/osc.rs`) or `molnova-compat` (`cube.rs`, `lammps.rs`, `mrc.rs`, `trr.rs`, `selection_dsl.rs`).
+## Run 2026-12-31 — Science Volumetric Analysis Test Coverage: ESP Descriptors, RDG Scatter & 2D Slices (`molnova-science::volumetric_analysis`)
+
+- **Base commit**: `e6a865a` (`master`, ahead 15 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-science --lib` (`task_954e80239039`) and `cargo clippy` (`task_e173e0b30658`) via background `shell` tasks to avoid synchronous MCP gateway timeouts.
+- **Diagnosis**:
+  - `crates/molnova-science/src/volumetric_analysis.rs` (414 lines) had zero inline unit tests covering `analyze_esp_surface` (tiny/singular/missing-isosurface errors, Multiwfn descriptors & `nu_balance <= 0.25`, non-maximum suppression `>= 1.2 Å`, shifted/mismatched `esp` grid inverse-basis path), `extract_rdg_scatter` filtering & dimension checks, or `extract_volume_slice` axis clamping & min/max stats.
+- **Changes**:
+  - `crates/molnova-science/src/volumetric_analysis.rs`: Added `#[cfg(test)] mod tests` with 5 unit tests (`analyze_esp_surface_rejects_tiny_singular_and_missing_isosurface`, `analyze_esp_surface_computes_consistent_descriptors_and_extrema`, `analyze_esp_surface_supports_shifted_mismatched_esp_grid`, `extract_rdg_scatter_filters_and_rejects_mismatched_dims`, `extract_volume_slice_handles_all_axes_and_clamping`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`43 passed; 0 failed; 0 ignored`, `5.00s` exec via background `shell` task `task_954e80239039`)
+  - `cargo clippy -p molnova-science --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `1.45s` cached via `task_e173e0b30658`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - `cargo test -p molnova-science --lib` compiles upstream/dev dependencies including `molnova-render`, `molnova-compat`, and `molnova-app` on a cold cache; dispatch it via background `shell` with `timeout_ms: 300000` (not `180000`) to avoid mid-link timeouts.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-science/src/advanced_analysis/md_metrics.rs` (648 lines) or `crates/molnova-science/src/osc/classification.rs` (549 lines).

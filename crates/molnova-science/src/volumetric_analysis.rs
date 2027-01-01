@@ -410,4 +410,158 @@ pub fn extract_volume_slice(
         slice_label: slice_lbl,
     })
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    fn make_density_and_esp(dims: [usize; 3]) -> (VolumeGrid, VolumeGrid) {
+        let [nx, ny, nz] = dims;
+        let cx = (nx - 1) as f64 * 0.5;
+        let cy = (ny - 1) as f64 * 0.5;
+        let cz = (nz - 1) as f64 * 0.5;
+        let mut dens = Vec::with_capacity(nx * ny * nz);
+        let mut esp = Vec::with_capacity(nx * ny * nz);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let dx = ix as f64 - cx;
+                    let dy = iy as f64 - cy;
+                    let dz = iz as f64 - cz;
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    dens.push((-r2 / 3.5).exp() as f32);
+                    esp.push((0.02 * dx) as f32);
+                }
+            }
+        }
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let d_grid = VolumeGrid::new(dims, [0.0, 0.0, 0.0], eye, dens, "dens").unwrap();
+        let e_grid = VolumeGrid::new(dims, [0.0, 0.0, 0.0], eye, esp, "esp").unwrap();
+        (d_grid, e_grid)
+    }
+
+    #[test]
+    fn analyze_esp_surface_rejects_tiny_singular_and_missing_isosurface() {
+        let (tiny_d, tiny_e) = make_density_and_esp([2, 3, 3]);
+        assert!(analyze_esp_surface(&tiny_d, &tiny_e, 0.5).is_err());
+
+        let (d, mut singular_e) = make_density_and_esp([5, 5, 5]);
+        singular_e.axis_vectors[2] = [0.0, 0.0, 0.0];
+        assert!(analyze_esp_surface(&d, &singular_e, 0.5).is_err());
+
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let flat = VolumeGrid::new([4, 4, 4], [0.0, 0.0, 0.0], eye, vec![0.1; 64], "flat").unwrap();
+        assert!(analyze_esp_surface(&flat, &flat, 0.5).is_err());
+    }
+
+    #[test]
+    fn analyze_esp_surface_computes_consistent_descriptors_and_extrema() {
+        let (dens, esp) = make_density_and_esp([7, 7, 7]);
+        let stats = analyze_esp_surface(&dens, &esp, 0.3).unwrap();
+        assert!(stats.sample_points > 0);
+        assert!(stats.area_total_a2 > 0.0);
+        assert!((stats.area_pos_a2 + stats.area_neg_a2 - stats.area_total_a2).abs() < 1e-6);
+        assert!(stats.vs_max_kcal > 0.0);
+        assert!(stats.vs_min_kcal < 0.0);
+        assert!(stats.vs_pos_avg_kcal > 0.0);
+        assert!(stats.vs_neg_avg_kcal < 0.0);
+        assert!(stats.sigma2_tot > 0.0);
+        assert!(stats.nu_balance > 0.0 && stats.nu_balance <= 0.25 + 1e-9);
+        assert!(stats.pi_avg_dev_kcal > 0.0);
+        assert!(stats.mpi_kcal > 0.0);
+        assert!(stats.extrema.iter().any(|e| e.is_max));
+        assert!(stats.extrema.iter().any(|e| !e.is_max));
+
+        // Verify non-maximum suppression keeps same-sign extrema >= 1.2 A apart
+        for (i, a) in stats.extrema.iter().enumerate() {
+            for b in &stats.extrema[(i + 1)..] {
+                if a.is_max == b.is_max {
+                    let d2 = (a.position[0] - b.position[0]).powi(2)
+                        + (a.position[1] - b.position[1]).powi(2)
+                        + (a.position[2] - b.position[2]).powi(2);
+                    assert!(d2 + 1e-9 >= 1.2 * 1.2, "extrema too close: d2={d2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn analyze_esp_surface_supports_shifted_mismatched_esp_grid() {
+        let (dens, _) = make_density_and_esp([6, 6, 6]);
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let shifted_esp = VolumeGrid::new(
+            [8, 8, 8],
+            [-1.0, -1.0, -1.0],
+            eye,
+            vec![0.015; 512],
+            "shifted_esp",
+        )
+        .unwrap();
+        let stats = analyze_esp_surface(&dens, &shifted_esp, 0.35).unwrap();
+        assert!(stats.sample_points > 0);
+        assert!((stats.vs_max_kcal - 0.015 * AU_TO_KCAL_MOL).abs() < 1e-3);
+        assert!(stats.area_neg_a2 == 0.0);
+    }
+
+    #[test]
+    fn extract_rdg_scatter_filters_and_rejects_mismatched_dims() {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let rdg_ok = VolumeGrid::new(
+            [2, 2, 2],
+            [0.0, 0.0, 0.0],
+            eye,
+            vec![0.1, 0.4, 1.5, -0.2, f32::NAN, 0.2, 0.3, 0.0],
+            "rdg",
+        )
+        .unwrap();
+        let sign_ok = VolumeGrid::new(
+            [2, 2, 2],
+            [0.0, 0.0, 0.0],
+            eye,
+            vec![-0.02, 0.05, 0.01, 0.01, 0.0, 0.25, f32::INFINITY, 0.0],
+            "sign",
+        )
+        .unwrap();
+        let sign_bad = VolumeGrid::new([2, 2, 3], [0.0, 0.0, 0.0], eye, vec![0.0; 12], "bad").unwrap();
+        assert!(extract_rdg_scatter(&sign_bad, &rdg_ok, 1.0, 500).is_err());
+
+        let pts = extract_rdg_scatter(&sign_ok, &rdg_ok, 1.0, 500).unwrap();
+        // Only indices 0 (0.1, -0.02), 1 (0.4, 0.05), 7 (0.0, 0.0) satisfy all filters
+        assert_eq!(pts.len(), 3);
+        assert_eq!(pts[0].rdg, 0.1);
+        assert_eq!(pts[0].sign_lambda2_rho, -0.02);
+        assert_eq!(pts[1].rdg, 0.4);
+        assert_eq!(pts[2].rdg, 0.0);
+    }
+
+    #[test]
+    fn extract_volume_slice_handles_all_axes_and_clamping() {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut data = Vec::with_capacity(2 * 3 * 4);
+        for ix in 0..2 {
+            for iy in 0..3 {
+                for iz in 0..4 {
+                    data.push((ix * 100 + iy * 10 + iz) as f32);
+                }
+            }
+        }
+        let grid = VolumeGrid::new([2, 3, 4], [0.0, 0.0, 0.0], eye, data, "slice_src").unwrap();
+
+        let sx = extract_volume_slice(&grid, 0, 2.0).unwrap(); // clamped to ix = 1
+        assert_eq!((sx.width, sx.height), (3, 4));
+        assert_eq!(sx.axis_u_label, "Y (grid)");
+        assert_eq!(sx.min_val, 100.0);
+        assert_eq!(sx.max_val, 123.0);
+
+        let sy = extract_volume_slice(&grid, 1, -1.0).unwrap(); // clamped to iy = 0
+        assert_eq!((sy.width, sy.height), (2, 4));
+        assert_eq!(sy.axis_u_label, "X (grid)");
+        assert_eq!(sy.min_val, 0.0);
+        assert_eq!(sy.max_val, 103.0);
+
+        let sz = extract_volume_slice(&grid, 2, 1.0).unwrap(); // iz = 3
+        assert_eq!((sz.width, sz.height), (2, 3));
+        assert_eq!(sz.axis_v_label, "Y (grid)");
+        assert_eq!(sz.min_val, 3.0);
+        assert_eq!(sz.max_val, 123.0);
+    }
+}
