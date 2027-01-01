@@ -645,4 +645,193 @@ pub fn compute_rdf_with_cn(
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     })
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trajectory::{Trajectory, TrajectoryError, TrajectoryFrame};
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::UnitCell;
 
+    struct MockTraj {
+        frames: Vec<TrajectoryFrame>,
+        n_atoms: usize,
+    }
+
+    impl Trajectory for MockTraj {
+        fn frame_count(&self) -> usize {
+            self.frames.len()
+        }
+
+        fn atom_count(&self) -> usize {
+            self.n_atoms
+        }
+
+        fn frame(&mut self, index: usize) -> Result<TrajectoryFrame, TrajectoryError> {
+            self.frames
+                .get(index)
+                .cloned()
+                .ok_or(TrajectoryError::FrameOutOfBounds {
+                    index,
+                    total: self.frames.len(),
+                })
+        }
+    }
+
+    fn make_mol(atoms: &[([f64; 3], u8)], cell: Option<UnitCell>) -> Molecule {
+        let mut mol = Molecule::new();
+        for &(pos, z) in atoms {
+            mol.atoms
+                .push(PositionAngstrom(pos), ElementIndex(z), 0, -1, -1)
+                .unwrap();
+        }
+        mol.cell = cell;
+        mol
+    }
+
+    #[test]
+    fn non_covalent_kind_labels_are_non_empty() {
+        for kind in [
+            NonCovalentKind::HydrogenBond,
+            NonCovalentKind::HalogenBond,
+            NonCovalentKind::ChalcogenLock,
+        ] {
+            assert!(!kind.label(true).is_empty());
+            assert!(!kind.label(false).is_empty());
+        }
+    }
+
+    #[test]
+    fn compute_rg_series_matches_analytical_two_atom_dumbbell() {
+        let mol = make_mol(&[([-1.0, 0.0, 0.0], 6), ([1.0, 0.0, 0.0], 6)], None);
+        let frames = vec![
+            TrajectoryFrame::new(0, 0.0, vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], None),
+            TrajectoryFrame::new(1, 2.0, vec![[-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]], None),
+        ];
+        let mut traj = TrajectoryCache::new(Box::new(MockTraj { frames, n_atoms: 2 }), 4);
+        traj.seek(1).unwrap();
+
+        let report = compute_rg_series(&mol, &mut traj, &[0, 1]).unwrap();
+        assert_eq!(traj.current_index(), 1);
+        assert_eq!(report.times_ps, vec![0.0, 2.0]);
+        assert!((report.rg_ang[0] - 1.0).abs() < 1e-6);
+        assert!((report.rg_ang[1] - 2.0).abs() < 1e-6);
+        assert!((report.rg_x[0] - 1.0).abs() < 1e-6);
+        assert!(report.rg_y[0].abs() < 1e-6);
+        assert!(report.rg_z[0].abs() < 1e-6);
+        assert!((report.mean_rg_ang - 1.5).abs() < 1e-6);
+
+        assert!(compute_rg_series(&mol, &mut traj, &[]).is_err());
+        assert!(compute_rg_series(&mol, &mut traj, &[99]).is_err());
+        let mut empty_traj =
+            TrajectoryCache::new(Box::new(MockTraj { frames: vec![], n_atoms: 2 }), 2);
+        assert!(compute_rg_series(&mol, &mut empty_traj, &[0]).is_err());
+    }
+
+    #[test]
+    fn compute_msd_unwraps_pbc_jumps_and_fits_linear_diffusion() {
+        let cell = UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0).unwrap();
+        let mol = make_mol(&[([9.5, 0.0, 0.0], 6)], Some(cell));
+        // Atom moves +1.0 Å/ps across the x = 10.0 Å periodic boundary
+        let frames = vec![
+            TrajectoryFrame::new(0, 0.0, vec![[9.5, 0.0, 0.0]], Some(cell)),
+            TrajectoryFrame::new(1, 1.0, vec![[0.5, 0.0, 0.0]], Some(cell)),
+            TrajectoryFrame::new(2, 2.0, vec![[1.5, 0.0, 0.0]], Some(cell)),
+            TrajectoryFrame::new(3, 3.0, vec![[2.5, 0.0, 0.0]], Some(cell)),
+        ];
+        let mut traj = TrajectoryCache::new(Box::new(MockTraj { frames, n_atoms: 1 }), 4);
+        let report = compute_msd_and_diffusion(&mol, &mut traj, &[0], 0.0, 1.0).unwrap();
+        assert_eq!(report.msd_ang2.len(), 4);
+        for (got, expected) in report.msd_ang2.iter().zip([0.0, 1.0, 4.0, 9.0]) {
+            assert!((got - expected).abs() < 1e-5, "got {got}, expected {expected}");
+        }
+        assert!(report.diffusion_a2_per_ps > 0.0);
+        assert!((report.diffusion_cm2_per_s - report.diffusion_a2_per_ps * 1e-4).abs() < 1e-12);
+        assert!(report.r_squared >= 0.0 && report.r_squared <= 1.0);
+
+        assert!(compute_msd_and_diffusion(&mol, &mut traj, &[], 0.0, 1.0).is_err());
+        let mut one_frame = TrajectoryCache::new(
+            Box::new(MockTraj {
+                frames: vec![TrajectoryFrame::new(0, 0.0, vec![[0.0, 0.0, 0.0]], None)],
+                n_atoms: 1,
+            }),
+            2,
+        );
+        assert!(compute_msd_and_diffusion(&mol, &mut one_frame, &[0], 0.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn compute_geom_time_series_computes_distance_angle_dihedral_and_histogram() {
+        let mol = make_mol(
+            &[
+                ([0.0, 1.0, 0.0], 6),
+                ([0.0, 0.0, 0.0], 6),
+                ([2.0, 0.0, 0.0], 6),
+                ([2.0, 0.0, 1.0], 6),
+            ],
+            None,
+        );
+        let f_pos = vec![
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 0.0, 1.0],
+        ];
+        let mut traj = TrajectoryCache::new(
+            Box::new(MockTraj {
+                frames: vec![
+                    TrajectoryFrame::new(0, 0.0, f_pos.clone(), None),
+                    TrajectoryFrame::new(1, 1.0, f_pos, None),
+                ],
+                n_atoms: 4,
+            }),
+            4,
+        );
+
+        let dist = compute_geom_time_series(&mol, &mut traj, GeomMeasureKind::Distance(1, 2), false).unwrap();
+        assert_eq!(dist.unit, "Å");
+        assert!((dist.mean - 2.0).abs() < 1e-6);
+        assert_eq!(dist.hist_counts.iter().sum::<f64>(), 2.0);
+
+        let angle = compute_geom_time_series(&mol, &mut traj, GeomMeasureKind::Angle(0, 1, 2), false).unwrap();
+        assert_eq!(angle.unit, "deg");
+        assert!((angle.mean - 90.0).abs() < 1e-4);
+
+        let dih = compute_geom_time_series(&mol, &mut traj, GeomMeasureKind::Dihedral(0, 1, 2, 3), false).unwrap();
+        assert_eq!(dih.unit, "deg");
+        assert!((dih.mean.abs() - 90.0).abs() < 1e-4);
+
+        assert!(compute_geom_time_series(&mol, &mut traj, GeomMeasureKind::Distance(0, 9), false).is_err());
+    }
+
+    #[test]
+    fn compute_density_profile_and_rdf_respect_pbc_and_errors() {
+        let empty = make_mol(&[], None);
+        assert!(compute_density_profile(&empty, &[("all", vec![])], 2, 10).is_err());
+
+        let cell = UnitCell::from_pdb_cryst1(20.0, 20.0, 20.0, 90.0, 90.0, 90.0).unwrap();
+        let mol = make_mol(&[([0.5, 10.0, 1.0], 6), ([19.5, 10.0, 21.0], 6)], Some(cell));
+
+        // z = 1.0 and z = 21.0 wrap to the exact same bin under Lz = 20.0
+        let dens = compute_density_profile(&mol, &[("C", vec![0, 1])], 2, 10).unwrap();
+        assert_eq!(dens.coords_ang.len(), 10);
+        let nonzero_bins: Vec<_> = dens.groups[0]
+            .number_density_nm3
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v > 0.0)
+            .collect();
+        assert_eq!(nonzero_bins.len(), 1);
+        assert_eq!(nonzero_bins[0].0, 0);
+
+        // RDF: cross-boundary minimum-image distance is 1.0 Å
+        assert!(compute_rdf_with_cn(&mol, "empty", &[], &[1], 5.0, 0.5, true).is_err());
+        let rdf_pbc = compute_rdf_with_cn(&mol, "C-C", &[0], &[1], 5.0, 0.5, true).unwrap();
+        assert!(rdf_pbc.used_pbc);
+        assert!((rdf_pbc.cn_r.last().copied().unwrap() - 1.0).abs() < 1e-9);
+        assert!((rdf_pbc.peak_r - 1.25).abs() < 1e-6);
+
+        let rdf_nopbc = compute_rdf_with_cn(&mol, "C-C", &[0], &[1], 5.0, 0.5, false).unwrap();
+        assert!(!rdf_nopbc.used_pbc);
+        assert_eq!(rdf_nopbc.cn_r.last().copied().unwrap(), 0.0);
+    }
+}

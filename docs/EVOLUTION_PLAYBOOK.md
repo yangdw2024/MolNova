@@ -585,3 +585,20 @@
   - `cargo test -p molnova-science --lib` compiles upstream/dev dependencies including `molnova-render`, `molnova-compat`, and `molnova-app` on a cold cache; dispatch it via background `shell` with `timeout_ms: 300000` (not `180000`) to avoid mid-link timeouts.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-science/src/advanced_analysis/md_metrics.rs` (648 lines) or `crates/molnova-science/src/osc/classification.rs` (549 lines).
+## Run 2026-12-31 — Science MD Metrics Test Coverage: Rg, PBC MSD, Geometry Series, Density & RDF (`molnova-science::advanced_analysis::md_metrics`)
+
+- **Base commit**: `1b210db` (`master`, ahead 16 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-science --lib` (`task_5b266ae7eb3d`) and `cargo clippy` (`task_3b308d6a9029`) via background `shell` tasks to avoid synchronous MCP gateway timeouts.
+- **Diagnosis**:
+  - `crates/molnova-science/src/advanced_analysis/md_metrics.rs` (649 lines) had zero inline unit tests covering `NonCovalentKind::label`, `compute_rg_series` analytical dumbbell & index restoration, `compute_msd_and_diffusion` PBC unwrapping & linear fit, `compute_geom_time_series` distance/angle/dihedral & histogram, or `compute_density_profile` / `compute_rdf_with_cn` PBC wrapping & minimum-image coordination numbers.
+- **Changes**:
+  - `crates/molnova-science/src/advanced_analysis/md_metrics.rs`: Added `#[cfg(test)] mod tests` with a lightweight `MockTraj` and 5 unit tests (`non_covalent_kind_labels_are_non_empty`, `compute_rg_series_matches_analytical_two_atom_dumbbell`, `compute_msd_unwraps_pbc_jumps_and_fits_linear_diffusion`, `compute_geom_time_series_computes_distance_angle_dihedral_and_histogram`, `compute_density_profile_and_rdf_respect_pbc_and_errors`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`48 passed; 0 failed; 0 ignored`, `89.57s` total / `3.94s` exec via background `shell` task `task_5b266ae7eb3d`)
+  - `cargo clippy -p molnova-science --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `23.46s` via `task_3b308d6a9029`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - A minimal in-memory `MockTraj: Trajectory` implementation unlocks fast deterministic unit tests for every trajectory-consuming analysis function without touching fixture files on disk.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-science/src/osc/classification.rs` (549 lines) or `crates/molnova-science/src/advanced_analysis/osc.rs` (811 lines).
