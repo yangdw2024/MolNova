@@ -649,3 +649,127 @@ pub fn infer_missing_bonds_per_residue(
     }
     extra_bonds
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+
+    fn make_mol(atoms: &[([f64; 3], u8)]) -> Molecule {
+        let mut mol = Molecule::new();
+        for &(pos, z) in atoms {
+            mol.atoms
+                .push(PositionAngstrom(pos), ElementIndex(z), 0, -1, -1)
+                .unwrap();
+        }
+        mol
+    }
+
+    #[test]
+    fn bond_instance_and_line_vertex_layouts_match_shader_contract() {
+        assert_eq!(std::mem::size_of::<BondInstance>(), 64);
+        let bond_layout = bond_instance_layout();
+        assert_eq!(bond_layout.array_stride, 64);
+        assert_eq!(bond_layout.step_mode, wgpu::VertexStepMode::Instance);
+        assert_eq!(bond_layout.attributes.len(), 6);
+        let expected_bond_attrs = [
+            (0u64, 0u32, wgpu::VertexFormat::Float32x3),
+            (12, 1, wgpu::VertexFormat::Float32),
+            (16, 2, wgpu::VertexFormat::Float32x3),
+            (28, 3, wgpu::VertexFormat::Uint32),
+            (32, 4, wgpu::VertexFormat::Float32x4),
+            (48, 5, wgpu::VertexFormat::Float32x4),
+        ];
+        for (attr, (offset, loc, fmt)) in bond_layout.attributes.iter().zip(expected_bond_attrs) {
+            assert_eq!(attr.offset, offset);
+            assert_eq!(attr.shader_location, loc);
+            assert_eq!(attr.format, fmt);
+        }
+
+        assert_eq!(std::mem::size_of::<LineVertex>(), 28);
+        let line_layout = line_vertex_layout();
+        assert_eq!(line_layout.array_stride, 28);
+        assert_eq!(line_layout.step_mode, wgpu::VertexStepMode::Vertex);
+        assert_eq!(line_layout.attributes.len(), 2);
+        assert_eq!(line_layout.attributes[0].offset, 0);
+        assert_eq!(line_layout.attributes[0].shader_location, 0);
+        assert_eq!(line_layout.attributes[0].format, wgpu::VertexFormat::Float32x3);
+        assert_eq!(line_layout.attributes[1].offset, 12);
+        assert_eq!(line_layout.attributes[1].shader_location, 1);
+        assert_eq!(line_layout.attributes[1].format, wgpu::VertexFormat::Float32x4);
+    }
+
+    #[test]
+    fn infer_bonds_geometric_respects_cutoff_and_ordering() {
+        let empty = make_mol(&[]);
+        assert!(infer_bonds_geometric(&empty, 1.95).is_empty());
+
+        let single = make_mol(&[([0.0, 0.0, 0.0], 6)]);
+        assert!(infer_bonds_geometric(&single, 1.95).is_empty());
+
+        let mol = make_mol(&[
+            ([0.0, 0.0, 0.0], 6),    // 0: C
+            ([1.54, 0.0, 0.0], 6),   // 1: C (C-C bond)
+            ([0.0, 1.09, 0.0], 1),   // 2: H (C-H bond to 0)
+            ([0.2, 0.0, 0.0], 6),    // 3: C (too close to 0, < 0.4 A)
+            ([10.0, 0.0, 0.0], 6),   // 4: C (too far)
+        ]);
+        let bonds = infer_bonds_geometric(&mol, 1.95);
+        assert!(bonds.contains(&(0, 1)));
+        assert!(bonds.contains(&(0, 2)));
+        assert!(!bonds.contains(&(0, 3)));
+        assert!(!bonds.contains(&(0, 4)));
+        for &(a, b) in &bonds {
+            assert!(a < b, "expected canonical ordering, got ({a}, {b})");
+        }
+        let unique: std::collections::HashSet<_> = bonds.iter().copied().collect();
+        assert_eq!(unique.len(), bonds.len());
+    }
+
+    #[test]
+    fn infer_bonds_geometric_respects_32_atom_window() {
+        let mut atoms = Vec::new();
+        atoms.push(([0.0, 0.0, 0.0], 6));
+        for k in 1..32 {
+            atoms.push(([100.0 + k as f64 * 10.0, 0.0, 0.0], 6));
+        }
+        // Index 32 sits right outside the (i + 32).min(n) window for i = 0
+        atoms.push(([1.54, 0.0, 0.0], 6));
+        let mol = make_mol(&atoms);
+        let bonds = infer_bonds_geometric(&mol, 1.95);
+        assert!(!bonds.contains(&(0, 32)));
+    }
+
+    #[test]
+    fn infer_missing_bonds_spatial_hash_dedups_and_bridges_unbonded_to_bonded() {
+        let single = make_mol(&[([0.0, 0.0, 0.0], 6)]);
+        assert!(infer_missing_bonds_per_residue(&single, &[0]).is_empty());
+
+        let cc = make_mol(&[([0.0, 0.0, 0.0], 6), ([1.54, 0.0, 0.0], 6)]);
+        assert!(infer_missing_bonds_per_residue(&cc, &[1, 1]).is_empty());
+        assert_eq!(infer_missing_bonds_per_residue(&cc, &[0, 0]), vec![(0, 1)]);
+
+        // Unbonded terminal H (1) may attach to already-bonded C (0)
+        let ch = make_mol(&[([0.0, 0.0, 0.0], 6), ([1.09, 0.0, 0.0], 1)]);
+        assert_eq!(infer_missing_bonds_per_residue(&ch, &[1, 0]), vec![(1, 0)]);
+    }
+
+    #[test]
+    fn infer_missing_bonds_guards_non_finite_overlap_hh_and_max_distance() {
+        let mut mol = make_mol(&[
+            ([0.0, 0.0, 0.0], 1),             // 0: H
+            ([0.74, 0.0, 0.0], 1),            // 1: H (valid H2, d2 = 0.5476 <= 0.81)
+            ([1.94, 0.0, 0.0], 1),            // 2: H (1.20 A from 1, false H-H guard)
+            ([5.0, 0.0, 0.0], 6),             // 3: mutated to NaN below
+            ([6.0, 0.0, 0.0], 6),             // 4: mutated to Inf below
+            ([10.0, 0.0, 0.0], 6),            // 5: C
+            ([10.2, 0.0, 0.0], 6),            // 6: C (overlap, d2 = 0.04 < 0.16)
+            ([20.0, 0.0, 0.0], 16),           // 7: S
+            ([22.18, 0.0, 0.0], 16),          // 8: S (2.18 A > 2.15 A hard cap)
+        ]);
+        mol.atoms.positions[3 * 3] = f64::NAN;
+        mol.atoms.positions[4 * 3] = f64::INFINITY;
+        let deg = vec![0u8; mol.atoms.len()];
+        let bonds = infer_missing_bonds_per_residue(&mol, &deg);
+        assert_eq!(bonds, vec![(0, 1)]);
+    }
+}

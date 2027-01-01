@@ -517,3 +517,20 @@
   - Exercising all 13 `ColorPalette::ALL` variants against a single 3-atom molecule with selected/hidden bits checks every spatial/radial/sequence/OSC palette path for finiteness and `alpha == 1.0` in under 1 ms.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-render/src/bonds.rs` (651 lines) or `crates/molnova-render/src/volume/mesh.rs` (585 lines).
+## Run 2026-12-31 — Render Bond Test Coverage: Unit Tests for Layouts & Inference (`molnova-render::bonds`)
+
+- **Base commit**: `ce77314` (`master`, ahead 12 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: No active conflicting jobs at run start; executed `cargo test -p molnova-render --lib` via background `shell` task (`task_e10f8ab3e155`) to avoid MCP gateway deadline timeouts during crate compilation.
+- **Diagnosis**:
+  - `crates/molnova-render/src/bonds.rs` (652 lines) had zero inline unit tests covering `BondInstance`/`LineVertex` GPU vertex layouts, `infer_bonds_geometric` cutoff/ordering/32-atom window behavior, or `infer_missing_bonds_per_residue` spatial-hash deduplication, bridging unbonded-to-bonded atoms, and non-finite/overlap/H–H/2.15 Å guards.
+- **Changes**:
+  - `crates/molnova-render/src/bonds.rs`: Added `#[cfg(test)] mod tests` with 5 unit tests (`bond_instance_and_line_vertex_layouts_match_shader_contract`, `infer_bonds_geometric_respects_cutoff_and_ordering`, `infer_bonds_geometric_respects_32_atom_window`, `infer_missing_bonds_spatial_hash_dedups_and_bridges_unbonded_to_bonded`, `infer_missing_bonds_guards_non_finite_overlap_hh_and_max_distance`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-render --lib --jobs 2 -- --test-threads=1` -> **PASS** (`50 passed; 0 failed; 1 ignored`, `13.37s` total / `9.74s` exec via background `shell` task `task_e10f8ab3e155`; ignored test is the existing `release perf gate` `gate3_300k_fast_path_50_frames`)
+  - `cargo clippy -p molnova-render --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `15.82s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`, `0.24s`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Pattern learned**:
+  - `AtomBuffer::push` rejects `NaN`/`Inf` coordinates at insertion time; to unit-test downstream non-finite guards inside `infer_missing_bonds_per_residue`, push finite coordinates first and then mutate `mol.atoms.positions` directly.
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-render/src/volume/mesh.rs` (585 lines) or `crates/molnova-render/src/volume/pipeline.rs` (799 lines).
