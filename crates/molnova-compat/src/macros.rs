@@ -502,3 +502,156 @@ pub fn execute_macro_script(
 
     Ok((transcript, active_mol, selected_indices))
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_macro_script_validates_schema_size_limits_and_whitelist() {
+        let huge = "a".repeat(MAX_ALLOWED_SCRIPT_BYTES + 1);
+        assert!(matches!(
+            parse_macro_script(&huge),
+            Err(MacroError::ScriptTooLarge { .. })
+        ));
+
+        let bad_op = r#"{"schema_version":"molnova.macro.v1","name":"x","commands":[{"op":"exec","cmd":"ls"}]}"#;
+        assert!(matches!(
+            parse_macro_script(bad_op),
+            Err(MacroError::SchemaInvalid(_))
+        ));
+
+        let bad_ver = r#"{"schema_version":"molnova.macro.v99","name":"x","commands":[]}"#;
+        assert!(matches!(
+            parse_macro_script(bad_ver),
+            Err(MacroError::UnsupportedSchemaVersion(_))
+        ));
+
+        let too_many = r#"{"schema_version":"molnova.macro.v1","name":"x","limits":{"max_commands":1},"commands":[{"op":"view"},{"op":"view"}]}"#;
+        assert!(matches!(
+            parse_macro_script(too_many),
+            Err(MacroError::CommandLimitExceeded { count: 2, limit: 1 })
+        ));
+
+        let bad_dsl = r#"{"schema_version":"molnova.macro.v1","name":"x","commands":[{"op":"select","query":"element Xx"}]}"#;
+        assert!(matches!(
+            parse_macro_script(bad_dsl),
+            Err(MacroError::ExecutionFailed { step: 1, .. })
+        ));
+
+        let bad_export = r#"{"schema_version":"molnova.macro.v1","name":"x","commands":[{"op":"export","kind":"exe","path":"a.exe"}]}"#;
+        assert!(matches!(
+            parse_macro_script(bad_export),
+            Err(MacroError::SchemaInvalid(_))
+        ));
+
+        let valid = r#"{"schema_version":"molnova.macro.v1","name":"ok","commands":[{"op":"load","path":"in.xyz"},{"op":"select","query":"element O"},{"op":"view","preset":"Hero","zoom_factor":1.5},{"op":"export","kind":"summary_json","path":"out/s.json"}]}"#;
+        let script = parse_macro_script(valid).expect("valid script parses");
+        assert_eq!(script.commands.len(), 4);
+        assert_eq!(pending_side_effect_summaries(&script).len(), 2);
+    }
+
+    #[test]
+    fn validate_sandbox_path_blocks_traversal_and_absolute_paths() {
+        let root = std::env::temp_dir().join("molnova_macro_sandbox_check");
+        for bad in [
+            "",
+            "   ",
+            "a\0b.xyz",
+            "/etc/passwd",
+            "\\\\server\\share\\x",
+            "C:\\Windows\\win.ini",
+            "~/secret.xyz",
+            "../escape.xyz",
+            "sub/../../escape.xyz",
+            ".",
+        ] {
+            assert!(
+                matches!(validate_sandbox_path(&root, bad), Err(MacroError::SandboxViolation { .. })),
+                "expected SandboxViolation for {bad:?}"
+            );
+        }
+
+        let ok = validate_sandbox_path(&root, "nested/mol.xyz").expect("relative path accepted");
+        assert!(ok.starts_with(&root));
+        assert!(ok.ends_with(Path::new("nested").join("mol.xyz")));
+    }
+
+    #[test]
+    fn execute_macro_script_enforces_side_effect_confirmation_gate() {
+        let json = r#"{"schema_version":"molnova.macro.v1","name":"sidefx","commands":[{"op":"load","path":"a.xyz"},{"op":"export","kind":"png","path":"b.png"}]}"#;
+        let policy = MacroExecutionPolicy {
+            sandbox_root: std::env::temp_dir(),
+            allow_side_effects_confirmed: false,
+        };
+        match execute_macro_script(json, None, &policy) {
+            Err(MacroError::SideEffectConfirmationRequired { commands }) => {
+                assert_eq!(commands.len(), 2);
+                assert!(commands[0].contains("load('a.xyz')"));
+                assert!(commands[1].contains("export(png -> 'b.png')"));
+            }
+            other => panic!("expected SideEffectConfirmationRequired, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn execute_macro_script_is_deterministic_and_handles_view_clamping() {
+        let mol = crate::xyz::parse_xyz("2\nwater\nO 0.0 0.0 0.0\nH 0.96 0.0 0.0\n")
+            .expect("xyz parses");
+        let json = r#"{"schema_version":"molnova.macro.v1","name":"det","commands":[{"op":"select","query":"element O"},{"op":"view","preset":"Dark","representation":"VDW","zoom_factor":999.0}]}"#;
+        let policy = MacroExecutionPolicy {
+            sandbox_root: std::env::temp_dir(),
+            allow_side_effects_confirmed: false,
+        };
+
+        let (t1, _, s1) = execute_macro_script(json, Some(&mol), &policy).expect("run 1");
+        let (t2, _, s2) = execute_macro_script(json, Some(&mol), &policy).expect("run 2");
+        assert_eq!(s1, vec![0]);
+        assert_eq!(s1, s2);
+        assert_eq!(t1.script_sha256, t2.script_sha256);
+        assert_eq!(t1.deterministic_state_hash, t2.deterministic_state_hash);
+        assert_eq!(t1.final_selected_count, 1);
+        assert_eq!(t1.final_preset, "Dark");
+        assert_eq!(t1.final_representation, "VDW");
+        assert!(t1.executed_steps[1].detail.contains("zoom=50.00"));
+    }
+
+    #[test]
+    fn execute_macro_script_end_to_end_load_select_export_in_sandbox() {
+        let sandbox = std::env::temp_dir().join(format!("molnova_macro_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).expect("create sandbox");
+        std::fs::write(
+            sandbox.join("in.xyz"),
+            "3\nwater\nO 0.0 0.0 0.0\nH 0.96 0.0 0.0\nH -0.24 0.93 0.0\n",
+        )
+        .expect("write input xyz");
+
+        let json = r#"{
+            "schema_version": "molnova.macro.v1",
+            "name": "e2e",
+            "commands": [
+                {"op": "load", "path": "in.xyz"},
+                {"op": "select", "query": "element H"},
+                {"op": "export", "kind": "summary_json", "path": "out/summary.json"},
+                {"op": "export", "kind": "selection_csv", "path": "out/sel.csv"}
+            ]
+        }"#;
+        let policy = MacroExecutionPolicy {
+            sandbox_root: sandbox.clone(),
+            allow_side_effects_confirmed: true,
+        };
+        let (transcript, mol, sel) = execute_macro_script(json, None, &policy).expect("e2e runs");
+        assert_eq!(mol.expect("molecule loaded").atoms.len(), 3);
+        assert_eq!(sel, vec![1, 2]);
+        assert_eq!(transcript.executed_steps.len(), 4);
+
+        let summary = std::fs::read_to_string(sandbox.join("out/summary.json")).expect("summary");
+        assert!(summary.contains("\"atom_count\": 3"));
+        assert!(summary.contains("\"selected_count\": 2"));
+
+        let csv = std::fs::read_to_string(sandbox.join("out/sel.csv")).expect("csv");
+        assert_eq!(csv, "atom_index\n1\n2\n");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+}

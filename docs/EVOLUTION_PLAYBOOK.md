@@ -704,3 +704,18 @@
   - `ParseSummary` exposes `atom_count` (not `atoms_parsed`); keep progress closures non-overlapping across sequential mutable borrows.
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/trr.rs` (677 lines) or `crates/molnova-compat/src/macros.rs` (504 lines).
+## Run 2027-01-01 — Compat JSON Macro Sandbox Test Coverage (`molnova-compat::macros`)
+
+- **Base commit**: `fcb9cc5` (`master`, ahead 23 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Implemented directly (`codex-cli` quota reset window is `11:13 AM`) and ran background `shell` gates (`task_0607c7bdc99a` and `task_e76032a007a0`).
+- **Diagnosis**:
+  - `crates/molnova-compat/src/macros.rs` (505 lines) is a security-critical declarative JSON macro engine (`load`/`select`/`view`/`export`) with zero inline unit tests covering script size/schema/whitelist validation, sandbox path traversal guards, side-effect confirmation gating, deterministic transcript hashing, zoom clamping, or end-to-end sandbox load/select/export.
+- **Changes**:
+  - `crates/molnova-compat/src/macros.rs`: Appended `#[cfg(test)] mod tests` (`+153` lines) with 5 unit tests (`parse_macro_script_validates_schema_size_limits_and_whitelist`, `validate_sandbox_path_blocks_traversal_and_absolute_paths`, `execute_macro_script_enforces_side_effect_confirmation_gate`, `execute_macro_script_is_deterministic_and_handles_view_clamping`, `execute_macro_script_end_to_end_load_select_export_in_sandbox`). Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`38 passed; 0 failed; 0 ignored`, `15.24s` total / `5.91s` exec via `task_0607c7bdc99a`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `3.46s` via `task_e76032a007a0`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/trr.rs` (677 lines) or `crates/molnova-compat/src/mrc.rs` (420 lines).
