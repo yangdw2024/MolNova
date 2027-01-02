@@ -347,3 +347,138 @@ fn match_element_symbol(sym: &str) -> ElementIndex {
     }
     ElementIndex(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element_symbol(index: ElementIndex) -> &'static str {
+        ELEMENTS[index.0 as usize].symbol
+    }
+
+    #[test]
+    fn parses_mol2_sections_orders_substructure_and_crysin() {
+        let source = "\
+@<TRIPOS>MOLECULE
+Mixed_Sections
+5 5 1 0 1
+SMALL
+USER_CHARGES
+
+@<TRIPOS>ATOM
+10 C1  0.0 0.0 0.0 C.ar 7 RING -0.15
+42 N1  1.4 0.0 0.0 N.am 7 RING 0.42
+99 O1  2.1 1.0 0.0 O.2  7 RING -0.51
+120 Cl1 3.0 1.0 0.0 Cl  7 RING
+250 H1  3.0 2.0 0.0 H   7 RING 0.24
+@<TRIPOS>BOND
+1 99 10 1
+2 10 42 2
+3 42 99 3
+4 99 120 ar
+5 120 250 am
+@<TRIPOS>SUBSTRUCTURE
+7 RING 1 TEMP 0 **** 0 ROOT
+@<TRIPOS>CRYSIN
+10.0 20.0 30.0 90.0 90.0 120.0 1 1
+";
+
+        let data = parse_mol2_detailed(source).expect("complete MOL2 should parse");
+
+        assert_eq!(data.molecule.name, "Mixed_Sections");
+        assert_eq!(data.molecule.atoms.len(), 5);
+        assert_eq!(data.molecule.bonds.len(), 5);
+        assert_eq!(data.sybyl_types, ["C.ar", "N.am", "O.2", "Cl", "H"]);
+        assert_eq!(data.partial_charges, [Some(-0.15), Some(0.42), Some(-0.51), None, Some(0.24)]);
+        assert_eq!(
+            data.bond_orders,
+            [
+                Mol2BondOrder::Single,
+                Mol2BondOrder::Double,
+                Mol2BondOrder::Triple,
+                Mol2BondOrder::Aromatic,
+                Mol2BondOrder::Amide,
+            ]
+        );
+
+        assert_eq!(data.molecule.bonds.atom_a.iter().map(|id| id.0).collect::<Vec<_>>(), [0, 0, 1, 2, 3]);
+        assert_eq!(data.molecule.bonds.atom_b.iter().map(|id| id.0).collect::<Vec<_>>(), [2, 1, 2, 3, 4]);
+        assert_eq!(data.molecule.bonds.order[4], BondOrder::Single);
+        assert_eq!(
+            data.molecule.atoms.elements.iter().map(|&e| element_symbol(e)).collect::<Vec<_>>(),
+            ["C", "N", "O", "Cl", "H"]
+        );
+
+        let residue = data.molecule.residues.get(data.molecule.atoms.residue_indices[0]);
+        assert_eq!(residue.map(|r| (r.res_seq, r.res_name.as_str())), Some((7, "RING")));
+        let cell = data.molecule.cell.expect("CRYSIN should populate the unit cell");
+        assert_eq!((cell.a, cell.b, cell.c), (10.0, 20.0, 30.0));
+        assert_eq!((cell.alpha, cell.beta, cell.gamma), (90.0, 90.0, 120.0));
+    }
+
+    #[test]
+    fn parse_mol2_delegating_api_returns_molecule() {
+        let source = "\
+@<TRIPOS>MOLECULE
+One
+1 0
+SMALL
+NO_CHARGES
+@<TRIPOS>ATOM
+1 C 0.0 0.0 0.0 C.3
+";
+
+        let molecule = parse_mol2(source).expect("simple MOL2 should parse");
+        assert_eq!(molecule.atoms.len(), 1);
+        assert!(molecule.bonds.is_empty());
+    }
+
+    #[test]
+    fn rejects_empty_and_missing_mandatory_sections() {
+        assert!(matches!(parse_mol2_detailed("  \n\t"), Err(CompatError::EmptyContent)));
+        assert!(matches!(
+            parse_mol2_detailed("@<TRIPOS>ATOM\n1 C 0 0 0 C.3\n"),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+        assert!(matches!(
+            parse_mol2_detailed("@<TRIPOS>MOLECULE\nM\n1 0\nSMALL\n"),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_and_truncated_records() {
+        let short_atom = "@<TRIPOS>MOLECULE\nM\n1 0\n@<TRIPOS>ATOM\n1 C 0 0 0\n";
+        assert!(matches!(
+            parse_mol2_detailed(short_atom),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+
+        let short_bond = "@<TRIPOS>MOLECULE\nM\n2 1\n@<TRIPOS>ATOM\n1 C 0 0 0 C.3\n2 C 1 0 0 C.3\n@<TRIPOS>BOND\n1 1 2\n";
+        assert!(matches!(
+            parse_mol2_detailed(short_bond),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+
+        let truncated = "@<TRIPOS>MOLECULE\nM\n2 0\n@<TRIPOS>ATOM\n1 C 0 0 0 C.3\n";
+        assert!(matches!(
+            parse_mol2_detailed(truncated),
+            Err(CompatError::TruncatedData { format: "MOL2", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_bond_references_and_nonfinite_charge() {
+        let missing_atom = "@<TRIPOS>MOLECULE\nM\n2 1\n@<TRIPOS>ATOM\n10 C 0 0 0 C.3\n20 C 1 0 0 C.3\n@<TRIPOS>BOND\n1 10 99 1\n";
+        assert!(matches!(
+            parse_mol2_detailed(missing_atom),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+
+        let nonfinite_charge = "@<TRIPOS>MOLECULE\nM\n1 0\n@<TRIPOS>ATOM\n1 C 0 0 0 C.3 1 MOL NaN\n";
+        assert!(matches!(
+            parse_mol2_detailed(nonfinite_charge),
+            Err(CompatError::InvalidFormat { format: "MOL2", .. })
+        ));
+    }
+}

@@ -747,3 +747,18 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/mol2.rs` (349 lines), `phi.rs` (315 lines), or `xyz.rs` (261 lines).
+## Run 2027-01-01 — Compat MOL2 Test Coverage via `codex-cli` (`molnova-compat::mol2`)
+
+- **Base commit**: `151d439` (`master`, ahead 26 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_936c2bdd1665`, `446.1s`, `64,437` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Normalized CRLF, verified single `+#[cfg(test)]` hunk, and ran `verify_version_sync.py` + prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/mol2.rs` (349 lines) had zero inline unit tests covering TRIPOS section parsing, bond order mapping (`1/2/3/ar/am`), non-contiguous atom ID remapping, partial charges, Sybyl element inference, or malformed/truncated/non-finite input guards.
+- **Changes**:
+  - `crates/molnova-compat/src/mol2.rs`: Appended `#[cfg(test)] mod tests` (`+135` lines, CRLF normalized, single hunk at line 350) with 5 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`54 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_936c2bdd1665`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_936c2bdd1665`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/phi.rs` (315 lines) or `crates/molnova-compat/src/xyz.rs` (261 lines) to finish `molnova-compat`'s remaining untested modules.
