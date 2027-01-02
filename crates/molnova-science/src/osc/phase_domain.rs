@@ -247,3 +247,160 @@ pub fn phase_domain_stats(
             .unwrap_or_else(|| "unhashed".to_string()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::{Molecule, UnitCell};
+
+    fn molecule_with_positions(positions: &[[f64; 3]]) -> Molecule {
+        let mut mol = Molecule::new();
+        for &position in positions {
+            mol.atoms
+                .push(
+                    PositionAngstrom(position),
+                    ElementIndex(6),
+                    0,
+                    -1,
+                    0,
+                )
+                .expect("finite test coordinate should be accepted");
+        }
+        mol
+    }
+
+    #[test]
+    fn spatial_grid_counts_contacts_and_preserves_report_invariants() {
+        let mol = molecule_with_positions(&[
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ]);
+        let labels = [
+            OscComponentType::Donor,
+            OscComponentType::Donor,
+            OscComponentType::Acceptor,
+            OscComponentType::Acceptor,
+        ];
+        let report = phase_domain_stats(
+            &mol,
+            &labels,
+            &PhaseDomainParams {
+                cutoff_distance: 1.1,
+                voxel_size: 1.0,
+            },
+        )
+        .expect("valid donor/acceptor mixture should analyze");
+
+        assert_eq!(report.interface_contact_pairs, 2);
+        assert!((report.donor_fraction - 0.5).abs() < f64::EPSILON);
+        assert!((report.acceptor_fraction - 0.5).abs() < f64::EPSILON);
+        assert!((report.donor_fraction + report.acceptor_fraction - 1.0).abs() < f64::EPSILON);
+        assert!((report.donor_domain_size - 1.0).abs() < f64::EPSILON);
+        assert!((report.acceptor_domain_size - 4.5).abs() < f64::EPSILON);
+        assert!((0.0..=1.0).contains(&report.domain_purity));
+        assert!(report.interface_contact_area.is_finite());
+    }
+
+    #[test]
+    fn domain_size_is_zero_for_single_atom_components_and_purity_is_bounded() {
+        let mol = molecule_with_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]]);
+        let labels = [OscComponentType::Donor, OscComponentType::Acceptor];
+        let report = phase_domain_stats(&mol, &labels, &PhaseDomainParams::default())
+            .expect("two active atoms should analyze");
+
+        assert_eq!(report.donor_domain_size, 0.0);
+        assert_eq!(report.acceptor_domain_size, 0.0);
+        assert_eq!(report.interface_contact_pairs, 1);
+        assert!((0.0..=1.0).contains(&report.domain_purity));
+        assert!(report.interface_contact_area > 0.0);
+    }
+
+    #[test]
+    fn periodic_minimum_image_distance_counts_boundary_contact() {
+        let mut mol = molecule_with_positions(&[[0.2, 0.0, 0.0], [9.8, 0.0, 0.0]]);
+        mol.cell = Some(
+            UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0)
+                .expect("orthorhombic test cell should be valid"),
+        );
+        let labels = [OscComponentType::Donor, OscComponentType::Acceptor];
+        let report = phase_domain_stats(
+            &mol,
+            &labels,
+            &PhaseDomainParams {
+                cutoff_distance: 1.0,
+                voxel_size: 10.0,
+            },
+        )
+        .expect("PBC mixture should analyze");
+
+        assert_eq!(report.interface_contact_pairs, 1);
+    }
+
+    #[test]
+    fn empty_molecule_and_mismatched_labels_are_rejected() {
+        let empty = Molecule::new();
+        assert!(matches!(
+            phase_domain_stats(&empty, &[], &PhaseDomainParams::default()),
+            Err(OscError::EmptyMolecule)
+        ));
+
+        let mol = molecule_with_positions(&[[0.0, 0.0, 0.0]]);
+        assert!(matches!(
+            phase_domain_stats(&mol, &[], &PhaseDomainParams::default()),
+            Err(OscError::CalculationError(message)) if message.contains("labels length")
+        ));
+    }
+
+    #[test]
+    fn inactive_and_single_phase_labels_return_safe_degenerate_reports() {
+        let mol = molecule_with_positions(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+
+        let inactive = phase_domain_stats(
+            &mol,
+            &[OscComponentType::Unknown, OscComponentType::Solvent],
+            &PhaseDomainParams::default(),
+        )
+        .expect("inactive labels should return a degenerate report");
+        assert_eq!(inactive.donor_fraction, 0.0);
+        assert_eq!(inactive.acceptor_fraction, 0.0);
+        assert_eq!(inactive.domain_purity, 0.0);
+        assert_eq!(inactive.interface_contact_pairs, 0);
+
+        let donor_only = phase_domain_stats(
+            &mol,
+            &[OscComponentType::Donor, OscComponentType::Donor],
+            &PhaseDomainParams::default(),
+        )
+        .expect("single-phase labels should return a degenerate report");
+        assert_eq!(donor_only.donor_fraction, 1.0);
+        assert_eq!(donor_only.acceptor_fraction, 0.0);
+        assert_eq!(donor_only.domain_purity, 1.0);
+        assert_eq!(donor_only.interface_contact_pairs, 0);
+    }
+
+    #[test]
+    fn zero_and_negative_parameters_do_not_panic_on_valid_geometry() {
+        let mol = molecule_with_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]]);
+        let labels = [OscComponentType::Donor, OscComponentType::Acceptor];
+
+        for params in [
+            PhaseDomainParams {
+                cutoff_distance: 0.0,
+                voxel_size: 0.0,
+            },
+            PhaseDomainParams {
+                cutoff_distance: -1.0,
+                voxel_size: -1.0,
+            },
+        ] {
+            let result = phase_domain_stats(&mol, &labels, &params);
+            assert!(result.is_ok(), "degenerate grid parameters must not panic");
+            let report = result.expect("checked above");
+            assert!(report.interface_contact_area.is_finite());
+            assert!((0.0..=1.0).contains(&report.domain_purity));
+        }
+    }
+}
