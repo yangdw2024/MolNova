@@ -305,4 +305,165 @@ pub fn detect_noncovalent_interactions(
 // Phase C: Quantum Volumetric Analysis (Multiwfn ESP Extrema, RDG Scatter, Slice)
 // ============================================================================
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::bond::{BondOrder, BondOrigin};
+    use molnova_core::molecule::UnitCell;
+
+    fn molecule(atoms: &[(u8, [f64; 3])]) -> Molecule {
+        let mut mol = Molecule::new();
+        for &(element, position) in atoms {
+            mol.atoms
+                .push(PositionAngstrom(position), ElementIndex(element), 0, -1, -1)
+                .expect("test atom must be valid");
+        }
+        mol
+    }
+
+    fn bond(mol: &mut Molecule, a: usize, b: usize) {
+        mol.bonds
+            .push(
+                molnova_core::atom::AtomId(a as u32),
+                molnova_core::atom::AtomId(b as u32),
+                BondOrder::Single,
+                BondOrigin::SourceUnambiguous,
+            )
+            .expect("test bond must be valid");
+    }
+
+    fn hbond_fixture(acceptor: [f64; 3]) -> Molecule {
+        let mut mol = molecule(&[
+            (8, [0.0, 0.0, 0.0]),
+            (1, [1.0, 0.0, 0.0]),
+            (7, acceptor),
+        ]);
+        bond(&mut mol, 0, 1);
+        mol
+    }
+
+    #[test]
+    fn empty_and_degenerate_inputs_return_empty_reports() {
+        let empty = Molecule::new();
+        let report = detect_noncovalent_interactions(&empty, 3.5, 130.0, 140.0, 3.5, true, 10);
+        assert_eq!(report.hbond_count, 0);
+        assert_eq!(report.xbond_count, 0);
+        assert_eq!(report.chalcogen_count, 0);
+        assert!(report.contacts.is_empty());
+
+        let one = molecule(&[(8, [0.0, 0.0, 0.0])]);
+        assert!(detect_noncovalent_interactions(&one, 3.5, 130.0, 140.0, 3.5, false, 10)
+            .contacts
+            .is_empty());
+
+        let mut coincident = molecule(&[
+            (8, [0.0, 0.0, 0.0]),
+            (1, [0.0, 0.0, 0.0]),
+            (7, [0.0, 0.0, 0.0]),
+        ]);
+        bond(&mut coincident, 0, 1);
+        let report = detect_noncovalent_interactions(
+            &coincident,
+            3.5,
+            0.0,
+            0.0,
+            3.5,
+            false,
+            10,
+        );
+        assert_eq!(report.hbond_count, 0);
+        assert!(report.contacts.is_empty());
+    }
+
+    #[test]
+    fn hydrogen_bond_accepts_inclusive_cutoffs_and_rejects_exceeding_distance_or_angle() {
+        let at_distance_cutoff = hbond_fixture([2.8, 0.0, 0.0]);
+        let accepted = detect_noncovalent_interactions(
+            &at_distance_cutoff,
+            2.8,
+            180.0,
+            140.0,
+            3.5,
+            false,
+            10,
+        );
+        assert_eq!(accepted.hbond_count, 1);
+        assert_eq!(accepted.contacts[0].kind, NonCovalentKind::HydrogenBond);
+        assert!((accepted.contacts[0].distance_ang - 2.8).abs() < 1e-12);
+        assert!((accepted.contacts[0].angle_deg - 180.0).abs() < 1e-12);
+
+        let beyond_distance = hbond_fixture([2.800_001, 0.0, 0.0]);
+        assert_eq!(
+            detect_noncovalent_interactions(
+                &beyond_distance,
+                2.8,
+                180.0,
+                140.0,
+                3.5,
+                false,
+                10,
+            )
+            .hbond_count,
+            0
+        );
+
+        let below_angle = hbond_fixture([2.0, 2.0, 0.0]);
+        assert_eq!(
+            detect_noncovalent_interactions(
+                &below_angle,
+                3.5,
+                135.0,
+                140.0,
+                3.5,
+                false,
+                10,
+            )
+            .hbond_count,
+            0
+        );
+    }
+
+    #[test]
+    fn halogen_and_chalcogen_interactions_use_their_distance_and_angle_cutoffs() {
+        let mut halogen = molecule(&[
+            (6, [0.0, 0.0, 0.0]),
+            (17, [2.0, 0.0, 0.0]),
+            (8, [4.7, 0.0, 0.0]),
+        ]);
+        bond(&mut halogen, 0, 1);
+        let xbond = detect_noncovalent_interactions(&halogen, 3.5, 130.0, 180.0, 3.5, false, 10);
+        assert_eq!(xbond.xbond_count, 1);
+        assert_eq!(xbond.contacts[0].kind, NonCovalentKind::HalogenBond);
+        assert!((xbond.contacts[0].angle_deg - 180.0).abs() < 1e-12);
+
+        let mut chalcogen = molecule(&[(16, [0.0, 0.0, 0.0]), (8, [2.25, 0.0, 0.0])]);
+        let lock = detect_noncovalent_interactions(&chalcogen, 3.5, 130.0, 140.0, 2.25, false, 10);
+        assert_eq!(lock.chalcogen_count, 1);
+        assert_eq!(lock.contacts[0].kind, NonCovalentKind::ChalcogenLock);
+
+        chalcogen.atoms.positions[3] = 2.250_001;
+        let outside = detect_noncovalent_interactions(&chalcogen, 3.5, 130.0, 140.0, 2.25, false, 10);
+        assert_eq!(outside.chalcogen_count, 0);
+    }
+
+    #[test]
+    fn hydrogen_bond_uses_minimum_image_across_an_orthogonal_pbc_box() {
+        let mut mol = molecule(&[
+            (8, [18.0, 5.0, 5.0]),
+            (1, [19.0, 5.0, 5.0]),
+            (7, [0.2, 5.0, 5.0]),
+        ]);
+        bond(&mut mol, 0, 1);
+        mol.cell = UnitCell::from_pdb_cryst1(20.0, 20.0, 20.0, 90.0, 90.0, 90.0);
+
+        let with_pbc = detect_noncovalent_interactions(&mol, 3.5, 180.0, 140.0, 3.5, true, 10);
+        assert_eq!(with_pbc.hbond_count, 1);
+        assert!((with_pbc.contacts[0].distance_ang - 2.2).abs() < 1e-12);
+
+        let without_pbc = detect_noncovalent_interactions(&mol, 3.5, 180.0, 140.0, 3.5, false, 10);
+        assert_eq!(without_pbc.hbond_count, 0);
+    }
+}
+
 
