@@ -1,5 +1,5 @@
 {% set name = "molnova" %}
-{% set version = "4.3.6" %}
+{% set version = "4.3.7" %}
 
 package:
   name: {{ name|lower }}

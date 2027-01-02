@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const PRODUCT_NAME: &str = "MolNova v4.3";
-pub const PRODUCT_SEMVER: &str = "4.3.6";
+pub const PRODUCT_SEMVER: &str = "4.3.7";
 pub const PRODUCT_LICENSE: &str = "MIT";
 pub const IS_CODE_SIGNED: bool = false;
 pub const NETWORK_TELEMETRY_DEFAULT: bool = false;
