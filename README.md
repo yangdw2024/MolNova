@@ -1,113 +1,175 @@
+<div align="center">
+
+<img src="./docs/assets/icon.svg" width="84" height="84" alt="MolNova GPU Molecular Visualizer Icon" />
+
 # MolNova
 
+**A `5.90 MB` pure-Rust (`wgpu` + `egui` + `WGSL`) GPU molecular, trajectory, and volumetric desktop visualizer — zero Python, Conda, or Electron runtime, 600 DPI path tracing on any GPU.**
+
+[![CI](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml/badge.svg)](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yangdw2024/MolNova?color=0ea5e9&label=Release)](https://github.com/yangdw2024/MolNova/releases)
+[![PyPI](https://img.shields.io/pypi/v/molnova?color=2563eb&label=PyPI)](https://pypi.org/project/molnova/)
+[![npm](https://img.shields.io/npm/v/molnova?color=dc2626&label=npm)](https://www.npmjs.com/package/molnova)
+[![Crates.io](https://img.shields.io/crates/v/molnova?color=d97706&label=crates.io)](https://crates.io/crates/molnova)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932741.svg)](https://doi.org/10.5281/zenodo.24932741)
-[![Release](https://img.shields.io/github/v/release/yangdw2024/MolNova?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/MolNova/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/MolNova/ci.yml?branch=master&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/MolNova/actions/workflows/ci.yml) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/MolNova/) [![License](https://img.shields.io/github/license/yangdw2024/MolNova?style=flat-square)](LICENSE) [![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-475569?style=flat-square)](https://yangdw2024.github.io/MolNova/)
+[![License](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 
-[中文说明 (README_ZH.md)](README_ZH.md) · [User Manual (TUTORIAL.md)](docs/TUTORIAL.md) · [Offline HTML Manual](docs/manual.html) · [Validation Report](docs/VALIDATION.md) · [Docs Index](docs/README.md)
+<p>
+  <a href="https://yangdw2024.github.io/MolNova/">Website</a> ·
+  <a href="https://yangdw2024.github.io/MolNova/manual.html">Interactive Manual</a> ·
+  <a href="./docs/TUTORIAL.md">User Tutorial</a> ·
+  <a href="./docs/VALIDATION.md">Validation Report</a> ·
+  <a href="./paper/paper.md">JOSS Draft</a> ·
+  <a href="./CHANGELOG.md">Changelog</a>
+</p>
 
-![MolNova Demo](docs/assets/molnova_demo.gif)
+<p><strong>English</strong> · <a href="./README_ZH.md">简体中文</a></p>
 
-![MolNova v4.3.7 Desktop GUI](docs/assets/gui_main_window.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.svg" />
+  <img src="./docs/assets/hero-light.svg" width="900" alt="MolNova Architecture: Pure Rust wgpu and WGSL Compute Core to Four Entrypoints and OPV Ecosystem Handoff" />
+</picture>
 
-| OSC Morphology / Percolation Analysis Tab (`1600×960`) | 118-Element Periodic Table & Color Studio (`1600×960`) |
-| :---: | :---: |
-| ![MolNova Analysis Tab](docs/assets/gui_analysis_tab.png) | ![MolNova Periodic Table](docs/assets/gui_periodic_table.png) |
+</div>
 
-**MolNova** is a pure native Rust (`wgpu` + `egui` + `winit`) GPU-accelerated molecular, trajectory, and volumetric desktop visualizer with zero Python, Conda, or Electron runtime dependencies.
+> **Scientific honesty notice (`v4.3.7`)**: Secondary structure supports PDB `HELIX`/`SHEET` headers, a Kabsch–Sander DSSP solver (`assign_dssp_secondary_structure`, `is_dssp = true`), and an explicit backbone heuristic (`is_dssp = false`). Buried interface area supports deterministic Shrake–Rupley Fibonacci SASA (`is_heuristic_proxy = false`) alongside voxel-grid contact proxies (`is_heuristic_proxy = true`). The offline WGSL path tracer uses soft Beer–Lambert tinted transmittance approximation (no Snell refraction/caustics). Large `> 250k` visible instance scenes switch to explicit `PROXY_VIEW` LOD. See [`docs/VALIDATION.md`](./docs/VALIDATION.md).
 
-It serves as the high-performance native rendering and large-trajectory visualization core alongside complementary computational chemistry tools (`MolForge` for AI-assisted structure prep, `CalChem` for QC calculation, `WaveCraft` for Multiwfn wavefunction workflows, and `GROMACS-GUI` for MD execution).
+---
 
-## Highlights
+## Install in 30 Seconds
 
-- **Publication-Grade GPU Visualization**:
-  - Ray-cast sphere & cylinder impostors with 360° gimbal-lock-free quaternion trackball navigation, exact 3D axis rotation HUD, dynamic near/far clipping, and Perspective / Orthographic projection.
-  - **VMD-Style Multi-Layer Representations & Per-Layer Opacity**: stack independent selection layers (`all`, `protein`, `ligand`, `water`, `not element H`, `element F Cl`, `resname DON`, etc.) across Ball & Stick, Licorice, Hyperball, Spacefill VdW, Wireframe, Points, Protein `Cartoon` ribbons, and 3D Unit Cell Box overlays, with `rayon`-parallel O(N) 3D spatial-hash bond completion (`< 25 ms` on 321k atoms).
-  - **7 Real-Time GPU Shading Styles + Universal WGSL `@compute` BVH Offline Path Tracer**: ChimeraX/PyMOL Soft Clay, VMD Tachyon `AoChalky`, Studio PBR, Publication Goodsell/Toon with analytical ink outlines, Glossy Metallic, Rim Glow, and Flat Technical; Post-SSAO pass ordering, 2×2 linear premultiplied SSAA, and McGuire–Bavoil **Weighted Blended OIT (WBOIT)** for overlapping multi-lobe orbitals and nested ESP/IGMH shells; plus an offline pure-WGSL `@compute` analytical BVH path tracer (`--pathtrace --spp 64`) delivering soft cast shadows, 2-bounce diffuse GI, thin-lens DoF, and zero-fringe transparent 600 DPI PNG/TIFF exports with embedded `ab_glyph` colorbars & scale bars.
-  - **Native Crystallography & Biomolecular Format Support**: PDB, GRO, native `.cif` (space-group symmetry expansion) / `PDBx/mmCIF`, XYZ/ExtXYZ, MOL/SDF, MOL2, PQR, VASP POSCAR, Gaussian Cube, plus streaming `.xtc` and DynaMol `.dmtj` v1/v2 trajectories.
-  - **Full 118-Element Interactive Periodic Table & 5 Global UI Themes / Font Schemes**: customize per-element RGB colors, vdW radii, colormaps, canvas/box colors, and crisp pixel-aligned typography in Light or Dark mode.
-  - **Interactive VMD-Tcl Console (`for`/`foreach`/`if`/`expr`), `MolViewSpec` (`.mvsj`) Import & Built-in `molnova mcp` Server**: run bounded-safe VMD `.tcl` scripts, import offline PDBe/Mol* `.mvsj` declarative scenes, or connect AI agents directly to `molnova mcp` (6 fail-closed stdio JSON-RPC tools: structure inspection, OSC morphology, trajectory RMSD/Rg, dual-Cube ESP, 600 DPI rendering, and `ecofig` LaTeX/Word tables).
-  - **Unified 16-Format Export Center**: PNG / lossless 300–600 DPI TIFF / vector SVG, PDB / GRO / XYZ / ExtXYZ / MOL V2000 / Gaussian `.gjf` / ORCA `.inp`, Wavefront OBJ / STL 3D meshes, Excel CSV / JSON / LaTeX / Markdown tables, and reproducible `.tcl` scene scripts.
-- **6-Tab Scientific Analysis Studio (`molnova-science`)**:
-  - **OSC Morphology & Stacking**: Conjugated-core PCA plane normals, Face-on/Edge-on histograms & Herman $S$, O(N) D–A/D–D/A–A dimer scanner with $d_{\pi}$ & lateral slip, 3D voxel domain size & Z-percolation, and batch Gaussian 16 3-SP coupling bundle export.
-  - **MD Trajectory & Structure**: Kabsch RMSD, streaming Welford RMSF, mass-weighted $R_g(t)$, PBC-unwrapped $\text{MSD}(t)$ + Einstein $D$, 1D axial density $\rho(z)$, O(N) RDF $g(r)$ + running $N(r)$, and H-bond / Halogen-bond (`C–X···Y`) / Chalcogen-lock (`S···O/F/N`) detection.
-  - **Volumetric & Wavefunction (Multiwfn-Compatible)**: `rayon`-parallel Gaussian CUBE / OpenDX / CCP4 / XSF Marching Cubes isosurfaces, multi-slot `QcVolumeStudio` (`#1..#4`), Multiwfn Module-12 ESP surface descriptors ($A_{\text{tot}}, V_{s,\max}, V_{s,\min}, \sigma^2_{\text{tot}}, \nu, \Pi, \text{MPI}$), interactive 2D RDG scatter brushing, and `ecofig.style.v1` ACS/Nature publication SVG & three-line LaTeX/Word table exports.
+### Python (`pip`) · Node.js (`npx`) · Rust (`cargo`)
 
-## Real Large-System Benchmark (MolNova v4.2 vs VMD 1.9.3)
+```bash
+# Recommended: auto-downloads & SHA-256 verifies the prebuilt binary
+pip install -U molnova && molnova --self-test && molnova
 
-Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12**) via `scripts/reproduce_benchmarks.py` (see [docs/qa/science_validation.md](docs/qa/science_validation.md) and [docs/qa/osc_reproducibility.md](docs/qa/osc_reproducibility.md)):
+# Zero-install instant launch via Node.js
+npx molnova
 
-| Real Dataset | Atoms | MolNova v4.2 Load | VMD 1.9.3 (`-dispdev text`) | Speedup | MolNova Peak RSS | VMD Peak RSS |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **PM6:NFA-C OPV Blend (PDB, 33.3 MB)** | **321,554** | **1,913.2 ms** | 3,246.9 ms | **1.70×** | **255.3 MB** | 484.6 MB (**-47.3%**) |
-| **NFA-C MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
+# Build from source (crates.io currently at v4.3.6; GitHub tag v4.3.7 is latest)
+cargo install --git https://github.com/yangdw2024/MolNova --tag v4.3.7 molnova-app
+```
 
-### Verified Real GPU Renders (`1920×1080`)
+> **Ask your AI Agent to run MolNova via MCP**:
+> ```text
+> Configure `molnova mcp --root-dir <WORKDIR>` (6 fail-closed stdio JSON-RPC tools: structure inspection, OSC morphology, trajectory RMSD/Rg, dual-Cube ESP descriptors, 600 DPI rendering, and ecofig LaTeX/Word tables).
+> ```
+
+### Direct GitHub Release Binaries (`v4.3.7`)
+
+| Platform | Archive | Size | Architecture & Notes |
+| --- | --- | ---: | --- |
+| **Windows x64** | [`MolNova-v4.3.7-windows-x86_64.zip`](https://github.com/yangdw2024/MolNova/releases/download/v4.3.7/MolNova-v4.3.7-windows-x86_64.zip) | **5.90 MB** | Portable GUI + CLI (`DX12` / `Vulkan`), launcher `.cmd` |
+| **Linux x64** | [`MolNova-v4.3.7-linux-x86_64.tar.gz`](https://github.com/yangdw2024/MolNova/releases/download/v4.3.7/MolNova-v4.3.7-linux-x86_64.tar.gz) | **7.24 MB** | `manylinux_2_28` (`GLIBC <= 2.28` HPC compatible, `Vulkan`) |
+| **macOS arm64** | [`MolNova-v4.3.7-macos-arm64.tar.gz`](https://github.com/yangdw2024/MolNova/releases/download/v4.3.7/MolNova-v4.3.7-macos-arm64.tar.gz) | **5.24 MB** | Apple Silicon (`Metal`, ad-hoc signed) |
+| **macOS x64** | [`MolNova-v4.3.7-macos-x86_64.tar.gz`](https://github.com/yangdw2024/MolNova/releases/download/v4.3.7/MolNova-v4.3.7-macos-x86_64.tar.gz) | **5.91 MB** | Intel macOS (`Metal`, ad-hoc signed) |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/yangdw2024/MolNova/releases/download/v4.3.7/SHA256SUMS.txt) | — | Release SHA-256 verification manifest |
+
+### First 4 Commands
+
+```bash
+# 1. Capability handshake probe (for WaveCraft / MolForge / DynaMol / GROMACS-Studio)
+molnova --capabilities-json -
+
+# 2. Preload an ecosystem molnova.scene.v1 manifest directly into the desktop GUI
+molnova --scene wavecraft_esp_scene.json
+
+# 3. 600 DPI publication render via universal WGSL @compute BVH path tracer (no RTX required)
+molnova render --scene wavecraft_esp_scene.json --pathtrace --spp 64 --style ao_chalky --dpi 600 --render-out esp_pt.png
+
+# 4. Launch the fail-closed stdio MCP server for AI agents
+molnova mcp --root-dir ./outputs
+```
+
+---
+
+## Live Demo & Verified Real GPU Renders
+
+![MolNova Desktop Demo](docs/assets/molnova_demo.gif)
+
+![MolNova Desktop GUI](docs/assets/gui_main_window.png)
 
 | PM6:NFA-C OPV Blend (`321,554` atoms) | TT4F Dual-Cube ESP (WGSL Path Tracer, 64 SPP, 600 DPI) | Protein α-Helix / β-Sheet (`128` atoms) |
 | :---: | :---: | :---: |
 | ![OPV 321k](docs/assets/render_opv_321k.png) | ![TT4F ESP Path Trace](docs/assets/render_tt4f_esp_pathtrace.png) | ![Protein 128](docs/assets/render_protein_128.png) |
 
-## Quick Start
-
-### Install or Launch
-
-```bash
-# Prebuilt binaries (Windows x64 / Linux x86_64 GLIBC<=2.28 / macOS arm64 & x86_64)
-# Download from https://github.com/yangdw2024/MolNova/releases/tag/v4.3.7
-
-# Rust / crates.io
-cargo install molnova-app   # installs 'molnova' desktop binary (facade crate: molnova)
-
-# Python / PyPI launcher
-pip install molnova && molnova
-
-# Node.js / npm launcher
-npx molnova
-```
-
-### Build from Source
-
-```bash
-cargo build --release -p molnova-app --bin molnova
-cargo test -p molnova-core -p molnova-io -p molnova-science -p molnova-compat --lib
-```
-
-### Ecosystem Scene Contract (`molnova.scene.v1`), GUI Preload & 600 DPI Headless CLI
-
-```bash
-# 1. Capability handshake probe (for WaveCraft / MolForge / GROMACS-Studio / DynaMol)
-molnova --capabilities-json -
-
-# 2. Interactive GUI preload directly from a cross-repo molnova.scene.v1 manifest (zero manual file dialogs)
-molnova --scene wavecraft_esp_scene.json
-
-# 3. Publication 600 DPI headless batch render (SSAA raster or WGSL @compute BVH path tracer)
-molnova render --scene outputs/molnova_scene.json --render-out fig_morphology.png --dpi 600
-molnova render --scene wavecraft_esp_scene.json --pathtrace --spp 64 --style ao_chalky --dpi 600 --render-out esp_pt.png
-
-# 4. Built-in fail-closed stdio MCP server (for Claude Desktop / Antigravity / Codex)
-molnova mcp
-
-# 5. Direct dual-Cube ESP / IGMH CLI, MolViewSpec (.mvsj) & DynaMol .dmtj v1/v2 trajectory render
-molnova render --scene crambin_view.mvsj --render-out crambin.png --dpi 600
-molnova --open blend.gro --traj evap.dmtj --frame 42 --cube density.cub --color-cube totesp.cub \
-        --iso 0.001 --cmap bwr --cbar-range -0.03,0.03 --transparent --dpi 600 --render-out esp.png
-```
-
-## Honest Performance & Method Boundaries
-
-- **Hardware & CI coverage**: Physical Windows 10 + NVIDIA RTX 5060 Ti (DX12/Vulkan) verified; GitHub Actions CI covers 3 operating systems — `ubuntu-latest` (Mesa Lavapipe software Vulkan), `windows-latest` (D3D12 WARP), and `macos-latest` (Apple Metal) — plus manylinux_2_28 (`GLIBC <= 2.28`) HPC release binaries. See [docs/qa/windows_matrix.md](docs/qa/windows_matrix.md).
-- **Benchmark caveat**: In `scripts/reproduce_benchmarks.py`, MolNova runs `--open --scene-json` (parse + metadata without GPU upload/render) while VMD runs `-dispdev text -e` (including Tcl runtime startup), and RSS uses 15 ms `psutil` polling. Use `--download-public` (`1AON`, `4V5D`) or `paper/reproduce_joss_examples.py` for fully public reproduction.
-- **Large-scale LOD disclosure**: Interactive 10M/100M scenes use tiled `.mnov` streaming and proxy LOD (`> 250k` visible instance budget triggers the explicit `PROXY_VIEW` indicator); proxy LOD is **not** full-precision per-atom rendering of 100M spheres simultaneously.
-- **Scientific approximations**: Secondary structure uses PDB headers or an explicit backbone heuristic (`is_dssp = false`); OSC interface contact area is explicitly marked `is_heuristic_proxy = true`. See [docs/qa/science_validation.md](docs/qa/science_validation.md) for tolerances and oracle details.
-
-## License
-
-MIT License — see [LICENSE](LICENSE).
+| OSC Morphology / Percolation Analysis Tab | 118-Element Periodic Table & Color Studio | NFA-C MD Snapshot (`69,110` atoms) |
+| :---: | :---: | :---: |
+| ![Analysis Tab](docs/assets/gui_analysis_tab.png) | ![Periodic Table](docs/assets/gui_periodic_table.png) | ![NFA-C 69k](docs/assets/render_nfa_c_69k.png) |
 
 ---
 
-## Governance & Resources
+## Verified Large-System Benchmarks (vs VMD 1.9.3)
 
-- **Interactive Website**: [https://yangdw2024.github.io/MolNova/](https://yangdw2024.github.io/MolNova/)
-- **Trust & Policies**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
+Measured on Windows 10 x64 (**AMD Ryzen 7 9700X, 32 GB DDR5, NVIDIA GeForce RTX 5060 Ti 16 GB, DX12**) via `scripts/reproduce_benchmarks.py`. See [`docs/VALIDATION.md`](./docs/VALIDATION.md) and [`docs/qa/science_validation.md`](./docs/qa/science_validation.md).
+
+<p align="center">
+  <img src="./docs/assets/bench_vmd_comparison.svg" width="900" alt="MolNova vs VMD 1.9.3 Load Wall-Time and Peak RSS Benchmarks" />
+</p>
+
+| Real Dataset | Atoms | MolNova (`--scene-json`) | VMD 1.9.3 (`-dispdev text`) | Wall-Time Ratio | MolNova Peak RSS | VMD Peak RSS |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **PM6:NFA-C OPV Blend (PDB, 33.3 MB)** | **321,554** | **1,913.2 ms** | 3,246.9 ms | **1.70×** | **255.3 MB** | 484.6 MB (**-47.3%**) |
+| **NFA-C MD Snapshot (GRO, 4.77 MB)** | **69,110** | **692.2 ms** | 2,269.6 ms | **3.28×** | **165.3 MB** | 183.5 MB (**-9.9%**) |
+
+> **Benchmark caveat**: MolNova executes `--open <file> --scene-json <out>` (parse + bond/cell metadata without GPU upload/render), whereas VMD runs `-dispdev text -e <tcl>` (which includes Tcl interpreter & plugin initialization). Peak RSS uses 15 ms `psutil` polling. `PM6:NFA-C` is a private local file; run `python paper/reproduce_joss_examples.py` (bundled `1CRN.cif`, `MgAl2O4_spinel.cif`, `CH3Cl` dual Cubes) or `scripts/reproduce_benchmarks.py --download-public` (`1AON`, `4V5D`) for fully public reproduction.
+
+---
+
+## Capability Overview & Method Status
+
+| Capability | Status | Key Features / Honest Boundaries |
+| :--- | :---: | --- |
+| **GPU Impostor & Multi-Layer Rendering** | `Production` | Sphere/cylinder ray-cast impostors, 7 shading styles (`AoChalky`, Soft Clay, Studio PBR, Goodsell Toon, Glossy Metallic, Rim, Flat), Post-SSAO, 2×2 SSAA, WBOIT translucency, drag-and-drop layer reordering, 4-way Undo/Redo |
+| **WGSL `@compute` BVH Path Tracer** | `Production` | Zero RTX/OptiX lock-in; analytical spheres/cylinders + `CartoonMesh` ribbons + translucent ESP/IGMH/orbital meshes; soft shadows, 2-bounce GI, DoF, transparent 600 DPI PNG/TIFF + embedded `ab_glyph` colorbars/scale bars. Uses Beer–Lambert tint approximation (no Snell refraction/caustics) |
+| **Trajectories, Multi-Model & Animations** | `Production` | Streaming `.xtc` with FNV-1a `.xtc.idx` sidecar cache, DynaMol `.dmtj` v1/v2, `.trr`/`.dcd`/multi-frame `.gro`, live **PBC whole/unwrap** playback, multi-model **Kabsch SVD** superimposition, pure-Rust **GIF89a** & optional `ffmpeg` **MP4** export |
+| **Biomolecules & Protein Structure** | `Production` | PDB/mmCIF, `Cartoon` ribbons/arrows, PDB header annotations, **Kabsch–Sander DSSP** (`is_dssp = true`, `H > B/E > G > I` precedence) plus explicit backbone heuristic (`is_dssp = false`), incomplete backbones tagged `Unknown` |
+| **Crystallography & Volumetric Surfaces** | `Production` | Native `.cif` space-group expansion, unit-cell RGB box, `rayon` parallel Marching Cubes (CUBE/OpenDX/CCP4/MRC/XSF), multi-slot `QcVolumeStudio`, Multiwfn-compatible ESP descriptors & RDG brushing; coordination polyhedra & Miller planes `(hkl)` merge into path-traced exports |
+| **OSC Morphology & Physical SASA** | `Production` | Conjugated-core PCA / Herman `S`, O(N) π–π dimer scanner + G16 3-SP bundle, **Shrake–Rupley Fibonacci SASA** (`is_heuristic_proxy = false`) with minimum-image PBC, plus voxel contact proxy (`is_heuristic_proxy = true`), noncovalent H/X/chalcogen bonds |
+| **Agent / Automation / Formats** | `Production` | Built-in `molnova mcp` (6 fail-closed stdio JSON-RPC tools), `molnova.scene.v1`, offline `MolViewSpec` (`.mvsj`), bounded safe VMD-Tcl (`for`/`foreach`/`if`/`expr`), **17** text/vector/scene exports + PNG/TIFF/PathTrace + GIF/MP4 + offline CSP 3D HTML |
+| **Interactive Explorer Sandbox** | `Preview` | First-person `Shift+F` exploration with `HEURISTIC_TOY_PHYSICS` preview (not thermodynamic MD); optional `--features gamepad` (off by default) |
+
+---
+
+## Engineering & Repository Metrics
+
+| Metric | Verified Value | Details |
+| :--- | ---: | --- |
+| **Codebase** | **`96,133` Rust LOC** | `196` `.rs` files across `8` workspace crates (`molnova-app`, `render`, `science`, `compat`, `core`, `io`, `bench`, `molnova`) |
+| **Git Hygiene** | **`430` tracked files** | Down from `1,209` after retiring `evidence/` & `state/` logs |
+| **Test Suite** | **`512` `#[test]` attrs** | `363` unit tests in `crates/` + `149` integration/E2E tests in `tests/` (`25` consolidated `[[test]]` targets) |
+| **Safety Baseline** | **`0` prod `.unwrap()`** | Multi-encoding decoding (`UTF-16`/`UTF-8`/`GBK`), bounded reads, singular unit-cell rejection, `3-OS CI` (Windows WARP / Linux Lavapipe / macOS Metal) |
+
+---
+
+## OPV 8-Repo Scientific Ecosystem
+
+MolNova is the native GPU 600 DPI visualization and trajectory hub inside the connected organic photovoltaics (OPV/OSC) open-source ecosystem (`5/5` upstream repos wired to `molnova.scene.v1`):
+
+- **[MolForge](https://github.com/yangdw2024/MolForge)** — 2D/3D structure preparation & job orchestration frontend
+- **[CalChem](https://github.com/yangdw2024/CalChem)** — Pure-Rust + dynamic-CUDA electronic structure solver
+- **[WaveCraft](https://github.com/yangdw2024/WaveCraft)** & **Multiwfn** — Wavefunction analysis, dual-Cube ESP/IGMH & live `molnova mcp` 600 DPI bridge
+- **[DynaMol](https://github.com/yangdw2024/DynaMol)** & **[DynaMol-Studio](https://github.com/yangdw2024/DynaMol-Studio)** — GPU MD engines emitting `.dmtj` v1/v2 trajectories & `molnova.scene.v1`
+- **[GROMACS-GUI](https://github.com/yangdw2024/GROMACS-GUI)** — PySide6 GROMACS workflow workbench
+- **MolNova** (this repo) — Pure-Rust GPU desktop visualizer, headless 600 DPI path tracer & MCP rendering server
+
+---
+
+## Governance, Citation & License
+
+- **Portal & Policies**: [Website](https://yangdw2024.github.io/MolNova/) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Validation](docs/VALIDATION.md) · [Third-Party Licenses](docs/THIRD_PARTY.md)
+- **License**: [MIT License](./LICENSE) · Machine-readable metadata in [`CITATION.cff`](./CITATION.cff).
+
+```bibtex
+@software{yang2026molnova,
+  author    = {Yang, Dewu},
+  title     = {MolNova: Pure-Rust GPU Molecular, Trajectory, and Volumetric Visualizer},
+  version   = {4.3.7},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24932741},
+  url       = {https://doi.org/10.5281/zenodo.24932741}
+}
+```
