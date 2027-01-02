@@ -777,3 +777,18 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/xyz.rs` (261 lines) to close out `molnova-compat`'s remaining untested parsers, then move to `molnova-science/src/xvg.rs` or `molnova-core/src/bond.rs`.
+## Run 2027-01-01 — Compat XYZ Test Coverage via `codex-cli` (`molnova-compat::xyz`)
+
+- **Base commit**: `c63bca7` (`master`, ahead 28 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_0f1cf06edd07`, `413.5s`, `51,088` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified single `+#[cfg(test)]` hunk, CRLF preservation, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/xyz.rs` (261 lines) had zero inline unit tests covering single/multi-frame parsing, element symbols/atomic numbers, CRLF/whitespace tolerance, non-finite coordinates, truncation/count mismatch, empty input, oversized-line limits, or malformed tokens.
+- **Changes**:
+  - `crates/molnova-compat/src/xyz.rs`: Appended `#[cfg(test)] mod tests` (`+108` lines, CRLF preserved, single hunk at line 262) with 7 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`67 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_0f1cf06edd07`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_0f1cf06edd07`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Pivot to `crates/molnova-science/src/xvg.rs` or `crates/molnova-core/src/bond.rs` for boundary unit tests now that `molnova-compat`'s primary parsers (`macros`, `trr`, `mrc`, `mol2`, `phi`, `xyz`) all have direct inline coverage.

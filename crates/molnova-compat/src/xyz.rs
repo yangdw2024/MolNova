@@ -259,3 +259,111 @@ fn parse_element_strict(sym: &str, line: usize) -> Result<ElementIndex, CompatEr
         message: format!("Invalid element symbol '{clean}'"),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_frame_symbols_atomic_numbers_and_coordinates() {
+        let content = "3\nWater molecule\nO 0.0 0.0 0.0\n1 0.757 0.586 0.0\nh -0.757 0.586 0.0\n";
+        let molecule = parse_xyz(content).expect("single-frame XYZ should parse");
+
+        assert_eq!(molecule.name, "Water molecule");
+        assert_eq!(molecule.atoms.len(), 3);
+        assert_eq!(molecule.atoms.elements[0].0, 8);
+        assert_eq!(molecule.atoms.elements[1].0, 1);
+        assert_eq!(molecule.atoms.elements[2].0, 1);
+        assert_eq!(molecule.atoms.positions, [0.0, 0.0, 0.0, 0.757, 0.586, 0.0, -0.757, 0.586, 0.0]);
+    }
+
+    #[test]
+    fn parses_all_frames_and_default_parser_keeps_first_frame_only() {
+        let content = "1\nfirst\nC 1 2 3\n\n1\nsecond\n8 4 5 6\n";
+
+        let first = parse_xyz(content).expect("default XYZ parser should parse first frame");
+        assert_eq!(first.name, "first");
+        assert_eq!(first.atoms.elements[0].0, 6);
+
+        let frames = parse_xyz_frames(content, XyzFramePolicy::AllFrames)
+            .expect("all-frame XYZ parser should parse both frames");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].name, "first");
+        assert_eq!(frames[1].name, "second");
+        assert_eq!(frames[1].atoms.elements[0].0, 8);
+    }
+
+    #[test]
+    fn accepts_whitespace_and_crlf_and_preserves_extended_comment() {
+        let content = "  1  \r\nLattice=\"10 0 0 0 10 0 0 0 10\" Properties=species:S:1:pos:R:3\r\n  si\t-1.0\t2.0\t3.0  \r\n";
+        let molecule = parse_xyz(content).expect("whitespace and CRLF should be accepted");
+
+        assert_eq!(molecule.name, "Lattice=\"10 0 0 0 10 0 0 0 10\" Properties=species:S:1:pos:R:3");
+        assert_eq!(molecule.atoms.elements[0].0, 14);
+        assert_eq!(molecule.atoms.positions, [-1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn rejects_non_finite_coordinates() {
+        for coordinate in ["NaN", "inf", "-Inf"] {
+            let content = format!("1\nbad coordinate\nC {coordinate} 0.0 0.0\n");
+            assert!(
+                matches!(parse_xyz(&content), Err(CompatError::InvalidFormat { message, .. }) if message.contains("Non-finite")),
+                "coordinate {coordinate} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_mismatched_atom_counts_and_truncated_headers() {
+        let mismatched = "3\nmissing row\nC 0 0 0\nH 1 0 0\n";
+        assert!(matches!(
+            parse_xyz(mismatched),
+            Err(CompatError::TruncatedData { .. })
+        ));
+
+        assert!(matches!(
+            parse_xyz("1\n"),
+            Err(CompatError::TruncatedData { .. })
+        ));
+        assert!(matches!(
+            parse_xyz("1\ncomment\n"),
+            Err(CompatError::TruncatedData { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_empty_zero_and_oversized_inputs() {
+        assert!(matches!(parse_xyz("\r\n \t"), Err(CompatError::EmptyContent)));
+        assert!(matches!(
+            parse_xyz("0\nempty\n"),
+            Err(CompatError::InvalidFormat { message, .. }) if message.contains("greater than 0")
+        ));
+        assert!(matches!(
+            parse_xyz("10000001\nlarge\n"),
+            Err(CompatError::SecurityLimitExceeded(_))
+        ));
+
+        let oversized_line = format!("1\nlong line\nC 0 0 0 {}\n", "x".repeat(1020));
+        assert!(matches!(
+            parse_xyz(&oversized_line),
+            Err(CompatError::SecurityLimitExceeded(message)) if message.contains("maximum length")
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_element_and_malformed_coordinate_tokens() {
+        assert!(matches!(
+            parse_xyz("1\nunknown\nXx 0 0 0\n"),
+            Err(CompatError::InvalidFormat { message, .. }) if message.contains("Invalid element symbol")
+        ));
+        assert!(matches!(
+            parse_xyz("1\nmalformed\nC not-a-number 0 0\n"),
+            Err(CompatError::InvalidFormat { message, .. }) if message.contains("Failed to parse X")
+        ));
+        assert!(matches!(
+            parse_xyz("1\nshort\nC 0 0\n"),
+            Err(CompatError::InvalidFormat { message, .. }) if message.contains("at least 4 tokens")
+        ));
+    }
+}
