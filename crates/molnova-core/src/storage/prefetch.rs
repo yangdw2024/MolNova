@@ -236,3 +236,153 @@ impl PrefetchQueue {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(
+        tile_id: u64,
+        priority: PrefetchPriority,
+        distance_sq: f32,
+        estimated_bytes: usize,
+    ) -> PrefetchRequest {
+        PrefetchRequest {
+            tile_id,
+            priority,
+            distance_sq,
+            epoch: 999,
+            estimated_bytes,
+        }
+    }
+
+    #[test]
+    fn scheduler_prioritizes_visible_tiles_then_distance() {
+        let mut requests = [
+            TileRequest {
+                tile_id: 1,
+                distance_sq: 1.0,
+                in_frustum: false,
+            },
+            TileRequest {
+                tile_id: 2,
+                distance_sq: 9.0,
+                in_frustum: true,
+            },
+            TileRequest {
+                tile_id: 3,
+                distance_sq: 4.0,
+                in_frustum: true,
+            },
+        ];
+
+        TileScheduler::prioritize(&mut requests);
+
+        assert_eq!(
+            requests.iter().map(|request| request.tile_id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+    }
+
+    #[test]
+    fn enqueue_deduplicates_and_promotes_a_cache_hit() {
+        let mut queue = PrefetchQueue::new(4, 1024);
+
+        assert!(queue.enqueue(request(7, PrefetchPriority::Visible, 16.0, 128)));
+        assert!(queue.enqueue(request(7, PrefetchPriority::CurrentRoi, 1.0, 256)));
+
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.deduplicated_count, 1);
+        let batch = queue.drain_throttled_batch();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].tile_id, 7);
+        assert_eq!(batch[0].priority, PrefetchPriority::CurrentRoi);
+        assert_eq!(batch[0].estimated_bytes, 256);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn full_queue_evicts_the_worst_request_and_rejects_a_worse_miss() {
+        let mut queue = PrefetchQueue::new(2, 1024);
+        assert!(queue.enqueue(request(1, PrefetchPriority::Visible, 25.0, 1)));
+        assert!(queue.enqueue(request(2, PrefetchPriority::Selected, 100.0, 1)));
+
+        assert!(queue.enqueue(request(3, PrefetchPriority::CurrentRoi, 0.0, 1)));
+        assert!(!queue.enqueue(request(4, PrefetchPriority::NextCamera, 400.0, 1)));
+
+        let batch = queue.drain_throttled_batch();
+        assert_eq!(
+            batch.iter().map(|request| request.tile_id).collect::<Vec<_>>(),
+            vec![3, 2]
+        );
+        assert_eq!(queue.dropped_overflow_count, 2);
+    }
+
+    #[test]
+    fn drain_respects_byte_window_but_focus_can_break_through_once() {
+        let mut queue = PrefetchQueue::new(4, 100);
+        queue.enqueue(request(1, PrefetchPriority::Visible, 1.0, 70));
+        queue.enqueue(request(2, PrefetchPriority::Visible, 2.0, 40));
+
+        let first = queue.drain_throttled_batch();
+        assert_eq!(first.iter().map(|request| request.tile_id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(queue.len(), 1);
+
+        queue.request_focus_tile(3, 200);
+        let second = queue.drain_throttled_batch();
+        assert_eq!(second[0].tile_id, 3);
+        assert_eq!(second[0].estimated_bytes, 200);
+        assert_eq!(queue.dispatched_bytes, 270);
+    }
+
+    #[test]
+    fn epoch_cancellation_removes_stale_camera_work_but_keeps_selected_work() {
+        let mut queue = PrefetchQueue::new(8, 1024);
+        queue.enqueue(request(1, PrefetchPriority::NextCamera, 1.0, 1));
+        queue.enqueue(request(2, PrefetchPriority::Visible, 2.0, 1));
+        queue.enqueue(request(3, PrefetchPriority::Selected, 3.0, 1));
+        queue.enqueue(request(4, PrefetchPriority::CurrentRoi, 4.0, 1));
+
+        assert_eq!(queue.advance_camera_epoch(0), 2);
+        assert_eq!(queue.cancelled_stale_count, 2);
+        assert_eq!(queue.len(), 2);
+        let batch = queue.drain_throttled_batch();
+        assert_eq!(
+            batch.iter().map(|request| request.tile_id).collect::<Vec<_>>(),
+            vec![4, 3]
+        );
+    }
+
+    #[test]
+    fn stale_window_is_allowed_until_its_age_exceeds_the_limit() {
+        let mut queue = PrefetchQueue::new(4, 1024);
+        queue.enqueue(request(1, PrefetchPriority::Visible, 1.0, 1));
+
+        assert_eq!(queue.advance_camera_epoch(1), 0);
+        assert_eq!(queue.advance_camera_epoch(1), 1);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn empty_queue_and_status_are_safe_at_boundaries() {
+        let mut queue = PrefetchQueue::new(0, 0);
+
+        assert_eq!(queue.max_pending, 1);
+        assert_eq!(queue.max_bytes_per_tick, 1);
+        assert_eq!(queue.status(), PrefetchStatus::Ready);
+        assert!(queue.drain_throttled_batch().is_empty());
+        assert_eq!(queue.advance_camera_epoch(0), 0);
+    }
+
+    #[test]
+    fn invalid_distances_are_normalized_to_the_farthest_window() {
+        let mut queue = PrefetchQueue::new(3, 1024);
+        queue.enqueue(request(1, PrefetchPriority::Visible, f32::NAN, 1));
+        queue.enqueue(request(2, PrefetchPriority::Visible, -1.0, 1));
+
+        let batch = queue.drain_throttled_batch();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].distance_sq, f32::MAX);
+        assert_eq!(batch[1].distance_sq, f32::MAX);
+    }
+}
