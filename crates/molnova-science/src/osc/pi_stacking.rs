@@ -285,3 +285,225 @@ pub fn pi_stacking(
             .unwrap_or_else(|| "unhashed".to_string()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molnova_core::atom::{ElementIndex, PositionAngstrom};
+    use molnova_core::molecule::UnitCell;
+
+    fn molecule_from_points(points: &[[f64; 3]], cell: Option<UnitCell>) -> Molecule {
+        let mut mol = Molecule::new();
+        for &point in points {
+            mol.atoms
+                .push(PositionAngstrom(point), ElementIndex(6), 0, 0, 0)
+                .expect("test coordinates are finite");
+        }
+        mol.cell = cell;
+        mol
+    }
+
+    fn hexagon(center: [f64; 3], z_tilt_degrees: f64) -> Vec<[f64; 3]> {
+        let tilt = z_tilt_degrees.to_radians();
+        (0..6)
+            .map(|i| {
+                let theta = (i as f64) * std::f64::consts::PI / 3.0;
+                let x = 1.4 * theta.cos();
+                let y = 1.4 * theta.sin();
+                [center[0] + x * tilt.cos(), center[1] + y, center[2] - x * tilt.sin()]
+            })
+            .collect()
+    }
+
+    fn ring(
+        ring_id: usize,
+        atom_offset: usize,
+        mol: &Molecule,
+        component_type: OscComponentType,
+    ) -> AromaticRing {
+        AromaticRing::from_indices(
+            ring_id,
+            &(atom_offset..atom_offset + 6).collect::<Vec<_>>(),
+            mol,
+            component_type,
+        )
+        .expect("regular hexagon should define a plane")
+    }
+
+    fn default_params() -> PiStackingParams {
+        PiStackingParams::default()
+    }
+
+    #[test]
+    fn extracts_conjugated_ring_plane_and_rejects_invalid_geometry() {
+        let points = hexagon([1.0, -2.0, 3.0], 0.0);
+        let mol = molecule_from_points(&points, None);
+        let extracted = AromaticRing::from_indices(
+            7,
+            &[0, 1, 2, 3, 4, 5],
+            &mol,
+            OscComponentType::Donor,
+        )
+        .expect("planar conjugated ring should be extracted");
+
+        assert!((extracted.centroid[0] - 1.0).abs() < 1e-12);
+        assert!((extracted.centroid[1] + 2.0).abs() < 1e-12);
+        assert!((extracted.centroid[2] - 3.0).abs() < 1e-12);
+        assert!((extracted.normal[0]).abs() < 1e-12);
+        assert!((extracted.normal[1]).abs() < 1e-12);
+        assert!((extracted.normal[2].abs() - 1.0).abs() < 1e-12);
+
+        assert!(matches!(
+            AromaticRing::from_indices(0, &[0, 1], &mol, OscComponentType::Donor),
+            Err(OscError::DegenerateRing(_))
+        ));
+        assert!(matches!(
+            AromaticRing::from_indices(0, &[0, 1, 99], &mol, OscComponentType::Donor),
+            Err(OscError::CalculationError(_))
+        ));
+
+        let collinear = molecule_from_points(
+            &[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+            None,
+        );
+        assert!(matches!(
+            AromaticRing::from_indices(0, &[0, 1, 2], &collinear, OscComponentType::Donor),
+            Err(OscError::DegenerateRing(_))
+        ));
+    }
+
+    #[test]
+    fn classifies_parallel_slipped_and_t_shaped_pairs_with_geometry() {
+        let mut points = hexagon([0.0, 0.0, 0.0], 0.0);
+        points.extend(hexagon([1.0, 0.0, 3.5], 0.0));
+        let mol = molecule_from_points(&points, None);
+        let report = pi_stacking(
+            &mol,
+            &[
+                ring(0, 0, &mol, OscComponentType::Donor),
+                ring(1, 6, &mol, OscComponentType::Acceptor),
+            ],
+            &default_params(),
+        )
+        .expect("parallel displaced pair should analyze");
+        let pair = &report.stacking_pairs[0];
+        assert_eq!(pair.stacking_type, PiStackingType::FaceToFace);
+        assert!((pair.centroid_distance - (3.5_f64.powi(2) + 1.0).sqrt()).abs() < 1e-12);
+        assert!((pair.face_distance - 3.5).abs() < 1e-12);
+        assert!((pair.lateral_offset - 1.0).abs() < 1e-12);
+        assert!(pair.angle_degrees.abs() < 1e-12);
+
+        let mut t_points = hexagon([0.0, 0.0, 0.0], 0.0);
+        t_points.extend((0..6).map(|i| {
+            let theta = (i as f64) * std::f64::consts::PI / 3.0;
+            [4.0, 1.4 * theta.cos(), 1.4 * theta.sin()]
+        }));
+        let t_mol = molecule_from_points(&t_points, None);
+        let t_report = pi_stacking(
+            &t_mol,
+            &[
+                ring(0, 0, &t_mol, OscComponentType::Donor),
+                ring(1, 6, &t_mol, OscComponentType::Acceptor),
+            ],
+            &default_params(),
+        )
+        .expect("T-shaped pair should analyze");
+        assert_eq!(t_report.stacking_pairs[0].stacking_type, PiStackingType::EdgeToFace);
+        assert!((t_report.stacking_pairs[0].angle_degrees - 90.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn accepts_inclusive_distance_slip_and_normal_angle_cutoffs() {
+        let mut points = hexagon([0.0, 0.0, 0.0], 0.0);
+        points.extend(hexagon([1.0, 0.0, 1.0], 0.0));
+        let mol = molecule_from_points(&points, None);
+        let boundary_params = PiStackingParams {
+            max_face_distance: 1.0,
+            max_lateral_offset: 1.0,
+            ..default_params()
+        };
+        let report = pi_stacking(
+            &mol,
+            &[
+                ring(0, 0, &mol, OscComponentType::Donor),
+                ring(1, 6, &mol, OscComponentType::Acceptor),
+            ],
+            &boundary_params,
+        )
+        .expect("cutoff-boundary pair should analyze");
+        assert_eq!(report.face_to_face_count, 1);
+        assert!((report.stacking_pairs[0].face_distance - 1.0).abs() < 1e-12);
+        assert!((report.stacking_pairs[0].lateral_offset - 1.0).abs() < 1e-12);
+
+        let mut tilted_points = hexagon([0.0, 0.0, 0.0], 0.0);
+        tilted_points.extend(hexagon([0.0, 0.0, 3.5], 30.0));
+        let tilted_mol = molecule_from_points(&tilted_points, None);
+        let angle_boundary_params = PiStackingParams {
+            parallel_angle_cutoff: 30.0000001,
+            ..default_params()
+        };
+        let tilted_report = pi_stacking(
+            &tilted_mol,
+            &[
+                ring(0, 0, &tilted_mol, OscComponentType::Donor),
+                ring(1, 6, &tilted_mol, OscComponentType::Acceptor),
+            ],
+            &angle_boundary_params,
+        )
+        .expect("angle-boundary pair should analyze");
+        assert_eq!(tilted_report.face_to_face_count, 1);
+        assert!((tilted_report.stacking_pairs[0].angle_degrees - 30.0).abs() < 1e-10);
+
+        let mut beyond_points = hexagon([0.0, 0.0, 0.0], 0.0);
+        beyond_points.extend(hexagon([0.0, 0.0, 3.5], 30.0001));
+        let beyond_mol = molecule_from_points(&beyond_points, None);
+        let beyond_report = pi_stacking(
+            &beyond_mol,
+            &[
+                ring(0, 0, &beyond_mol, OscComponentType::Donor),
+                ring(1, 6, &beyond_mol, OscComponentType::Acceptor),
+            ],
+            &default_params(),
+        )
+        .expect("just-outside angle pair should analyze");
+        assert!(beyond_report.stacking_pairs.is_empty());
+    }
+
+    #[test]
+    fn applies_orthorhombic_minimum_image_and_handles_empty_or_non_aromatic_inputs() {
+        let cell = UnitCell::from_pdb_cryst1(10.0, 10.0, 10.0, 90.0, 90.0, 90.0)
+            .expect("orthorhombic test cell should be valid");
+        let mut points = hexagon([0.0, 0.0, 0.0], 0.0);
+        points.extend(hexagon([9.0, 0.0, 3.5], 0.0));
+        let mol = molecule_from_points(&points, Some(cell));
+        let report = pi_stacking(
+            &mol,
+            &[
+                ring(0, 0, &mol, OscComponentType::Donor),
+                ring(1, 6, &mol, OscComponentType::Acceptor),
+            ],
+            &default_params(),
+        )
+        .expect("PBC pair should analyze");
+        assert_eq!(report.face_to_face_count, 1);
+        assert!((report.stacking_pairs[0].centroid_distance - (3.5_f64.powi(2) + 1.0).sqrt()).abs() < 1e-12);
+
+        let empty = Molecule::new();
+        let empty_report = pi_stacking(&empty, &[], &default_params()).expect("empty input is valid");
+        assert_eq!(empty_report.total_rings_analyzed, 0);
+        assert!(empty_report.stacking_pairs.is_empty());
+
+        let non_aromatic = molecule_from_points(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            None,
+        );
+        let non_aromatic_ring = AromaticRing::from_indices(
+            0,
+            &[0, 1, 2],
+            &non_aromatic,
+            OscComponentType::Unknown,
+        )
+        .expect("geometry-only API accepts a non-aromatic point set");
+        assert_eq!(non_aromatic_ring.atom_indices, vec![0, 1, 2]);
+    }
+}

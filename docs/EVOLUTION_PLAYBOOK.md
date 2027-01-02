@@ -808,3 +808,19 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-science/src/osc/pi_stacking.rs` (287 lines), `phase_domain.rs` (249 lines), `crates/molnova-core/src/storage/prefetch.rs` (238 lines), or `crates/molnova-core/src/molecule.rs` (236 lines).
+## Run 2027-01-02 — Science OSC Pi-Stacking Test Coverage via `codex-cli` (`molnova-science::osc::pi_stacking`)
+
+- **Base commit**: `dfa8a6a` (`master`, ahead 30 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_b3a0dafb3bb9`, `600.3s` outer wrapper timeout after printing completion, `83,101` tokens) to author the `#[cfg(test)]` suite. Independently verified single `+#[cfg(test)]` hunk, CRLF preservation, `cargo test`, `cargo clippy`, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-science/src/osc/pi_stacking.rs` (287 lines) had zero inline unit tests covering ring-plane extraction, parallel/slipped/T-shaped stacking classification, cutoff boundaries, orthorhombic PBC minimum-image behavior, or invalid/degenerate geometry.
+  - Confirmed boundary behavior: the API performs geometry-only plane/normal analysis without validating chemical aromaticity or exposing a separate dihedral field (non-aromatic point sets are accepted).
+- **Changes**:
+  - `crates/molnova-science/src/osc/pi_stacking.rs`: Appended `#[cfg(test)] mod tests` (`+222` lines, CRLF preserved, single hunk at line 288) with 4 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-science --lib --jobs 2 -- --test-threads=1` -> **PASS** (`76 passed; 0 failed; 0 ignored`, `5.55s`)
+  - `cargo clippy -p molnova-science --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, `0.93s`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-science/src/osc/phase_domain.rs` (249 lines), `crates/molnova-core/src/storage/prefetch.rs` (238 lines), or `crates/molnova-core/src/molecule.rs` (236 lines).
