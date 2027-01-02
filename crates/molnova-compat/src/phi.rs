@@ -313,3 +313,197 @@ pub fn write_delphi_phi(grid: &VolumeGrid, little_endian: bool) -> Result<Vec<u8
 
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_record(out: &mut Vec<u8>, payload: &[u8], little_endian: bool) {
+        let len = payload.len() as u32;
+        let marker = if little_endian {
+            len.to_le_bytes()
+        } else {
+            len.to_be_bytes()
+        };
+        out.extend_from_slice(&marker);
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&marker);
+    }
+
+    fn variable_grid_phi_bytes(
+        dims: [usize; 3],
+        little_endian: bool,
+        scale: f32,
+        oldmid: [f32; 3],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_record(&mut out, &[b' '; 20], little_endian);
+        push_record(&mut out, &[b' '; 70], little_endian);
+        let mut values = Vec::with_capacity(dims[0] * dims[1] * dims[2] * 4);
+        for value in 0..dims[0] * dims[1] * dims[2] {
+            let bytes = (value as f32).to_le_bytes();
+            if little_endian {
+                values.extend_from_slice(&bytes);
+            } else {
+                values.extend_from_slice(&(value as f32).to_be_bytes());
+            }
+        }
+        push_record(&mut out, &values, little_endian);
+        push_record(&mut out, &[b' '; 16], little_endian);
+        let mut footer = Vec::with_capacity(16);
+        for value in [scale, oldmid[0], oldmid[1], oldmid[2]] {
+            if little_endian {
+                footer.extend_from_slice(&value.to_le_bytes());
+            } else {
+                footer.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        push_record(&mut out, &footer, little_endian);
+        out
+    }
+
+    fn phi_payload_start() -> usize {
+        (4 + 20 + 4) + (4 + 70 + 4) + 4
+    }
+
+    #[test]
+    fn parses_65_cubed_delphi_grid_in_both_endiannesses() {
+        let n = 65usize;
+        let data = (0..n * n * n)
+            .map(|index| (index as f32) * 0.001 - 17.0)
+            .collect();
+        let source = VolumeGrid::new(
+            [n, n, n],
+            [-16.0, -15.0, -14.0],
+            [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+            data,
+            "65 cubed DelPhi",
+        )
+        .expect("65 cubed source grid must be valid");
+
+        for &little_endian in &[true, false] {
+            let bytes = write_delphi_phi(&source, little_endian).expect("write PHI");
+            let parsed = parse_phi(&bytes).expect("parse PHI");
+            assert_eq!(parsed.variant, PhiVariant::DelphiFortran32);
+            assert_eq!(parsed.is_little_endian, little_endian);
+            assert_eq!(parsed.grid.dims, [n, n, n]);
+            assert_eq!(parsed.sanitized_non_finite_count, 0);
+            for &(ix, iy, iz) in &[(0, 0, 0), (1, 2, 3), (32, 31, 30), (64, 64, 64)] {
+                assert_eq!(parsed.grid.get(ix, iy, iz), source.get(ix, iy, iz));
+            }
+        }
+    }
+
+    #[test]
+    fn converts_scale_origin_and_center_coordinates() {
+        let source = VolumeGrid::new(
+            [3, 3, 3],
+            [-2.0, -1.0, 4.0],
+            [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+            vec![0.0; 27],
+            "coordinate conversion",
+        )
+        .expect("source grid must be valid");
+        let parsed = parse_phi(&write_delphi_phi(&source, true).expect("write PHI"))
+            .expect("parse PHI");
+
+        assert_eq!(parsed.grid.origin, source.origin);
+        assert_eq!(parsed.grid.axis_vectors, source.axis_vectors);
+        assert_eq!(parsed.grid.voxel_coord(1, 1, 1), [-1.5, -0.5, 4.5]);
+        assert_eq!(parsed.grid.voxel_coord(2, 2, 2), [-1.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn sanitizes_non_finite_voxels_and_counts_them() {
+        let source = VolumeGrid::new(
+            [2, 2, 2],
+            [0.0; 3],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![1.0; 8],
+            "non-finite values",
+        )
+        .expect("source grid must be valid");
+        let mut bytes = write_delphi_phi(&source, true).expect("write PHI");
+        let payload = phi_payload_start();
+        bytes[payload..payload + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        bytes[payload + 4..payload + 8].copy_from_slice(&f32::INFINITY.to_le_bytes());
+
+        let parsed = parse_phi(&bytes).expect("non-finite voxels should be sanitized");
+        assert_eq!(parsed.sanitized_non_finite_count, 2);
+        assert_eq!(parsed.grid.get(0, 0, 0), Some(0.0));
+        assert_eq!(parsed.grid.get(1, 0, 0), Some(0.0));
+        assert!(parsed.grid.data.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn rejects_uhbd_grasp_and_variable_grid_variants() {
+        let uhbd = vec![0x55u8; 256];
+        assert!(matches!(
+            parse_phi(&uhbd),
+            Err(CompatError::UnsupportedFormat(_))
+        ));
+
+        let mut grasp = vec![0u8; 256];
+        grasp[..8].copy_from_slice(&20u64.to_le_bytes());
+        assert!(parse_phi(&grasp).is_err());
+
+        let variable = variable_grid_phi_bytes([2, 3, 4], true, 2.0, [0.0; 3]);
+        let error = parse_phi(&variable).expect_err("non-cubic grids must be rejected");
+        assert!(matches!(error, CompatError::UnsupportedFormat(message) if message.contains("non-cubic")));
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_fortran_records() {
+        let source = VolumeGrid::new(
+            [2, 2, 2],
+            [0.0; 3],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![0.0; 8],
+            "record guards",
+        )
+        .expect("source grid must be valid");
+        let bytes = write_delphi_phi(&source, true).expect("write PHI");
+        assert!(matches!(
+            parse_phi(&bytes[..bytes.len() - 3]),
+            Err(CompatError::TruncatedData { .. })
+        ));
+
+        let mut mismatched_footer = bytes.clone();
+        let footer_marker = mismatched_footer.len() - 20;
+        mismatched_footer[footer_marker + 16..footer_marker + 20]
+            .copy_from_slice(&12u32.to_le_bytes());
+        assert!(matches!(
+            parse_phi(&mismatched_footer),
+            Err(CompatError::InvalidFormat { .. })
+        ));
+
+        let mut invalid_record_length = bytes;
+        invalid_record_length[..4].copy_from_slice(&24u32.to_le_bytes());
+        assert!(matches!(
+            parse_phi(&invalid_record_length),
+            Err(CompatError::UnsupportedFormat(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_oversized_grid_before_constructing_volume() {
+        let voxel_count = MAX_SAFE_VOXEL_COUNT + 1;
+        let mut bytes = Vec::with_capacity(110 + voxel_count * 4 + 4 + 4 + 16 + 8);
+        push_record(&mut bytes, &[b' '; 20], true);
+        push_record(&mut bytes, &[b' '; 70], true);
+        bytes.extend_from_slice(&((voxel_count * 4) as u32).to_le_bytes());
+        bytes.resize(bytes.len() + voxel_count * 4, 0);
+        bytes.extend_from_slice(&((voxel_count * 4) as u32).to_le_bytes());
+        push_record(&mut bytes, &[b' '; 16], true);
+        let mut footer = Vec::with_capacity(16);
+        for value in [1.0f32, 0.0, 0.0, 0.0] {
+            footer.extend_from_slice(&value.to_le_bytes());
+        }
+        push_record(&mut bytes, &footer, true);
+
+        assert!(matches!(
+            parse_phi(&bytes),
+            Err(CompatError::SecurityLimitExceeded(message)) if message.contains("voxel count")
+        ));
+    }
+}

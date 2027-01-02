@@ -762,3 +762,18 @@
   - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
 - **Next milestone candidate**:
   - Add targeted unit tests for `crates/molnova-compat/src/phi.rs` (315 lines) or `crates/molnova-compat/src/xyz.rs` (261 lines) to finish `molnova-compat`'s remaining untested modules.
+## Run 2027-01-01 — Compat DelPhi PHI Test Coverage via `codex-cli` (`molnova-compat::phi`)
+
+- **Base commit**: `54b7505` (`master`, ahead 27 of `origin/master`, version frozen at `v4.3.6`)
+- **Local CLI Agents**: Dispatched `codex-cli` (`task_d9e594d706fb`, `479.2s`, `72,205` tokens, exit `0`) to author the `#[cfg(test)]` suite and run `cargo test` + `cargo clippy`. Independently verified single `+#[cfg(test)]` hunk, CRLF preservation, `verify_version_sync.py`, and prebuilt `verify_security`.
+- **Diagnosis**:
+  - `crates/molnova-compat/src/phi.rs` (315 lines) had zero inline unit tests covering DelPhi/UHBD/Grasp PHI binary parsing variants, LE/BE endianness, coordinate conversion, non-finite handling, Fortran record framing, or oversized-grid/truncation guards.
+- **Changes**:
+  - `crates/molnova-compat/src/phi.rs`: Appended `#[cfg(test)] mod tests` (`+194` lines, CRLF preserved, single hunk at line 316) with 6 unit tests. Zero production logic changes.
+- **Gate results**:
+  - `cargo test -p molnova-compat --lib --jobs 2 -- --test-threads=1` -> **PASS** (`60 passed; 0 failed; 0 ignored`, verified by `codex-cli` `task_d9e594d706fb`)
+  - `cargo clippy -p molnova-compat --lib --tests --jobs 2 -- -D warnings` -> **PASS** (0 warnings, verified by `codex-cli` `task_d9e594d706fb`)
+  - `python -X utf8 scripts/verify_version_sync.py` -> **PASS** (all 9 declarations at `4.3.6`)
+  - `verify_security` -> **PASS** (`6 passed; 0 failed; 0 ignored`, `0.01s`; prebuilt `target\debug\deps\verify_security-58610d80ca33364c.exe`, zero production code changed)
+- **Next milestone candidate**:
+  - Add targeted unit tests for `crates/molnova-compat/src/xyz.rs` (261 lines) to close out `molnova-compat`'s remaining untested parsers, then move to `molnova-science/src/xvg.rs` or `molnova-core/src/bond.rs`.
